@@ -13,17 +13,18 @@ const environment = {
   DOWNLOAD_SIGNING_SECRET: randomBytes(32).toString('hex'),
   ALLOWED_IMESSAGE_SENDERS: '+15555550100',
   KEIKI_ATTACHMENT_ORIGINS: 'https://attachments.invalid',
-  PUBLIC_URL: 'http://127.0.0.1:18789',
+  PUBLIC_URL: 'https://cleo-ci.invalid',
   PORT: '18789',
 };
 const keys = ['KEIKI_WEBHOOK_KEY', 'DOWNLOAD_SIGNING_SECRET', 'ALLOWED_IMESSAGE_SENDERS', 'KEIKI_ATTACHMENT_ORIGINS', 'PUBLIC_URL', 'PORT'];
-const docker = (...args) => execFileSync('docker', args, { env: environment, encoding: 'utf8', timeout: 120_000 });
+const docker = (...args) => execFileSync('docker', args, { env: environment, encoding: 'utf8', timeout: 120_000, stdio: ['ignore', 'pipe', 'pipe'] });
 let base;
 async function request(path, options) {
   return fetch(`${base}${path}`, { ...options, signal: AbortSignal.timeout(5000), redirect: 'error' });
 }
 async function ready() {
   for (let attempt = 0; attempt < 60; attempt++) {
+    assert.equal(docker('inspect', '--format', '{{.State.Running}}', name).trim(), 'true', 'The test container exited during startup.');
     try {
       const response = await request('/health');
       if (response.ok) {
@@ -83,6 +84,13 @@ try {
   await download(first);
   assert.equal((await draft()).output_sha256, first.output_sha256);
   console.log('Container startup, migrations, access checks, Word checksum and PostgreSQL persistence passed. No message sent.');
+} catch (error) {
+  try {
+    let logs = docker('logs', '--tail', '80', name);
+    for (const key of keys) logs = logs.replaceAll(environment[key], '[test value redacted]');
+    console.error(logs);
+  } catch { /* Preserve the original test failure if logs are unavailable. */ }
+  throw error;
 } finally {
   // This randomly named container is created solely by this test; no host data is mounted.
   docker('rm', '--force', '--volumes', name);
