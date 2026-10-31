@@ -1,3 +1,5 @@
+> Historical source-inspector increment: the Word inspection window has been retired. See [the current hover companion](../desktop/README.md) for present behavior and validation.
+
 # Cleo desktop source slice
 
 31 October 2026. Scope: local, read-only source binding before shared desktop/iMessage review. Built on MVP commit `45a22a773a8330ea6a2f873d47dc365eda13091b`, keeping its open PR and deployed backend intact.

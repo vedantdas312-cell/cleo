@@ -7,7 +7,7 @@
   },
   "scripts": {
     "desktop:build": "node scripts/build-desktop.mjs",
-    "desktop:test": "swift run --package-path desktop CleoSourceChecks",
+    "desktop:test": "swift run --package-path desktop CleoPresentationChecks",
     "test": "node --test test/*.test.ts test/*.test.mjs",
     "typecheck": "tsc --noEmit",
     "start": "node scripts/start.ts",

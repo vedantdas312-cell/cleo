@@ -1,0 +1,192 @@
+import AppKit
+import CleoPresentation
+
+@MainActor
+final class ScreenCompanion {
+    let bot = BotPanel()
+    private let ink = ScreenInk()
+    private let notepad = NotepadPanel()
+    private let session = PassageSession()
+    private var work: Task<Void, Never>?
+    private var watch: Task<Void, Never>?
+    private var hover: Task<Void, Never>?
+    private var screen: NSScreen?
+    private var settledPoint: CGPoint?
+    private var settledAt = ContinuousClock.now
+    private var processed = false
+    private var active = false
+    private var surface: HoverSurface?
+    private var monitor: Any?
+    private var activationObserver: NSObjectProtocol?
+    private var displayObserver: NSObjectProtocol?
+
+    init() {
+        bot.onNotepad = { [weak self] in
+            guard let self else { return }
+            self.notepad.show(on: self.screen ?? NSScreen.main)
+        }
+        bot.onStop = { [weak self] in self?.stop() }
+        bot.onDismiss = { [weak self] in self?.dismiss() }
+        notepad.onPoint = { [weak self] in self?.point(to: $0) }
+        monitor = NSEvent.addGlobalMonitorForEvents(matching: [.scrollWheel, .leftMouseDown, .rightMouseDown, .leftMouseDragged]) { [weak self] _ in
+            Task { @MainActor in self?.viewChanged() }
+        }
+        activationObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] event in
+                guard let app = event.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+                      app.processIdentifier != ProcessInfo.processInfo.processIdentifier else { return }
+                Task { @MainActor in self?.viewChanged() }
+            }
+        displayObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor in self?.stop() }
+            }
+    }
+
+    func show() {
+        stop()
+        active = true
+        bot.show()
+        bot.state.status = "Hover over text · mic off"
+        hover = Task { [weak self] in
+            while !Task.isCancelled {
+                self?.tick()
+                do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+            }
+        }
+    }
+
+    private func clearTarget() {
+        work?.cancel(); work = nil
+        watch?.cancel(); watch = nil
+        session.invalidate()
+        ink.clear()
+        bot.cancelMotion()
+        bot.state.isBusy = false
+        notepad.state.isCurrent = false
+        if !notepad.state.lines.isEmpty { notepad.state.notice = "Earlier screen reading · hover over text to refresh. OCR can contain errors." }
+        surface = nil
+    }
+
+    func stop() {
+        active = false
+        hover?.cancel(); hover = nil
+        clearTarget()
+        settledPoint = nil
+        processed = false
+        bot.state.status = "Paused · ⌃C resumes"
+    }
+
+    func dismiss() { stop(); bot.hide(); notepad.hide() }
+
+    func shutdown() {
+        dismiss()
+        if let monitor { NSEvent.removeMonitor(monitor) }
+        if let activationObserver { NSWorkspace.shared.notificationCenter.removeObserver(activationObserver) }
+        if let displayObserver { NotificationCenter.default.removeObserver(displayObserver) }
+    }
+
+    private func viewChanged() {
+        guard active else { return }
+        clearTarget()
+        processed = false
+        settledAt = .now
+        bot.state.status = "Hover over text · mic off"
+    }
+
+    private func tick() {
+        guard active else { return }
+        let mouse = NSEvent.mouseLocation
+        // Controls and retained notepads must not become their own screen targets.
+        if bot.frame.contains(mouse) || notepad.frame?.contains(mouse) == true { return }
+        if let old = settledPoint, hypot(mouse.x - old.x, mouse.y - old.y) <= 4 {
+            if let surface {
+                let current = HoverSurface.under(mouse)
+                if current?.id != surface.id || current?.bounds != surface.bounds { viewChanged(); return }
+            }
+            guard !processed, settledAt.duration(to: .now) >= .milliseconds(600) else { return }
+            processed = true
+            guard let surface = HoverSurface.under(mouse) else { return }
+            self.surface = surface
+            screen = surface.screen
+            read(surface: surface, mouse: mouse)
+        } else {
+            clearTarget()
+            settledPoint = mouse
+            settledAt = .now
+            processed = false
+            bot.state.status = "Hover over text · mic off"
+        }
+    }
+
+    private func read(surface: HoverSurface, mouse: CGPoint) {
+        let generation = session.invalidate()
+        bot.state.isBusy = true
+        bot.state.status = "Reading locally…"
+        work = Task { [weak self] in
+            guard let self else { return }
+            do {
+                let image = try await ScreenPassageCapture.image(region: surface.region, screen: surface.screen, requestPermission: true)
+                let lines = try await Task.detached(priority: .userInitiated) {
+                    try TextRecognition.lines(in: image, region: surface.region)
+                }.value
+                guard !Task.isCancelled, self.session.generation == generation else { return }
+                self.work = nil
+                self.bot.state.isBusy = false
+                guard let index = PassageGeometry.line(near: mouse, in: lines),
+                      self.session.accept(lines, generation: generation) else {
+                    self.bot.state.status = "Hover closer to text · mic off"
+                    return
+                }
+                self.notepad.state.lines = lines
+                self.notepad.state.isCurrent = true
+                self.notepad.state.notice = "Text around your cursor · read locally. OCR can contain errors."
+                self.point(to: index)
+                if let signature = FrameSignature(image: image) {
+                    self.watch(region: surface.region, screen: surface.screen, signature: signature, generation: generation)
+                } else { self.viewChanged() }
+            } catch {
+                guard !Task.isCancelled, self.session.generation == generation else { return }
+                self.stop()
+                self.bot.state.status = "Screen access needed"
+                self.notepad.state.notice = (error as? ScreenPassageError)?.localizedDescription
+                    ?? "Could not read this area. Check Screen Recording access, then press Control-C to retry."
+                self.notepad.show(on: surface.screen)
+            }
+        }
+    }
+
+    private func point(to index: Int) {
+        guard let screen, session.lines.indices.contains(index), notepad.state.isCurrent else { return }
+        let target = session.lines[index].bounds
+        let generation = session.generation
+        bot.state.status = "Here · mic off"
+        ink.clear()
+        let above = CGPoint(x: target.minX - 8, y: target.maxY + 10)
+        let position = above.y + 60 <= screen.visibleFrame.maxY ? above : CGPoint(x: target.minX - 8, y: target.minY - 70)
+        bot.place(near: position, on: screen, animated: true) { [weak self] in
+            guard let self, self.session.generation == generation else { return }
+            self.ink.circle(target, on: screen)
+        }
+    }
+
+    private func watch(region: CGRect, screen: NSScreen, signature: FrameSignature, generation: UUID) {
+        watch?.cancel()
+        watch = Task { [weak self] in
+            while !Task.isCancelled {
+                do {
+                    try await Task.sleep(for: .milliseconds(750))
+                    guard let self, self.session.generation == generation else { return }
+                    let frame = try await ScreenPassageCapture.image(region: region, screen: screen, requestPermission: false)
+                    guard !Task.isCancelled, self.session.generation == generation else { return }
+                    guard let current = FrameSignature(image: frame), !current.differs(from: signature) else {
+                        self.viewChanged(); return
+                    }
+                } catch {
+                    guard !Task.isCancelled, let self, self.session.generation == generation else { return }
+                    self.viewChanged(); return
+                }
+            }
+        }
+    }
+}

@@ -59,7 +59,7 @@ jobs:
         run: node scripts/ci-container-smoke.mjs cleo-ci:test "$GITHUB_SHA"
 
   desktop:
-    name: Mac build and source checks
+    name: Mac build and presentation checks
     needs: quality
     runs-on: macos-15
     timeout-minutes: 15
@@ -74,12 +74,8 @@ jobs:
       - run: npm ci --ignore-scripts
       - run: npm run desktop:test
       - run: npm run desktop:build
-      - name: Verify app signature and packaged document reader
-        run: |
-          codesign --verify --deep --strict output/Cleo.app
-          mkdir -p output/ci-fixtures
-          node scripts/draft.ts examples/desktop-source-draft.json output/ci-fixtures/source.docx
-          swift run --package-path desktop CleoSourceChecks "$(command -v node)" "$PWD/output/Cleo.app/Contents/Resources/reader/scripts/desktop-source.ts" "$PWD/output/ci-fixtures/source.docx"
+      - name: Verify app signature
+        run: codesign --verify --deep --strict output/Cleo.app
 
   delivery:
     name: Checked source package

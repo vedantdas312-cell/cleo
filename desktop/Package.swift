@@ -6,8 +6,8 @@ let package = Package(
     platforms: [.macOS(.v13)],
     products: [.executable(name: "CleoDesktop", targets: ["CleoDesktop"])],
     targets: [
-        .target(name: "CleoSource"),
-        .executableTarget(name: "CleoDesktop", dependencies: ["CleoSource"]),
-        .executableTarget(name: "CleoSourceChecks", dependencies: ["CleoSource"], path: "Tests/CleoSourceChecks")
+        .target(name: "CleoPresentation"),
+        .executableTarget(name: "CleoDesktop", dependencies: ["CleoPresentation"]),
+        .executableTarget(name: "CleoPresentationChecks", dependencies: ["CleoPresentation"], path: "Tests/CleoPresentationChecks")
     ]
 )
