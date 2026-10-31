@@ -8,3 +8,5 @@ node_modules/
 coverage/
 .maritime/
 output/
+desktop/.build/
+desktop/.swiftpm/

@@ -6,7 +6,7 @@ Version 1 · 31 October 2026 · Owner: Vedant Mishra
 
 Cleo helps a person understand a contract, discuss their position and prepare proposed changes. The current hackathon MVP works through iMessage and returns Word tracked changes. The next slice puts the same assistant beside the document on a Mac: “Cleo, redline this from my side, and walk me through it.”
 
-This spec freezes the submission baseline and defines the next increment. It does not claim the desktop experience is built.
+This spec freezes the submission baseline and defines the next increment. A local [source-selection preview](../desktop/README.md) implements the first preparatory step; the connected desktop experience and acceptance journey below remain unimplemented.
 
 ## 2. Background
 

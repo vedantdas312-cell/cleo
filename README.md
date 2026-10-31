@@ -2,7 +2,7 @@
 
 Cleo is a conversational contract-review assistant. Send a document through iMessage, explain your position, discuss the risks, and receive a Word copy with genuine tracked changes and explanatory comments.
 
-This repository captures the hackathon MVP as of 31 October 2026. The next slice is a Glide-based Mac companion for discussing and redlining the document on your screen. That desktop experience is specified, not implemented.
+This repository captures the hackathon MVP as of 31 October 2026. A first local [Glide-based Mac source preview](desktop/README.md) opens with a hotkey, reads a selected clean DOCX and checks its saved version. Connected desktop discussion and redlining remain specified, not implemented.
 
 ## Current MVP
 
@@ -70,4 +70,4 @@ The Google Docs and Athena-named adapters are earlier experiments, retained as h
 
 This is a personal project in `vdfrz/athena-hackathon`. The repository remains private. Local credentials, real contracts, generated customer documents and diagnostic exports are excluded through `.gitignore`; examples and tests use synthetic content.
 
-Imported references retain their MIT, Apache-2.0 or CC0 notices and manifest provenance. Fonts retain their own licence. No decompiled HAQQ code is used. Glide is an upstream candidate for the next slice; its application code is not included in this MVP snapshot. No blanket licence grant is made here for the entire project.
+Imported references retain their MIT, Apache-2.0 or CC0 notices and manifest provenance. Fonts retain their own licence. No decompiled HAQQ code is used. The desktop panel adapts a small portion of Glide's MIT-licensed shell with its notice retained; see the [inspection record](docs/cleo-desktop-source-slice.md). No blanket licence grant is made here for the entire project.

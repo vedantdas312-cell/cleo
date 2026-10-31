@@ -6,6 +6,8 @@
     "node": ">=24"
   },
   "scripts": {
+    "desktop:build": "node scripts/build-desktop.mjs",
+    "desktop:test": "swift run --package-path desktop CleoSourceChecks",
     "test": "node --test test/*.test.ts test/*.test.mjs",
     "typecheck": "tsc --noEmit",
     "start": "node scripts/start.ts",
