@@ -1,7 +1,8 @@
 import AppKit
 import Carbon
+import OSLog
 
-// Register only Control-Option-C. No all-key event tap or Input Monitoring permission.
+// Register only Control-C. No all-key event tap or Input Monitoring permission.
 @MainActor
 final class SummonHotkey {
     private var hotkey: EventHotKeyRef?
@@ -16,12 +17,15 @@ final class SummonHotkey {
         let installed = InstallEventHandler(GetApplicationEventTarget(), { _, _, context in
             guard let context else { return OSStatus(eventNotHandledErr) }
             let monitor = Unmanaged<SummonHotkey>.fromOpaque(context).takeUnretainedValue()
-            MainActor.assumeIsolated { monitor.show() }
+            MainActor.assumeIsolated {
+                Logger(subsystem: "dev.vdfrz.cleo.source-preview", category: "hotkey").info("Summon shortcut invoked")
+                monitor.show()
+            }
             return noErr
         }, 1, &type, context, &handler)
         guard installed == noErr else { return false }
         let id = EventHotKeyID(signature: 0x434C454F, id: 1)
-        return RegisterEventHotKey(UInt32(kVK_ANSI_C), UInt32(controlKey | optionKey), id,
+        return RegisterEventHotKey(UInt32(kVK_ANSI_C), UInt32(controlKey), id,
                                    GetApplicationEventTarget(), 0, &hotkey) == noErr
     }
 

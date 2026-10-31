@@ -40,7 +40,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         hotkey = SummonHotkey { [weak panel] in panel?.showPanel() }
         if hotkey?.start() != true {
             let alert = NSAlert()
-            alert.messageText = "Control-Option-C is unavailable"
+            alert.messageText = "Control-C is unavailable"
             alert.informativeText = "Use Show Cleo in the menu bar. Another app may already use this shortcut."
             alert.runModal()
         }
@@ -48,4 +48,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) { hotkey?.stop() }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        panel?.showPanel()
+        return true
+    }
 }

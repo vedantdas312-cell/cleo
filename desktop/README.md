@@ -1,6 +1,6 @@
 # Cleo Mac source preview
 
-First local desktop increment: Control–Option–C opens a floating panel; the native picker binds a clean DOCX to the existing Cleo reader. The panel shows exact saved paragraph text, a SHA-256 file fingerprint and coverage limits. Opening the panel again or pressing **Check saved version** rereads the file. A changed, missing or unreadable source clears the old text. **Forget** clears the in-memory selection, including pending results. Restart starts empty and requires file selection again.
+First local desktop increment: Control–C opens a floating panel; the native picker binds a clean DOCX to the existing Cleo reader. The panel shows exact saved paragraph text, a SHA-256 file fingerprint and coverage limits. Opening the panel again or pressing **Check saved version** rereads the file. A changed, missing or unreadable source clears the old text. **Forget** clears the in-memory selection, including pending results. Restart starts empty and requires file selection again.
 
 This is a development app, not the connected desktop release in the product spec. There is no desktop login, matter linking, conversation, voice, screen capture, proposal editing or export. It does not upload files or modify the selected source. Unsaved editor changes are outside its view. The fingerprint identifies bytes; it does not prove ownership or membership in an iMessage matter.
 
@@ -14,9 +14,11 @@ npm run desktop:build
 open output/Cleo.app
 ```
 
-The app is ad-hoc signed for local development. It is not notarized, sandboxed or a distributable installer. Its bundle includes a snapshot of the read-only inspection code and its required installed libraries, with their licences. It records the absolute path to the current Node executable; keep that runtime in place. Rebuild after changing reader code or moving Node. No credentials are stored in the bundle. The child reader receives only PATH and LANG, not the parent process environment. It runs without a shell, with a 15-second timeout, and reuses the backend's DOCX parsing limits. No local HTTP server is opened. Only child exit status and response size are logged, not source paths, wording or hashes.
+The app is ad-hoc signed for local development. It is not notarized, sandboxed or a distributable installer. Its bundle includes a snapshot of the read-only inspection code and its required installed libraries, with their licences. It records the absolute path to the current Node executable; keep that runtime in place. Rebuild after changing reader code or moving Node. No credentials are stored in the bundle. The child reader receives only PATH and LANG, not the parent process environment. It runs without a shell, with a 15-second timeout, and reuses the backend's DOCX parsing limits. No local HTTP server is opened. Diagnostics record shortcut invocation and child exit status/response size, not source paths, wording or hashes.
 
 Use **Cleo → Show Cleo** if the hotkey is occupied. This hotkey registers one chord and does not require an all-key event tap. No screen or microphone permissions are requested. Closing the panel hides it; **Cleo → Quit Cleo** ends the app.
+
+Control–C is reserved globally while this development app runs, including when Terminal is active. Quit Cleo to restore Terminal's usual Control–C interrupt behaviour.
 
 ## Check
 

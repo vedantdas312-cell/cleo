@@ -14,7 +14,7 @@ struct SourcePanelView: View {
                     Text("Local preview · iMessage matter not linked").font(.subheadline).foregroundStyle(.secondary)
                 }
                 Spacer()
-                Text("⌃⌥C").font(.title3.monospaced()).accessibilityLabel("Control Option C opens Cleo")
+                Text("⌃C").font(.title3.monospaced()).accessibilityLabel("Control C opens Cleo")
             }
             Text("Choose the saved Word file that belongs to your review. Cleo reads this copy; unsaved changes in Word are not included.")
                 .foregroundStyle(.secondary)
