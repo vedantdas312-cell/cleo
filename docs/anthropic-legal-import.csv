@@ -1,0 +1,151 @@
+repository,revision,source_path,decision,licence,reason
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,ai-governance-legal/skills/ai-inventory/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,ai-governance-legal/skills/aia-generation/SKILL.md,imported,Apache-2.0,Document workflow reference
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,ai-governance-legal/skills/cold-start-interview/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,ai-governance-legal/skills/customize/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,ai-governance-legal/skills/matter-workspace/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,ai-governance-legal/skills/policy-monitor/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,ai-governance-legal/skills/policy-starter/SKILL.md,imported,Apache-2.0,Document workflow reference
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,ai-governance-legal/skills/reg-gap-analysis/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,ai-governance-legal/skills/use-case-triage/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,ai-governance-legal/skills/vendor-ai-review/SKILL.md,imported,Apache-2.0,Document workflow reference
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,commercial-legal/skills/amendment-history/SKILL.md,imported,Apache-2.0,Document workflow reference
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,commercial-legal/skills/cold-start-interview/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,commercial-legal/skills/customize/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,commercial-legal/skills/escalation-flagger/SKILL.md,imported,Apache-2.0,Document workflow reference
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,commercial-legal/skills/matter-workspace/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,commercial-legal/skills/nda-review/SKILL.md,imported,Apache-2.0,Document workflow reference
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,commercial-legal/skills/renewal-tracker/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,commercial-legal/skills/review/SKILL.md,imported,Apache-2.0,Document workflow reference
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,commercial-legal/skills/review-proposals/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,commercial-legal/skills/saas-msa-review/SKILL.md,imported,Apache-2.0,Document workflow reference
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,commercial-legal/skills/stakeholder-summary/SKILL.md,imported,Apache-2.0,Document workflow reference
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,commercial-legal/skills/vendor-agreement-review/SKILL.md,imported,Apache-2.0,Document workflow reference
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,corporate-legal/skills/ai-tool-handoff/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,corporate-legal/skills/board-minutes/SKILL.md,imported,Apache-2.0,Document workflow reference
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,corporate-legal/skills/closing-checklist/SKILL.md,imported,Apache-2.0,Document workflow reference
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,corporate-legal/skills/cold-start-interview/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,corporate-legal/skills/customize/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,corporate-legal/skills/deal-team-summary/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,corporate-legal/skills/diligence-issue-extraction/SKILL.md,imported,Apache-2.0,Document workflow reference
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,corporate-legal/skills/entity-compliance/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,corporate-legal/skills/integration-management/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,corporate-legal/skills/material-contract-schedule/SKILL.md,imported,Apache-2.0,Document workflow reference
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,corporate-legal/skills/matter-workspace/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,corporate-legal/skills/tabular-review/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,corporate-legal/skills/written-consent/SKILL.md,imported,Apache-2.0,Document workflow reference
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,employment-legal/skills/cold-start-interview/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,employment-legal/skills/customize/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,employment-legal/skills/expansion-kickoff/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,employment-legal/skills/expansion-update/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,employment-legal/skills/handbook-updates/SKILL.md,imported,Apache-2.0,Document workflow reference
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,employment-legal/skills/hiring-review/SKILL.md,imported,Apache-2.0,Document workflow reference
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,employment-legal/skills/internal-investigation/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,employment-legal/skills/international-expansion/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,employment-legal/skills/investigation-add/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,employment-legal/skills/investigation-memo/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,employment-legal/skills/investigation-open/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,employment-legal/skills/investigation-query/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,employment-legal/skills/investigation-summary/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,employment-legal/skills/leave-tracker/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,employment-legal/skills/log-leave/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,employment-legal/skills/matter-workspace/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,employment-legal/skills/policy-drafting/SKILL.md,imported,Apache-2.0,Document workflow reference
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,employment-legal/skills/termination-review/SKILL.md,imported,Apache-2.0,Document workflow reference
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,employment-legal/skills/wage-hour-qa/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,employment-legal/skills/worker-classification/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,ip-legal/skills/cease-desist/SKILL.md,imported,Apache-2.0,Document workflow reference
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,ip-legal/skills/clearance/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,ip-legal/skills/cold-start-interview/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,ip-legal/skills/customize/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,ip-legal/skills/fto-triage/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,ip-legal/skills/infringement-triage/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,ip-legal/skills/invention-intake/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,ip-legal/skills/ip-clause-review/SKILL.md,imported,Apache-2.0,Document workflow reference
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,ip-legal/skills/matter-workspace/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,ip-legal/skills/oss-review/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,ip-legal/skills/portfolio/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,ip-legal/skills/takedown/SKILL.md,imported,Apache-2.0,Document workflow reference
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,law-student/skills/bar-prep-questions/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,law-student/skills/case-brief/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,law-student/skills/cold-call-prep/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,law-student/skills/cold-start-interview/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,law-student/skills/customize/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,law-student/skills/exam-forecast/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,law-student/skills/flashcards/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,law-student/skills/irac-practice/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,law-student/skills/legal-writing/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,law-student/skills/outline-builder/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,law-student/skills/session/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,law-student/skills/socratic-drill/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,law-student/skills/study-plan/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,legal-builder-hub/skills/auto-updater/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,legal-builder-hub/skills/cold-start-interview/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,legal-builder-hub/skills/customize/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,legal-builder-hub/skills/disable/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,legal-builder-hub/skills/registry-browser/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,legal-builder-hub/skills/related-skills-surfacer/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,legal-builder-hub/skills/skill-installer/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,legal-builder-hub/skills/skill-manager/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,legal-builder-hub/skills/skills-qa/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,legal-builder-hub/skills/uninstall/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,legal-clinic/skills/build-guide/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,legal-clinic/skills/client-comms-log/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,legal-clinic/skills/client-intake/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,legal-clinic/skills/client-letter/SKILL.md,imported,Apache-2.0,Document workflow reference
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,legal-clinic/skills/cold-start-interview/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,legal-clinic/skills/customize/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,legal-clinic/skills/deadlines/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,legal-clinic/skills/draft/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,legal-clinic/skills/form-generation/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,legal-clinic/skills/memo/SKILL.md,imported,Apache-2.0,Document workflow reference
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,legal-clinic/skills/plain-language-letters/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,legal-clinic/skills/ramp/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,legal-clinic/skills/research-start/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,legal-clinic/skills/semester-handoff/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,legal-clinic/skills/status/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,legal-clinic/skills/supervisor-review-queue/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,litigation-legal/skills/brief-section-drafter/SKILL.md,imported,Apache-2.0,Document workflow reference
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,litigation-legal/skills/chronology/SKILL.md,imported,Apache-2.0,Document workflow reference
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,litigation-legal/skills/claim-chart/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,litigation-legal/skills/cold-start-interview/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,litigation-legal/skills/customize/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,litigation-legal/skills/demand-draft/SKILL.md,imported,Apache-2.0,Document workflow reference
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,litigation-legal/skills/demand-intake/SKILL.md,imported,Apache-2.0,Document workflow reference
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,litigation-legal/skills/demand-received/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,litigation-legal/skills/deposition-prep/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,litigation-legal/skills/legal-hold/SKILL.md,imported,Apache-2.0,Document workflow reference
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,litigation-legal/skills/matter-briefing/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,litigation-legal/skills/matter-close/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,litigation-legal/skills/matter-intake/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,litigation-legal/skills/matter-update/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,litigation-legal/skills/matter-workspace/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,litigation-legal/skills/oc-status/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,litigation-legal/skills/portfolio-status/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,litigation-legal/skills/privilege-log-review/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,litigation-legal/skills/subpoena-triage/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,privacy-legal/skills/cold-start-interview/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,privacy-legal/skills/customize/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,privacy-legal/skills/dpa-review/SKILL.md,imported,Apache-2.0,Document workflow reference
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,privacy-legal/skills/dsar-response/SKILL.md,imported,Apache-2.0,Document workflow reference
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,privacy-legal/skills/matter-workspace/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,privacy-legal/skills/pia-generation/SKILL.md,imported,Apache-2.0,Document workflow reference
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,privacy-legal/skills/policy-monitor/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,privacy-legal/skills/reg-gap-analysis/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,privacy-legal/skills/use-case-triage/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,product-legal/skills/cold-start-interview/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,product-legal/skills/customize/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,product-legal/skills/feature-risk-assessment/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,product-legal/skills/is-this-a-problem/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,product-legal/skills/launch-review/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,product-legal/skills/marketing-claims-review/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,product-legal/skills/matter-workspace/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,regulatory-legal/skills/cold-start-interview/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,regulatory-legal/skills/comments/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,regulatory-legal/skills/customize/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,regulatory-legal/skills/gap-surfacer/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,regulatory-legal/skills/gaps/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,regulatory-legal/skills/matter-workspace/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,regulatory-legal/skills/policy-diff/SKILL.md,imported,Apache-2.0,Document workflow reference
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,regulatory-legal/skills/policy-redraft/SKILL.md,imported,Apache-2.0,Document workflow reference
+claude-for-legal,4a6c651889c97cc9140580363c73e0eb17379c2b,regulatory-legal/skills/reg-feed-watcher/SKILL.md,not imported,Apache-2.0,Outside selected drafting/review scope; runtime/setup/scheduling not installed

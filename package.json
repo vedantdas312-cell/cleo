@@ -1,0 +1,34 @@
+{
+  "name": "cleo",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.ts test/*.test.mjs",
+    "typecheck": "tsc --noEmit",
+    "start": "node scripts/start.ts",
+    "docx:inspect": "node scripts/docx.ts inspect",
+    "docx:redline": "node scripts/docx.ts redline",
+    "docs:preview": "node scripts/docs-preview.mjs",
+    "docs:apply": "node scripts/docs-apply.mjs",
+    "athena:ask": "node scripts/athena-ask.mjs",
+    "docx:draft": "node scripts/draft.ts"
+  },
+  "dependencies": {
+    "@xmldom/xmldom": "^0.9.12",
+    "diff": "^9.0.0",
+    "html-to-text": "10.0.1",
+    "jszip": "^3.10.2",
+    "pdfkit": "^0.20.2",
+    "pg": "^8.23.1"
+  },
+  "devDependencies": {
+    "@types/html-to-text": "^9.0.4",
+    "@types/node": "^26.6.6",
+    "@types/pdfkit": "^0.17.7",
+    "@types/pg": "^8.23.1",
+    "typescript": "^7.0.2"
+  }
+}

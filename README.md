@@ -1,5 +1,73 @@
 # Cleo
 
-Personal hackathon contract-review assistant.
+Cleo is a conversational contract-review assistant. Send a document through iMessage, explain your position, discuss the risks, and receive a Word copy with genuine tracked changes and explanatory comments.
 
-The submission MVP, setup instructions, improvements backlog and next Glide slice specification are on the [submission branch](https://github.com/vdfrz/athena-hackathon/tree/codex/cleo-submission-mvp), pending pull request review.
+This repository captures the hackathon MVP as of 31 October 2026. The next slice is a Glide-based Mac companion for discussing and redlining the document on your screen. That desktop experience is specified, not implemented.
+
+## Current MVP
+
+- Keiki handles the conversation, reasoning and iMessage channel.
+- A TypeScript backend on Maritime reads documents, serves relevant review workflows and generates checked outputs.
+- PostgreSQL retains original uploads, extracted review copies, proposed changes and generated files.
+- Clean DOCX inputs retain supported source formatting. Readable PDF, HTML/HTM, PPTX/PPT, DOC, TXT and MD inputs become disclosed text-only Word review copies.
+- Word outputs contain targeted insertion/deletion revisions and explanatory comments. Accepting edits reproduces the proposed text; rejecting them restores the original text.
+- A companion PDF shows permanent red strikethroughs and blue underlines for phone viewing.
+- New Word drafts can be generated from user-authorised terms and selected source templates.
+- Review references are loaded on demand from a pinned catalog with provenance and licence records.
+
+The existing shared iMessage line rejected direct file uploads. Cleo therefore returns expiring signed links for Word and PDF; she must not describe links as attached or delivered files.
+
+## Verification and limits
+
+A user-led iMessage run read the supplied PDFs, loaded review references, generated a tracked-changes Word file and returned a download link. The user downloaded that file. The latest finer-redline/comment/PDF update is deployed and passed hosted synthetic checks, including both download endpoints. A fresh iMessage run returning both outputs is still pending.
+
+49 automated tests and TypeScript checks passed for the captured build. Generated Word and PDF examples were visually inspected. These checks establish document behaviour, not legal accuracy.
+
+This is a configured-tester prototype. It does not provide general customer enrollment, independent legal-quality evaluation, OCR, or complete document-format fidelity. Existing DOCX revisions are rejected rather than flattened. The desktop app, voice, meeting participation and shared cross-channel memory are not connected. Generated wording is proposed drafting for review, not signing, acceptance or legal clearance.
+
+## Run the backend
+
+Use Node.js 24 or later and PostgreSQL. For native PDF/DOC/PPT extraction, the Docker image includes Poppler, antiword and catdoc.
+
+```sh
+npm ci
+npm test
+npm run typecheck
+```
+
+Set the variables in [.env.example](.env.example) securely in the process environment, then run `npm start`. Scripts do not automatically load `.env` files. `DATABASE_URL` is required for a direct local start. The container launcher can initialize its own PostgreSQL database on persistent `/data` storage when an external database URL is not provided.
+
+Configure the Keiki agent using [Cleo's instructions](config/cleo-instructions.md) and the [six webhook tool definitions](config/cleo-skill-tools.json). Register the verified tester identity and exact attachment origins. Keep developer credentials, webhook credentials and download-signing secrets out of source control.
+
+The Dockerfile and container launch scripts describe the existing Maritime deployment. This GitHub push does not create another instance or automatically redeploy it.
+
+## Improvements to make
+
+The current MVP is the submission baseline. These are follow-up work, not completed capabilities:
+
+- [ ] **Glide desktop slice:** summon Cleo with a hotkey, discuss the visible document, review exact proposed wording and generate a tracked-changes copy. See the [product spec](docs/PRD-Cleo.md).
+- [ ] **Negotiation approach:** establish whether the user wants a practical settlement draft or a strongly protective opening position; prioritise essentials and optional requests.
+- [ ] **Review checklist:** distinguish existing contractual rights, new commercial requests and legal conclusions needing research. Tie proposed edits to the user's objectives.
+- [ ] **Surviving-obligations check:** explain what still applies after the new agreement, including liability, indemnity, restrictions and dispute-resolution provisions.
+- [ ] **Final negotiation brief:** accompany the files with priorities, unresolved facts, remaining risks and terms that have not been agreed.
+- [ ] **Legal-source verification:** check current primary authority and applicability where conclusions depend on local law; identify precise gaps when verification is unavailable.
+- [ ] **Independent review pass:** evaluate unsupported facts, contradictions, unnecessary edits and instruction compliance; measure quality, latency and model usage before enabling it.
+- [ ] **Broader evaluation:** test real user flows, interrupted requests, expired links, file conversions and varied agreements against human-reviewed expectations.
+- [ ] **Customer readiness:** verified enrollment and matter isolation, retention/deletion controls, durable job cancellation and operational monitoring.
+- [ ] **Later product layers:** explicit cross-channel matter linking, Supermemory recall, Attendly meetings and a verified native document-editor integration.
+
+## Product and implementation notes
+
+- [Product spec and next Glide slice](docs/PRD-Cleo.md)
+- [Redline changes and verification](docs/cleo-redline-quality-update.md)
+- [Setup and troubleshooting history](docs/cleo-imessage-setup.md)
+- [Legal-workflow provenance audit](docs/cleo-legal-skills-audit.md)
+- [Anthropic and General Legal import audit](docs/cleo-drafting-import-audit.md)
+
+The Google Docs and Athena-named adapters are earlier experiments, retained as historical code. They are not the active Cleo service or proof of live Google Docs suggestions. Earlier vision documents are [product scope](hackathon-product-scope.md) and [notch assumptions](notch-voice-agent-assumptions.md); this README and the current product spec take precedence for the submission.
+
+## Source and privacy boundaries
+
+This is a personal project in `vdfrz/athena-hackathon`. The repository remains private. Local credentials, real contracts, generated customer documents and diagnostic exports are excluded through `.gitignore`; examples and tests use synthetic content.
+
+Imported references retain their MIT, Apache-2.0 or CC0 notices and manifest provenance. Fonts retain their own licence. No decompiled HAQQ code is used. Glide is an upstream candidate for the next slice; its application code is not included in this MVP snapshot. No blanket licence grant is made here for the entire project.
