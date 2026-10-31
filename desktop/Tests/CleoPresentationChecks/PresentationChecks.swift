@@ -18,12 +18,24 @@ func presentationChecks() async throws {
     let window = HoverWindow(id: 2, bounds: CGRect(x: 0, y: 0, width: 900, height: 700), layer: 0)
     let overlay = HoverWindow(id: 1, bounds: window.bounds, layer: 1000)
     let cursor = CGPoint(x: 400, y: 300)
-    precondition(HoverWindowResolver.under(cursor, windows: [overlay, window], overlayLevel: 1000)?.id == 2,
+    precondition(HoverWindowResolver.under(cursor, windows: [overlay, window])?.id == 2,
                  "A cursor overlay must not swallow hover targeting")
+    // Observed HeyClicky overlays and Dock shielding also use levels below 1000.
+    let lowerOverlays = [27, 26, 20].enumerated().map {
+        HoverWindow(id: UInt32(10 + $0.offset), bounds: window.bounds, layer: $0.element)
+    }
+    precondition(HoverWindowResolver.under(cursor, windows: [overlay] + lowerOverlays + [window])?.id == 2,
+                 "Lower-level overlays must not swallow the underlying app window")
     let menu = HoverWindow(id: 3, bounds: CGRect(x: 350, y: 250, width: 100, height: 100), layer: 101)
-    precondition(HoverWindowResolver.under(cursor, windows: [overlay, menu, window], overlayLevel: 1000) == nil,
-                 "Do not target a document through an ordinary menu")
-    precondition(HoverWindowResolver.under(CGPoint(x: 1200, y: 900), windows: [overlay, window], overlayLevel: 1000) == nil)
+    precondition(HoverWindowResolver.under(cursor, windows: [overlay, menu, window])?.id == 2,
+                 "Menus do not erase the app capture boundary; OCR uses visible composite pixels")
+    precondition(HoverWindowResolver.under(CGPoint(x: 1200, y: 900), windows: [overlay, window]) == nil)
+
+    let frontWindow = HoverWindow(id: 4, bounds: CGRect(x: 300, y: 200, width: 200, height: 200), layer: 0)
+    precondition(HoverWindowResolver.under(cursor, windows: lowerOverlays + [frontWindow, window])?.id == 4,
+                 "Preserve front-to-back ordering between overlapping app windows")
+    precondition(HoverWindowResolver.under(cursor, windows: [overlay] + lowerOverlays) == nil,
+                 "An overlay alone is not an app capture boundary")
 
     let session = PassageSession()
     let old = session.generation

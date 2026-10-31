@@ -164,9 +164,11 @@ final class ScreenCompanion {
                 self.bot.state.isBusy = false
                 guard let index = PassageGeometry.line(near: mouse, in: lines),
                       self.session.accept(lines, generation: generation) else {
+                    self.logger.notice("Hover OCR completed; lines: \(lines.count), no nearby line")
                     self.bot.state.status = "Hover closer to text · mic off"
                     return
                 }
+                self.logger.notice("Hover OCR matched a line; lines: \(lines.count)")
                 self.notepad.state.lines = lines
                 self.notepad.state.isCurrent = true
                 self.notepad.state.notice = "Text around your cursor · read locally. OCR can contain errors."

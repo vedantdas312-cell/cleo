@@ -21,8 +21,7 @@ struct HoverSurface {
             let bounds = CGRect(x: quartz.minX, y: primary.frame.maxY - quartz.maxY, width: quartz.width, height: quartz.height)
             return HoverWindow(id: id, bounds: bounds, layer: layer)
         }
-        guard let window = HoverWindowResolver.under(point, windows: windows,
-                overlayLevel: Int(CGWindowLevelForKey(.screenSaverWindow))) else { return nil }
+        guard let window = HoverWindowResolver.under(point, windows: windows) else { return nil }
         let region = CGRect(x: point.x - 380, y: point.y - 150, width: 760, height: 300)
             .intersection(window.bounds).intersection(screen.frame)
         guard region.width >= 12, region.height >= 12 else { return nil }

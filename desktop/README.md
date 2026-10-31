@@ -26,7 +26,7 @@ The nearest OCR line must be within 10 horizontal and 8 vertical points of the c
 
 ## Checks
 
-`npm run desktop:test` runs executable Swift assertions for multiple-display coordinate conversion, cursor-to-line matching, high-level overlay filtering and menu occlusion, rejection of stale capture results, real Vision recognition of a synthetic text image, and changed-image detection. CI also builds and verifies the app signature. The backend's DOCX CLI remains separate and retains its Node tests.
+`npm run desktop:test` runs executable Swift assertions for multiple-display coordinate conversion, cursor-to-line matching, high- and low-level overlay filtering, rejection of stale capture results, real Vision recognition of a synthetic text image, and changed-image detection. CI also builds and verifies the app signature. The backend's DOCX CLI remains separate and retains its Node tests.
 
 Native acceptance requires a real desktop: summon from another app, hover over a synthetic passage without selecting it, confirm the mark and bot arrive at that line, move to another line, scroll and verify the old mark clears. Open the notepad, rotate the sample drawing, close and summon again. Check screen-permission denial and resume after granting access. Automated OCR checks do not establish this end-to-end behavior.
 

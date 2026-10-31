@@ -10,15 +10,11 @@ public struct HoverWindow {
 }
 
 public enum HoverWindowResolver {
-    /// WindowServer includes screen-sized cursor overlays in its front-to-back list.
-    /// Their high window level must not prevent reaching the document beneath them.
-    /// Ordinary menus/popovers still block targeting the document behind them.
-    public static func under(_ point: CGPoint, windows: [HoverWindow], overlayLevel: Int) -> HoverWindow? {
-        for window in windows where window.bounds.contains(point) {
-            if window.layer >= overlayLevel { continue }
-            guard window.layer == 0 else { return nil }
-            return window
-        }
-        return nil
+    /// Locate the frontmost ordinary app window as the capture boundary. Overlay
+    /// levels vary between apps, including values below the screen-saver level.
+    /// This is not an occlusion test: OCR reads the composited display, so visible
+    /// menus/overlays are read as shown, never hidden text from a backing window.
+    public static func under(_ point: CGPoint, windows: [HoverWindow]) -> HoverWindow? {
+        windows.first { $0.layer == 0 && $0.bounds.contains(point) }
     }
 }
