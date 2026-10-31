@@ -34,7 +34,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.statusItem = statusItem
         let companion = ScreenCompanion()
         self.companion = companion
-        hotkey = SummonHotkey { [weak companion] in companion?.show() }
+        hotkey = SummonHotkey { [weak companion] in companion?.converse() }
         if hotkey?.start() != true {
             let alert = NSAlert()
             alert.messageText = "Control-C is unavailable"
@@ -44,7 +44,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         companion.show()
     }
 
-    @objc private func showCleo() { companion?.show() }
+    @objc private func showCleo() { companion?.converse() }
 
     func applicationWillTerminate(_ notification: Notification) { hotkey?.stop(); companion?.shutdown() }
 

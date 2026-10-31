@@ -13,7 +13,8 @@ function run(command, args) {
 run('swift', ['build', '--package-path', desktop]);
 const result = spawnSync('swift', ['build', '--package-path', desktop, '--show-bin-path'], { encoding: 'utf8' });
 if (result.status !== 0) throw new Error('Could not locate the Swift build.');
-const bundle = join(root, 'output', 'Cleo.app', 'Contents');
+const app = join(root, 'output', process.env.CLEO_BUILD_APP_NAME || 'Cleo.app');
+const bundle = join(app, 'Contents');
 await mkdir(join(bundle, 'MacOS'), { recursive: true });
 await mkdir(join(bundle, 'Resources'), { recursive: true });
 await copyFile(join(result.stdout.trim(), 'CleoDesktop'), join(bundle, 'MacOS', 'CleoDesktop'));
@@ -26,10 +27,12 @@ await writeFile(join(bundle, 'Info.plist'), JSON.stringify({
   CFBundleIdentifier: 'dev.vdfrz.cleo.source-preview',
   CFBundleName: 'Cleo', CFBundleDisplayName: 'Cleo', CFBundleExecutable: 'CleoDesktop',
   CFBundlePackageType: 'APPL', CFBundleVersion: '2', CFBundleShortVersionString: '0.2.0',
+  NSMicrophoneUsageDescription: 'Cleo listens while your voice session is active so you can discuss the clause you point to. Audio is sent to OpenAI. Stop or dismiss Cleo to turn the microphone off.',
+  CleoNodeExecutable: process.execPath, CleoWorkspace: root,
   LSMinimumSystemVersion: '13.0', LSUIElement: true, NSHighResolutionCapable: true
 }));
 run('/usr/bin/plutil', ['-convert', 'xml1', join(bundle, 'Info.plist')]);
 const signingIdentity = process.env.CLEO_CODESIGN_IDENTITY || '-';
-run('/usr/bin/codesign', ['--force', '--sign', signingIdentity, join(root, 'output', 'Cleo.app')]);
+run('/usr/bin/codesign', ['--force', '--sign', signingIdentity, app]);
 if (signingIdentity === '-') console.log('Development signing: macOS may require screen access to be re-enabled after each changed build. Set CLEO_CODESIGN_IDENTITY to an installed Apple Development identity for stable permissions.');
-console.log('Built output/Cleo.app: native hover companion, local screen text and notepad.');
+console.log(`Built ${app}: native companion with opt-in OpenAI voice. This development build needs the workspace and Node executable to remain in place.`);

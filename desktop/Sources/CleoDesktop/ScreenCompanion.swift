@@ -7,6 +7,8 @@ final class ScreenCompanion {
     let bot = BotPanel()
     private let ink = ScreenInk()
     private let notepad = NotepadPanel()
+    private let voice = VoiceBridge()
+    private lazy var voiceScreen = VoiceScreen(bot: bot, ink: ink, notepad: notepad)
     private let session = PassageSession()
     private var work: Task<Void, Never>?
     private var watch: Task<Void, Never>?
@@ -27,6 +29,16 @@ final class ScreenCompanion {
     private var displayObserver: NSObjectProtocol?
 
     init() {
+        voice.onState = { [weak self] status in self?.bot.state.status = status }
+        voice.onSpeech = { [weak self] in self?.voiceScreen.interrupt() }
+        voice.onEnded = { [weak self] in
+            self?.notepad.state.voiceActive = false
+            self?.voiceScreen.clear()
+        }
+        voice.onAction = { [weak self] action, args, epoch in
+            guard let self else { return ["error": "Cleo closed"] }
+            return await self.voiceScreen.perform(action, args: args, epoch: epoch)
+        }
         bot.onNotepad = { [weak self] in
             guard let self else { return }
             self.notepad.show(on: self.screen ?? NSScreen.main)
@@ -47,6 +59,16 @@ final class ScreenCompanion {
             forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
                 Task { @MainActor in self?.stop() }
             }
+    }
+
+    // Only an explicit hotkey/menu action starts microphone access.
+    func converse() {
+        stop()
+        active = true
+        bot.show()
+        voiceScreen.isCurrent = { [weak self] epoch in self?.voice.isCurrent(epoch) == true }
+        voice.start()
+        notepad.state.voiceActive = voice.isActive
     }
 
     func show() {
@@ -89,6 +111,8 @@ final class ScreenCompanion {
     }
 
     func stop() {
+        voice.stop()
+        voiceScreen.clear()
         active = false
         activation = UUID()
         accessCheck?.cancel(); accessCheck = nil
@@ -110,6 +134,7 @@ final class ScreenCompanion {
 
     private func viewChanged() {
         guard active else { return }
+        if voice.isActive { voiceScreen.invalidate(); return }
         clearTarget()
         processed = false
         settledAt = .now

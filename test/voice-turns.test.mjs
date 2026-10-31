@@ -31,3 +31,12 @@ test('tool continuation keeps the announcement slot closed; closing rejects late
   turns.close(); turns.queueResult('late', 'Late');
   assert.equal(turns.takeResult(), null); assert.equal(turns.audioQueued('r1'), false);
 });
+test('a spoken tool preamble finishing does not announce a background result over its continuation', () => {
+  const turns = new VoiceTurns();
+  turns.speechStarted('u1'); turns.speechStopped(); turns.responseStarted('r1');
+  turns.audioQueued('r1'); turns.responseDone('r1', true, true);
+  turns.queueResult('job1', 'Finding'); turns.playbackFinished('r1');
+  assert.equal(turns.takeResult(), null);
+  turns.responseStarted('r2'); turns.responseDone('r2', false);
+  assert.equal(turns.takeResult().id, 'job1');
+});
