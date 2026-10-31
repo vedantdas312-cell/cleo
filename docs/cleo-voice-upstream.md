@@ -30,6 +30,16 @@ The Mac voice build compiles and is installed locally. Device microphone and com
 
 The first device attempt failed with Apple VoiceProcessingIO error `-10875`: client-side input/output formats did not match. The mixer-to-output connection now explicitly uses the input's voice-processing format; the mixer converts the model's 24 kHz playback separately. On 1 November, the installed corrected app reached `Listening · mic on`, and its native log confirmed 48 kHz input/output with voice processing enabled. This verifies hardware startup; a heard conversational reply and the screen flow still require user acceptance. Audio-start errors now include an error code and log only the domain/code, never speech or credentials.
 
+### Silent microphone conversion (1 November)
+
+The next device check found nonzero sound in the native input tap but all-zero PCM delivered to OpenAI. A synthetic 5.0-channel fixture reproduced the cause: Apple's automatic multichannel-to-mono conversion selected the centre channel (index 2), while the microphone signal was in channel 0. `MicrophonePCM` now selects channel 0 explicitly. Regression checks exercise real AVAudioConverter processing at 44.1/48 kHz with both interleaved and separate channel buffers, verifying signal amplitude and stream duration.
+
+After installing this fix, the live native session forwarded nonzero microphone samples, OpenAI emitted speech-start/stop and committed-turn events, a response completed with audio, and the bot displayed `Cleo speaking`. Audible speaker acceptance and the complete screen flow are still separate checks. Diagnostic files record only numeric levels/counts and allowlisted event names, never audio or transcripts; `.local/voice-diagnostics.jsonl` is owner-readable, capped at 1 MB and replaced each session.
+
+The user subsequently confirmed hearing Cleo's reply. The basic microphone → OpenAI → speaker loop is therefore user-verified. Cleo reported that it could not see the screen; Screen Recording permission and screen-tool acceptance remain unresolved.
+
+Cross-checked the public MIT Clicky implementation at the existing pinned commit: [BuddyAudioConversionSupport.swift](https://github.com/farzaa/clicky/blob/e71105ce091d71dff4d89cf5d8d37ea1df460961/leanring-buddy/BuddyAudioConversionSupport.swift) builds its converter from each incoming buffer's format, and [BuddyDictationManager.swift](https://github.com/farzaa/clicky/blob/e71105ce091d71dff4d89cf5d8d37ea1df460961/leanring-buddy/BuddyDictationManager.swift) installs a microphone tap before starting its engine. That capture setup does not enable VoiceProcessingIO as Cleo does. No additional upstream code was copied for this fix. The supplied REA report covers speech/drawing timing but does not provide a complete recovered native microphone implementation.
+
 ## Runtime boundaries
 
 - The native app owns capture, OCR, coordinates, microphone I/O, speaker playback and windows. A child Node process communicates through private stdin/stdout pipes; no local network listener is opened.

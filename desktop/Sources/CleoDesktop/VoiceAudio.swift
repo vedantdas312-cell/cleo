@@ -1,5 +1,6 @@
 import AVFoundation
 import OSLog
+import CleoPresentation
 
 @MainActor
 final class VoiceAudio {
@@ -20,11 +21,10 @@ final class VoiceAudio {
         try input.setVoiceProcessingEnabled(true)
         let hardware = input.outputFormat(forBus: 0)
         guard hardware.sampleRate > 0, hardware.channelCount > 0,
-              let pcm = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 24000, channels: 1, interleaved: false),
-              let converter = AVAudioConverter(from: hardware, to: pcm),
               let playback = AVAudioFormat(standardFormatWithSampleRate: 24000, channels: 1) else {
             throw NSError(domain: "CleoAudio", code: 1)
         }
+        let converter = try MicrophonePCM(format: hardware)
         engine.attach(player)
         // VoiceProcessingIO requires matching client input/output rates. Connecting
         // only the 24 kHz player lets the mixer propagate that rate to the output,
@@ -33,17 +33,25 @@ final class VoiceAudio {
         engine.connect(engine.mainMixerNode, to: engine.outputNode, format: hardware)
         engine.connect(player, to: engine.mainMixerNode, format: playback)
         let token = generation
+        let audioLogger = logger
+        var lastReport = 0.0
         input.installTap(onBus: 0, bufferSize: 2048, format: hardware) { [weak self] buffer, _ in
-            let capacity = AVAudioFrameCount(ceil(Double(buffer.frameLength) * 24000 / hardware.sampleRate)) + 32
-            guard let output = AVAudioPCMBuffer(pcmFormat: pcm, frameCapacity: capacity) else { return }
-            var supplied = false
-            var error: NSError?
-            converter.convert(to: output, error: &error) { _, status in
-                if supplied { status.pointee = .noDataNow; return nil }
-                supplied = true; status.pointee = .haveData; return buffer
+            let data: Data
+            do { data = try converter.convert(buffer) }
+            catch { audioLogger.error("Microphone conversion failed; code \((error as NSError).code)"); return }
+            let now = Date.timeIntervalSinceReferenceDate
+            if now - lastReport >= 2 {
+                lastReport = now
+                let peaks = (0..<Int(buffer.format.channelCount)).map { channel -> Float in
+                    let interleaved = buffer.format.isInterleaved
+                    guard let samples = buffer.floatChannelData?[interleaved ? 0 : channel] else { return -1 }
+                    return (0..<Int(buffer.frameLength)).reduce(Float(0)) {
+                        max($0, abs(samples[$1 * buffer.stride + (interleaved ? channel : 0)]))
+                    }
+                }
+                audioLogger.notice("Input tap: frames \(buffer.frameLength), channel peaks \(String(describing: peaks), privacy: .public), converted bytes \(data.count)")
             }
-            guard error == nil, output.frameLength > 0, let samples = output.int16ChannelData?[0] else { return }
-            let data = Data(bytes: samples, count: Int(output.frameLength) * 2)
+            guard !data.isEmpty else { return }
             Task { @MainActor in
                 guard let self, self.generation == token else { return }
                 self.onInput(data)
@@ -53,7 +61,7 @@ final class VoiceAudio {
         engine.prepare()
         try engine.start()
         player.play()
-        logger.notice("Audio started; input rate \(hardware.sampleRate), output rate \(self.engine.outputNode.inputFormat(forBus: 0).sampleRate), voice processing \(input.isVoiceProcessingEnabled)")
+        logger.notice("Audio started; input rate \(hardware.sampleRate), output rate \(self.engine.outputNode.inputFormat(forBus: 0).sampleRate), voice processing \(input.isVoiceProcessingEnabled), muted \(input.isVoiceProcessingInputMuted)")
     }
 
     func enqueue(_ data: Data, id: String) {

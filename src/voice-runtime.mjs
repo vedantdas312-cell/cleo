@@ -10,9 +10,11 @@ const schema = properties => ({ type: 'object', properties, required: Object.key
 export class CleoVoice {
   turns = new VoiceTurns(); pending = new Map(); calls = new Map(); audio = new Set();
   epoch = 0; ready = false; closed = false; snapshot = null; reading = Promise.resolve(null);
-  constructor({ apiKey, emit, Session = RealtimeSession, review = reviewWithOpenAI }) {
+  constructor({ apiKey, emit, diagnose = () => {}, Session = RealtimeSession, review = reviewWithOpenAI }) {
     setSensitiveDataLoggingEnabled(false);
     this.emit = emit;
+    this.diagnose = diagnose;
+    this.inputSamples = 0; this.inputPeak = 0; this.lastInputReport = 0;
     this.reviews = new VoiceReviews((question, snapshot, signal) => review(apiKey, question, snapshot, signal),
       (id, result) => { this.turns.queueResult(id, result); this.deliver(); });
     const make = (name, description, properties, execute) => tool({ name, description, parameters: schema(properties),
@@ -76,7 +78,15 @@ export class CleoVoice {
     if (this.closed) return;
     if (message.type === 'audio' && this.ready && typeof message.data === 'string' && message.data.length <= 128000) {
       const data = Buffer.from(message.data, 'base64');
-      if (data.length && data.length % 2 === 0) this.session.sendAudio(data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength));
+      if (data.length && data.length % 2 === 0) {
+        this.session.sendAudio(data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength));
+        this.inputSamples += data.length / 2;
+        for (let i = 0; i < data.length; i += 2) this.inputPeak = Math.max(this.inputPeak, Math.abs(data.readInt16LE(i)));
+        if (Date.now() - this.lastInputReport >= 2000) {
+          this.diagnose({ event: 'microphone_forwarded', seconds: +(this.inputSamples / 24000).toFixed(2), peak: this.inputPeak });
+          this.lastInputReport = Date.now(); this.inputPeak = 0;
+        }
+      }
     } else if (message.type === 'result') {
       const pending = this.pending.get(message.id);
       if (pending) { clearTimeout(pending.timer); this.pending.delete(message.id); pending.resolve(message.result); }
@@ -86,6 +96,10 @@ export class CleoVoice {
   }
   event(event) {
     if (this.closed) return;
+    if (['session.updated', 'input_audio_buffer.speech_started', 'input_audio_buffer.speech_stopped',
+      'input_audio_buffer.committed', 'response.created', 'response.done'].includes(event.type)) {
+      this.diagnose({ event: event.type, ...(event.type === 'response.done' ? { status: event.response?.status, audio: this.audio.has(event.response.id) } : {}) });
+    }
     if (event.type === 'session.updated' && !this.ready) {
       this.ready = true; clearTimeout(this.deadline); this.emit({ type: 'ready' });
     } else if (event.type === 'input_audio_buffer.speech_started') {

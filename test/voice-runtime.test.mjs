@@ -13,6 +13,19 @@ class Session extends EventEmitter {
 }
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
+test('microphone diagnostics expose sample counts and levels, never audio or text', () => {
+  const reports = [], voice = new CleoVoice({ apiKey: 'test-only', emit: () => {}, diagnose: e => reports.push(e), Session });
+  try {
+    voice.event({ type: 'session.updated' });
+    const pcm = Buffer.alloc(4800);
+    pcm.writeInt16LE(-5000, 10);
+    voice.input({ type: 'audio', data: pcm.toString('base64') });
+    assert.equal(voice.session.audio.length, 1);
+    assert.deepEqual(reports.at(-1), { event: 'microphone_forwarded', seconds: 0.1, peak: 5000 });
+    assert.equal(JSON.stringify(reports).includes(pcm.toString('base64')), false);
+  } finally { voice.close(); }
+});
+
 test('waits for configured connection and fresh screen context; abandoned turn cannot respond', async () => {
   const events = [], voice = new CleoVoice({ apiKey: 'test-only', emit: e => events.push(e), Session });
   try {
