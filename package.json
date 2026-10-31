@@ -16,7 +16,8 @@
     "docs:preview": "node scripts/docs-preview.mjs",
     "docs:apply": "node scripts/docs-apply.mjs",
     "athena:ask": "node scripts/athena-ask.mjs",
-    "docx:draft": "node scripts/draft.ts"
+    "docx:draft": "node scripts/draft.ts",
+    "lint": "node scripts/ci-lint.mjs"
   },
   "dependencies": {
     "@xmldom/xmldom": "^0.9.12",

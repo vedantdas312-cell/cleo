@@ -27,7 +27,7 @@ export function createApp(workflow: Workflow, skills = new LegalSkillLibrary()) 
     };
     try {
       const url = new URL(request.url ?? '/', workflow.config.publicUrl);
-      if (request.method === 'GET' && url.pathname === '/health') return json(200, { ok: true, service: 'cleo-redlines' });
+      if (request.method === 'GET' && url.pathname === '/health') return json(200, { ok: true, service: 'cleo-redlines', revision: process.env.CLEO_BUILD_SHA ?? 'development' });
       if (request.method === 'GET' && (url.pathname.startsWith('/files/') || url.pathname.startsWith('/drafts/') || url.pathname.startsWith('/previews/'))) {
         const file = await workflow.download(url);
         const filename = ['Cleo-draft.docx', 'Cleo-redlined.docx', 'Cleo-converted-redline.docx', 'Cleo-redline-review.pdf'].includes(file.filename) ? file.filename : 'Cleo-document.docx';

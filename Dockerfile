@@ -1,4 +1,6 @@
 FROM node:24-bookworm-slim
+ARG CLEO_BUILD_SHA=development
+ENV CLEO_BUILD_SHA=${CLEO_BUILD_SHA}
 WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates postgresql-15 gosu poppler-utils antiword catdoc && rm -rf /var/lib/apt/lists/*
 COPY package.json package-lock.json ./

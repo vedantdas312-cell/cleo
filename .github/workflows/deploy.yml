@@ -1,0 +1,58 @@
+name: Deploy Cleo to Maritime
+
+on:
+  workflow_run:
+    workflows: ['Cleo CI']
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      rollback_commit:
+        description: 'Full SHA of a previously checked main commit to redeploy'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: cleo-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy and verify production
+    if: >-
+      github.repository == 'vdfrz/athena-hackathon' &&
+      ((github.event_name == 'workflow_run' &&
+        github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.event == 'push' &&
+        github.event.workflow_run.head_branch == 'main') ||
+       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Verify the commit and successful main-branch checks
+        id: target
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          RUN_COMMIT: ${{ github.event.workflow_run.head_sha }}
+          ROLLBACK_COMMIT: ${{ inputs.rollback_commit }}
+        run: node scripts/ci-deploy-target.mjs
+      - name: Deploy the checked revision and verify health
+        if: steps.target.outputs.deploy == 'true'
+        env:
+          MARITIME_DEPLOY_KEY: ${{ secrets.MARITIME_DEPLOY_KEY }}
+          CLEO_DEPLOY_COMMIT: ${{ steps.target.outputs.commit }}
+        run: node scripts/deploy-maritime.mjs

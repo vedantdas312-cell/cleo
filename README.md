@@ -39,7 +39,7 @@ Set the variables in [.env.example](.env.example) securely in the process enviro
 
 Configure the Keiki agent using [Cleo's instructions](config/cleo-instructions.md) and the [six webhook tool definitions](config/cleo-skill-tools.json). Register the verified tester identity and exact attachment origins. Keep developer credentials, webhook credentials and download-signing secrets out of source control.
 
-The Dockerfile and container launch scripts describe the existing Maritime deployment. This GitHub push does not create another instance or automatically redeploy it.
+The Dockerfile and container launch scripts describe the existing Maritime deployment. The [CI/CD workflow](docs/ci-cd.md) tests changes on GitHub and, once merged into `main`, deploys checked main commits to the existing instance. Feature-branch pushes do not deploy.
 
 ## Improvements to make
 
