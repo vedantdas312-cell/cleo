@@ -1,5 +1,6 @@
 import AppKit
 import AVFoundation
+import OSLog
 
 @MainActor
 final class VoiceBridge {
@@ -11,6 +12,7 @@ final class VoiceBridge {
     private var generation = UUID()
     private var epoch = 0
     private let writes = DispatchQueue(label: "dev.vdfrz.cleo.voice-input")
+    private let logger = Logger(subsystem: "dev.vdfrz.cleo.source-preview", category: "voice-audio")
     var onState: (String) -> Void = { _ in }
     var onSpeech: () -> Void = {}
     var onEnded: () -> Void = {}
@@ -77,7 +79,11 @@ final class VoiceBridge {
                 }
                 self.audio = audio
                 do { try audio.start(); self.onState("Listening · mic on") }
-                catch { self.onState("Audio device unavailable · mic off"); self.stop() }
+                catch {
+                    let failure = error as NSError
+                    self.logger.error("Audio startup failed; domain \(failure.domain, privacy: .public), code \(failure.code)")
+                    self.onState("Audio startup failed (\(failure.code)) · mic off"); self.stop()
+                }
             }
         case "speech_started":
             epoch = message["epoch"] as? Int ?? epoch + 1

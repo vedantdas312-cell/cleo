@@ -28,6 +28,8 @@ Live OpenAI `gpt-realtime-2.1` sessions generated Marin and Cedar auditions. `no
 
 The Mac voice build compiles and is installed locally. Device microphone and complete hover/speak/mark/notepad acceptance remain pending. Screen Recording access was rejected after the changed ad-hoc signature. GitHub publication is blocked: the CLI returned 401 and the connector could not access `vdfrz/athena-hackathon`. No voice PR, merge or deployment is claimed.
 
+The first device attempt failed with Apple VoiceProcessingIO error `-10875`: client-side input/output formats did not match. The mixer-to-output connection now explicitly uses the input's voice-processing format; the mixer converts the model's 24 kHz playback separately. On 1 November, the installed corrected app reached `Listening · mic on`, and its native log confirmed 48 kHz input/output with voice processing enabled. This verifies hardware startup; a heard conversational reply and the screen flow still require user acceptance. Audio-start errors now include an error code and log only the domain/code, never speech or credentials.
+
 ## Runtime boundaries
 
 - The native app owns capture, OCR, coordinates, microphone I/O, speaker playback and windows. A child Node process communicates through private stdin/stdout pipes; no local network listener is opened.

@@ -1,4 +1,5 @@
 import AVFoundation
+import OSLog
 
 @MainActor
 final class VoiceAudio {
@@ -10,6 +11,7 @@ final class VoiceAudio {
     private var pending: [String: Int] = [:]
     private var done = Set<String>()
     private var begun = Set<String>()
+    private let logger = Logger(subsystem: "dev.vdfrz.cleo.source-preview", category: "voice-audio")
     var onInput: (Data) -> Void = { _ in }
     var onPlayback: (String, Bool) -> Void = { _, _ in }
 
@@ -24,6 +26,11 @@ final class VoiceAudio {
             throw NSError(domain: "CleoAudio", code: 1)
         }
         engine.attach(player)
+        // VoiceProcessingIO requires matching client input/output rates. Connecting
+        // only the 24 kHz player lets the mixer propagate that rate to the output,
+        // while the input tap remains at the device's voice-processing rate.
+        // Keep both I/O sides at that rate; the mixer resamples model playback.
+        engine.connect(engine.mainMixerNode, to: engine.outputNode, format: hardware)
         engine.connect(player, to: engine.mainMixerNode, format: playback)
         let token = generation
         input.installTap(onBus: 0, bufferSize: 2048, format: hardware) { [weak self] buffer, _ in
@@ -46,6 +53,7 @@ final class VoiceAudio {
         engine.prepare()
         try engine.start()
         player.play()
+        logger.notice("Audio started; input rate \(hardware.sampleRate), output rate \(self.engine.outputNode.inputFormat(forBus: 0).sampleRate), voice processing \(input.isVoiceProcessingEnabled)")
     }
 
     func enqueue(_ data: Data, id: String) {

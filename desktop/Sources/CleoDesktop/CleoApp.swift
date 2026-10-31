@@ -19,6 +19,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let mainMenu = NSMenu(), applicationItem = NSMenuItem(), applicationMenu = NSMenu()
+        let talk = applicationMenu.addItem(withTitle: "Talk to Cleo", action: #selector(showCleo), keyEquivalent: "")
+        talk.target = self
         applicationMenu.addItem(withTitle: "Quit Cleo", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         applicationItem.submenu = applicationMenu
         mainMenu.addItem(applicationItem)
