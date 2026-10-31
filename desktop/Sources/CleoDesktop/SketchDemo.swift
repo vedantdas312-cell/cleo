@@ -33,7 +33,7 @@ struct SketchDemo: View {
                 path.addLines(face.points)
                 path.closeSubpath()
                 context.fill(path, with: .color(face.tint))
-                context.stroke(path.trimmedPath(from: 0, to: reveal), with: .color(.primary.opacity(0.7)), lineWidth: 1.5)
+                context.stroke(path.trimmedPath(from: 0, to: reveal), with: .color(.black.opacity(0.65)), lineWidth: 1.5)
             }
             context.draw(Text("Exposure").font(.system(size: 12, design: .rounded)), at: project(-0.7, -0.65, 0.5))
             context.draw(Text("Example cap").font(.system(size: 12, design: .rounded)), at: project(1.3, -0.65, 0.5))
