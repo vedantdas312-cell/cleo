@@ -22,4 +22,18 @@ This integration does not import the Qwen desktop UI, wake-word listener, shell/
 
 ## Verification
 
-Local lifecycle tests cover speech/playback gating, interrupted-response rejection, tool continuation and closed-session cleanup. Live provider, microphone, interruption timing and native presentation acceptance require separate end-to-end verification; these tests alone do not establish that voice works.
+On 1 November 2026, all 66 Node tests, TypeScript checks, JavaScript syntax checks, native Swift build and presentation checks passed. Lifecycle tests cover speech/playback gating, interrupted-response rejection, tool continuation, accepted-review cancellation/deduplication and closed-session cleanup.
+
+Live OpenAI `gpt-realtime-2.1` sessions generated Marin and Cedar auditions. `node scripts/voice-smoke.mjs --live` exercised the official SDK's actual model/tool loop against a synthetic clause: `refresh_screen`, `mark_passage`, `show_notepad`, then 10.7 seconds of generated audio. Native tool receipts were simulated; this does not establish microphone, speaker, interruption or visible UI behavior.
+
+The Mac voice build compiles and is installed locally. Device microphone and complete hover/speak/mark/notepad acceptance remain pending. Screen Recording access was rejected after the changed ad-hoc signature. GitHub publication is blocked: the CLI returned 401 and the connector could not access `vdfrz/athena-hackathon`. No voice PR, merge or deployment is claimed.
+
+## Runtime boundaries
+
+- The native app owns capture, OCR, coordinates, microphone I/O, speaker playback and windows. A child Node process communicates through private stdin/stdout pipes; no local network listener is opened.
+- The official OpenAI SDK owns the Realtime connection, tool invocation and audio protocol. Current voice is Marin. Qwen's imported modules own turn correlation and the announcement window; Cleo adds a bounded result queue and native playback receipts.
+- The microphone starts only after an explicit Control-C/menu action and a configured connection. Stop, dismiss, process failure and the ten-minute session limit end it. Speech interruption stops output while the microphone remains available for the next turn.
+- At speech start, Cleo reads the visible window under the pointer, excluding its own windows and cursor. At most 80 OCR lines (each truncated to 1,000 characters) are sent as text to OpenAI. Images stay in local memory. Native marking rechecks window identity, image signature and target text/bounds; the model never chooses raw coordinates.
+- The notepad renders bounded text and up to four connected explanation steps. It does not execute generated HTML, JavaScript or drawing code. Freehand illustrations, generated 3D animation and word-by-word speech-synchronized drawing are not implemented.
+- Longer reviews use OpenAI Responses (`gpt-4.1`, `store:false`) on the existing excerpt, with a 60-second timeout. Up to eight session-local jobs can be accepted. They are not persistent Maritime jobs: ending the voice session cancels outstanding work. Keiki/iMessage and document editing remain separate.
+- Credentials come from ignored, owner-readable `.local/voice.env`, or `CLEO_VOICE_ENV` for standalone scripts. They are never embedded in the app or Git. Sensitive SDK logging and provider error details are suppressed. This development app requires its checkout, dependencies and configured Node executable to remain in place.
