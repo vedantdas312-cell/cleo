@@ -3,6 +3,7 @@
 import AppKit
 import SwiftUI
 import CleoSource
+import OSLog
 
 private final class CompanionWindow: NSPanel {
     override var canBecomeKey: Bool { true }
@@ -40,8 +41,15 @@ final class CompanionPanel: NSObject {
     }
 
     @objc func showPanel() {
+        // Accessory apps can receive a hotkey while hidden or inactive. Order the
+        // panel explicitly, including when its last window was closed/minimized.
+        NSApp.unhide(nil)
+        if window.isMiniaturized { window.deminiaturize(nil) }
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
+        window.orderFrontRegardless()
+        Logger(subsystem: "dev.vdfrz.cleo.source-preview", category: "panel")
+            .info("Panel requested: visible=\(self.window.isVisible), key=\(self.window.isKeyWindow), active=\(NSApp.isActive)")
         Task { await selection.recheck() }
     }
 }
