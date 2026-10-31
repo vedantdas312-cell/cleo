@@ -1,6 +1,6 @@
 # Cleo hover companion
 
-Control-C summons a small floating bot. Pause your mouse over visible text for about 600 ms: Cleo reads a bounded area around the cursor locally, glides beside the nearest text line and draws a mint outline. There is no selection button, drag selection, notch or Word source-inspection window.
+Control-C summons a small floating bot that follows the mouse using Clicky’s adapted native tracking timer. Pause your mouse over visible text for about 600 ms: Cleo reads a bounded area around the cursor locally, glides beside the nearest text line and draws a mint outline. There is no selection button, drag selection, notch or Word source-inspection window.
 
 Moving the pointer to another passage, scrolling, switching apps or changing the observed pixels invalidates the mark. The notepad retains earlier text but labels it stale. Its Drawing demo is an original, rotatable block diagram, not an AI-generated explanation. The microphone stays off. This increment does not interpret requests, edit Google Docs, generate redlines or call Keiki, Maritime, AssemblyAI or another provider.
 
@@ -14,7 +14,7 @@ npm run desktop:build
 open output/Cleo.app
 ```
 
-Allow Cleo in System Settings → Privacy & Security → Screen Recording when macOS requests it, then reopen Cleo. The app is ad-hoc signed for development, not notarized or packaged as an installer. It retains its existing bundle identifier to preserve shortcut/permission identity. Rebuilding can still require macOS to reauthorize capture.
+Allow Cleo in System Settings → Privacy & Security → Screen Recording when macOS requests it, then reopen Cleo. The app is ad-hoc signed for development, not notarized or packaged as an installer. It retains its existing bundle identifier to preserve shortcut/permission identity. Rebuilding with ad-hoc signing can leave an old permission switch on while the new app lacks access; refresh Cleo’s switch after the final build and reopen it. For repeat development builds, set `CLEO_CODESIGN_IDENTITY` to an installed Apple Development signing identity. The build does not create a certificate or alter privacy settings.
 
 Use the menu-bar sparkle → Show Cleo if the hotkey is occupied. Control-C is reserved globally while the app runs, including in Terminal. Quit Cleo to restore the normal Terminal interrupt. Stop pauses hover capture; Control-C resumes. Close hides the bot and notepad and stops capture. Opening the notepad is optional and does not select a document.
 
@@ -26,10 +26,10 @@ The nearest OCR line must be within 10 horizontal and 8 vertical points of the c
 
 ## Checks
 
-`npm run desktop:test` runs executable Swift assertions for multiple-display coordinate conversion, cursor-to-line matching, rejection of stale capture results, real Vision recognition of a synthetic text image, and changed-image detection. CI also builds and verifies the app signature. The backend's DOCX CLI remains separate and retains its Node tests.
+`npm run desktop:test` runs executable Swift assertions for multiple-display coordinate conversion, cursor-to-line matching, high-level overlay filtering and menu occlusion, rejection of stale capture results, real Vision recognition of a synthetic text image, and changed-image detection. CI also builds and verifies the app signature. The backend's DOCX CLI remains separate and retains its Node tests.
 
 Native acceptance requires a real desktop: summon from another app, hover over a synthetic passage without selecting it, confirm the mark and bot arrive at that line, move to another line, scroll and verify the old mark clears. Open the notepad, rotate the sample drawing, close and summon again. Check screen-permission denial and resume after granting access. Automated OCR checks do not establish this end-to-end behavior.
 
 ## Provenance
 
-The presentation implementation is original Cleo code. HeyClicky's observable behavior informed the requirements; no decompiled code, prompts, assets or proprietary drawing engine were imported. The earlier Word inspector and selection overlay have been removed. The historical Glide MIT notice remains in `ThirdParty/Glide-LICENSE` and the built app; the [earlier inspection record](../docs/cleo-desktop-source-slice.md) describes that retired shell and the broader integration plan.
+The bot artwork and presentation are Cleo code. Mouse sampling adapts the MIT-licensed public Clicky timer, with its notice retained in the repository and app. See [upstream inspection and hover diagnosis](../docs/cleo-hover-upstream.md). HeyClicky's observable behavior informed the requirements; no decompiled code, prompts, assets or proprietary drawing engine were imported. The earlier Word inspector and selection overlay have been removed. The historical Glide MIT notice remains in `ThirdParty/Glide-LICENSE` and the built app; the [earlier inspection record](../docs/cleo-desktop-source-slice.md) describes that retired shell and the broader integration plan.

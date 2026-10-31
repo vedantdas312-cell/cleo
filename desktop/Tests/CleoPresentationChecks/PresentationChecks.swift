@@ -13,6 +13,18 @@ func presentationChecks() async throws {
     precondition(PassageGeometry.screenRect(CGRect(x: -0.1, y: 0, width: 0.5, height: 0.5), in: region) == nil)
     precondition(!PassageGeometry.valid(CGRect(x: Double.infinity, y: 0, width: 20, height: 20)))
 
+    // Reproduce the real Mac failure: a cursor overlay covers the whole display
+    // at level 1000, before the ordinary document window in WindowServer order.
+    let window = HoverWindow(id: 2, bounds: CGRect(x: 0, y: 0, width: 900, height: 700), layer: 0)
+    let overlay = HoverWindow(id: 1, bounds: window.bounds, layer: 1000)
+    let cursor = CGPoint(x: 400, y: 300)
+    precondition(HoverWindowResolver.under(cursor, windows: [overlay, window], overlayLevel: 1000)?.id == 2,
+                 "A cursor overlay must not swallow hover targeting")
+    let menu = HoverWindow(id: 3, bounds: CGRect(x: 350, y: 250, width: 100, height: 100), layer: 101)
+    precondition(HoverWindowResolver.under(cursor, windows: [overlay, menu, window], overlayLevel: 1000) == nil,
+                 "Do not target a document through an ordinary menu")
+    precondition(HoverWindowResolver.under(CGPoint(x: 1200, y: 900), windows: [overlay, window], overlayLevel: 1000) == nil)
+
     let session = PassageSession()
     let old = session.generation
     let newer = session.invalidate()

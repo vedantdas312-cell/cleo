@@ -52,6 +52,21 @@ final class BotPanel {
         }
     }
 
+    func follow(_ mouse: CGPoint, on screen: NSScreen) {
+        let area = screen.visibleFrame.insetBy(dx: 10, dy: 10)
+        var target = CGPoint(x: min(max(mouse.x + 18, area.minX), area.maxX - window.frame.width),
+                             y: max(mouse.y - 70, area.minY))
+        // At the bottom edge, place above the mouse so the bot never covers its own target.
+        if CGRect(origin: target, size: window.frame.size).insetBy(dx: -6, dy: -6).contains(mouse) {
+            target.y = min(mouse.y + 18, area.maxY - window.frame.height)
+        }
+        target.y = min(target.y, area.maxY - window.frame.height)
+        let previous = window.frame.origin
+        let blend: CGFloat = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 1 : 0.24
+        window.setFrameOrigin(CGPoint(x: previous.x + (target.x - previous.x) * blend,
+                                      y: previous.y + (target.y - previous.y) * blend))
+    }
+
     func place(near point: CGPoint, on screen: NSScreen, animated: Bool, arrival: @escaping () -> Void = {}) {
         movement?.cancel()
         let available = screen.visibleFrame.insetBy(dx: 10, dy: 10)

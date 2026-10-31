@@ -10,22 +10,22 @@ struct HoverSurface {
     @MainActor static func under(_ point: CGPoint) -> HoverSurface? {
         guard let screen = NSScreen.screens.first(where: { $0.frame.contains(point) }),
               let primary = NSScreen.screens.first,
-              let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return nil }
-        for window in windows {
+              let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return nil }
+        let windows = info.compactMap { window -> HoverWindow? in
             guard (window[kCGWindowOwnerPID as String] as? Int32) != ProcessInfo.processInfo.processIdentifier,
                   (window[kCGWindowAlpha as String] as? Double ?? 0) > 0,
                   let dictionary = window[kCGWindowBounds as String] as? [String: Any],
-                  let quartz = CGRect(dictionaryRepresentation: dictionary as CFDictionary) else { continue }
-            let bounds = CGRect(x: quartz.minX, y: primary.frame.maxY - quartz.maxY, width: quartz.width, height: quartz.height)
-            guard bounds.contains(point) else { continue }
-            // A menu or popover over the document is not a text surface.
-            guard (window[kCGWindowLayer as String] as? Int) == 0,
+                  let quartz = CGRect(dictionaryRepresentation: dictionary as CFDictionary),
+                  let layer = window[kCGWindowLayer as String] as? Int,
                   let id = window[kCGWindowNumber as String] as? UInt32 else { return nil }
-            let region = CGRect(x: point.x - 380, y: point.y - 150, width: 760, height: 300)
-                .intersection(bounds).intersection(screen.frame)
-            guard region.width >= 12, region.height >= 12 else { return nil }
-            return HoverSurface(id: id, bounds: bounds, region: region, screen: screen)
+            let bounds = CGRect(x: quartz.minX, y: primary.frame.maxY - quartz.maxY, width: quartz.width, height: quartz.height)
+            return HoverWindow(id: id, bounds: bounds, layer: layer)
         }
-        return nil
+        guard let window = HoverWindowResolver.under(point, windows: windows,
+                overlayLevel: Int(CGWindowLevelForKey(.screenSaverWindow))) else { return nil }
+        let region = CGRect(x: point.x - 380, y: point.y - 150, width: 760, height: 300)
+            .intersection(window.bounds).intersection(screen.frame)
+        guard region.width >= 12, region.height >= 12 else { return nil }
+        return HoverSurface(id: window.id, bounds: window.bounds, region: region, screen: screen)
     }
 }

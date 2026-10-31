@@ -17,7 +17,9 @@ const bundle = join(root, 'output', 'Cleo.app', 'Contents');
 await mkdir(join(bundle, 'MacOS'), { recursive: true });
 await mkdir(join(bundle, 'Resources'), { recursive: true });
 await copyFile(join(result.stdout.trim(), 'CleoDesktop'), join(bundle, 'MacOS', 'CleoDesktop'));
-await copyFile(join(desktop, 'ThirdParty', 'Glide-LICENSE'), join(bundle, 'Resources', 'Glide-LICENSE'));
+for (const notice of ['Glide-LICENSE', 'Clicky-LICENSE']) {
+  await copyFile(join(desktop, 'ThirdParty', notice), join(bundle, 'Resources', notice));
+}
 // Retire the generated Word inspector bundle when rebuilding an existing app.
 await rm(join(bundle, 'Resources', 'reader'), { recursive: true, force: true });
 await writeFile(join(bundle, 'Info.plist'), JSON.stringify({
@@ -27,5 +29,7 @@ await writeFile(join(bundle, 'Info.plist'), JSON.stringify({
   LSMinimumSystemVersion: '13.0', LSUIElement: true, NSHighResolutionCapable: true
 }));
 run('/usr/bin/plutil', ['-convert', 'xml1', join(bundle, 'Info.plist')]);
-run('/usr/bin/codesign', ['--force', '--sign', '-', join(root, 'output', 'Cleo.app')]);
+const signingIdentity = process.env.CLEO_CODESIGN_IDENTITY || '-';
+run('/usr/bin/codesign', ['--force', '--sign', signingIdentity, join(root, 'output', 'Cleo.app')]);
+if (signingIdentity === '-') console.log('Development signing: macOS may require screen access to be re-enabled after each changed build. Set CLEO_CODESIGN_IDENTITY to an installed Apple Development identity for stable permissions.');
 console.log('Built output/Cleo.app: native hover companion, local screen text and notepad.');
