@@ -7,7 +7,7 @@ enum ScreenPassageError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .unavailable: return "Screen passage capture needs macOS 14 or later."
-        case .permission: return "Allow Cleo in System Settings → Privacy & Security → Screen Recording, then reopen Cleo. If it is already on after a development rebuild, turn it off and on again for this build."
+        case .permission: return "macOS denied screen access. Check Cleo in System Settings → Privacy & Security → Screen Recording, then reopen Cleo."
         case .display: return "That display is no longer available. Hover over the passage again."
         case .selection: return "Hover farther inside the document window."
         }

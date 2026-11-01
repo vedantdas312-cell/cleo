@@ -46,8 +46,10 @@ apps report `unknown`. The model still checks tool receipts when drawing.
 native capability status/build, tool calls, categorized native failures,
 object counts and microphone levels. It does not retain spoken text, screen
 text, drawing labels, audio or credentials. Native logs identify the bundle,
-workspace and Node executable. The diagnostics file is bounded and replaced
-for each voice session, so copy it before restarting a failing session.
+workspace and Node executable. The current diagnostics file is bounded to 1 MB;
+four prior sessions are retained as `voice-diagnostics.1.jsonl` through `.4.jsonl`
+so reconnecting does not erase the failing session. These contain no user audio,
+screen text or drawing labels.
 
 A successful `read_notepad` proves the canvas can be read, not that a sketch was
 queued or drawn. A successful `sketch_notepad` receipt means queued for playback.
@@ -61,6 +63,50 @@ preserving read-only document access and iMessage limitations. Its manifest
 hash is updated; imported vendor references and licenses are unchanged.
 
 ## November 1 investigation evidence
+
+### Follow-up: speech-aligned marks and changing clauses
+
+The user clarified that precise highlighting worked, but arrived silently before
+the explanation. Native marking now returns a `ready_for_speech` receipt after
+validating the exact text; nothing is drawn until speaker playback starts. The
+target is then revalidated through the same window/frame/OCR checks. Interrupting
+or changing the page discards pending marks. No marking geometry or phrase
+matching was loosened. A device check with actual Marin PCM playback confirmed
+`silentBeforeSpeech: true` and `displayedDuringSpeech: true`.
+
+The user's second-clause drawing failure was not reproduced by the initial
+three-turn native run: the first diagram, its follow-up, and a different clause
+all completed. Detailed diagnostics from the user's failed session had already
+been overwritten by a reconnect, so its exact rejection remains unconfirmed.
+Drawing validation now returns a categorized, recoverable rejection with the
+actual canvas revision. Policy asks for one corrected plan, retains an existing
+same-clause sketch, and uses a fresh diagram for a different clause. A rejected
+plan does not destroy the previous completed drawing. Diagnostics now retain
+four prior sessions to preserve future failure evidence.
+
+The deliberate-rejection run exposed a further renderer stall: the corrected
+plan began but no object completed. Animation progress now has a monotonic timer
+fallback when WebKit does not deliver a frame, with duplicate callbacks cancelled.
+A renderer regression test with all animation frames suppressed completes. The
+final native Marin run passed all three turns (7, 9, then 7 completed objects),
+including a deliberately invalid plan followed by a successful corrected plan.
+This verifies synthetic recovery; the user's exact original error remains unknown.
+All 80 Node tests, TypeScript and syntax checks passed; native presentation checks
+and the signed shell build passed during this change.
+
+The `--notepad-live-check` acceptance script also supports a local
+`.local/notepad-multiclause-check` marker (or direct script `--multiclause`) to
+advance speech epochs between three synthetic requests and deliberately reject
+the first new-clause plan. This tests recovery, not a reproduction of the user's
+unknown error. Remove the marker after the run. The separate timing check uses
+`--pointing-live-check --speech-mark-check` and reads local 24 kHz mono PCM from
+`.local/speech-mark-check.pcm`; no microphone is used in either scripted test.
+
+An initial timing fixture passed too much audio in one buffer; its generic
+failure label incorrectly said screen access was needed. Audio is now supplied
+in production-sized chunks, and generic pointing failures no longer claim a
+permission problem. The old blanket “toggle off and on” advice was removed.
+The installed app's real screen and microphone captures passed independently.
 
 ### Follow-up: progress labels and passive hovering
 

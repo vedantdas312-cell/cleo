@@ -27,7 +27,7 @@ Local development does not require paid Apple Developer Program enrollment. A fr
 
 During voice sessions, microphone audio and bounded visible OCR text go to OpenAI. Screen images stay in memory on the Mac. The app does not save audio recordings or transcripts. Audition scripts intentionally save generated samples under ignored `output/voice-previews`.
 
-The native side validates opaque snapshot/line IDs, current window position, image changes and fresh target OCR before marking. Scrolling, clicking or switching apps invalidates screen marks. Independent notes remain. OCR can misread or miss text; this is not browser accessibility-tree integration or authoritative document identity.
+The native side validates opaque snapshot/line IDs, current window position, image changes and fresh target OCR before preparing a mark. The mark remains invisible until Cleo's actual speaker playback starts; it is revalidated before appearing during the explanation. Scrolling, clicking, switching apps or interrupting discards pending marks. Independent notes remain. OCR can misread or miss text; this is not browser accessibility-tree integration or authoritative document identity.
 
 Voice tools can read, mark, show a note and perform a bounded read-only clause review. They cannot edit documents, sign, send messages or execute code. Review jobs survive speech interruptions but end with the session; they are not persistent Maritime work. The separate DOCX/iMessage backend is unchanged.
 

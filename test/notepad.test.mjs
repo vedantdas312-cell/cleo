@@ -1,8 +1,24 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { SketchBook, validElement, arrange } from '../desktop/NotepadWeb/book.mjs';
+import { SketchBook, validElement, arrange, sketchRejection } from '../desktop/NotepadWeb/book.mjs';
 const label = id => ({ id, kind: 'label', x: 60, y: 80, width: 300, height: 70, text: 'Thirty days', color: 'ink', points: [] });
 const patch = (revision, elements, mode = 'append') => ({ expectedRevision: revision, title: 'Notice', mode, removeIDs: [], elements });
+test('a rejected second-clause plan is recoverable and cannot destroy the first sketch', () => {
+  const book = new SketchBook();
+  book.stage(patch(0, [label('first')]), 1);
+  const first = book.begin(1); first.elements.forEach(e => book.drawn(e, first.revision)); book.finish(first.revision);
+  const before = book.snapshot();
+  let failure;
+  try { book.stage(patch(1, [{...label('second'), x: 999}], 'replace'), 2); }
+  catch (error) { failure = sketchRejection(error, book.snapshot()); }
+  assert.equal(failure.retryable, true);
+  assert.equal(failure.code, 'invalid_plan');
+  assert.equal(failure.currentRevision, 1);
+  assert.deepEqual(book.snapshot(), before);
+  book.stage(patch(1, [label('second')], 'replace'), 2);
+  const second = book.begin(2); second.elements.forEach(e => book.drawn(e, second.revision)); book.finish(second.revision);
+  assert.deepEqual(book.snapshot().elements.map(e => e.id), ['second']);
+});
 test('captions remain inside their boxes and connectors avoid intervening labels',()=>{
   const box={...label('box'),kind:'rectangle',width:350,height:140,text:''};
   const caption={...label('caption'),x:70,y:90};

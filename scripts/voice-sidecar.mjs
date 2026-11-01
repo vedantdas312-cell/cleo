@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { parseEnv } from 'node:util';
 import { CleoVoice } from '../src/voice-runtime.mjs';
-import { openSync, writeSync, closeSync } from 'node:fs';
+import { openSync, writeSync, closeSync, renameSync } from 'node:fs';
 
 const emit = message => process.stdout.write(`${JSON.stringify(message)}\n`);
 let voice;
@@ -9,9 +9,15 @@ try {
   const env = parseEnv(await readFile(process.env.CLEO_VOICE_ENV || '.local/voice.env', 'utf8'));
   if (!env.OPENAI_API_KEY) throw new Error('Missing key');
   // Numeric levels and event names only. Never retain audio, text, IDs or keys.
-  // One bounded file, replaced per session; diagnostics must not block startup.
+  // Retain four bounded prior sessions so a reconnect cannot erase the failure.
+  // Diagnostics must not block startup and never retain user audio or text.
   let diagnosticFile;
-  try { diagnosticFile = openSync('.local/voice-diagnostics.jsonl', 'w', 0o600); } catch {}
+  try {
+    for (let i = 3; i >= 0; i--) {
+      try { renameSync(i ? `.local/voice-diagnostics.${i}.jsonl` : '.local/voice-diagnostics.jsonl', `.local/voice-diagnostics.${i + 1}.jsonl`); } catch {}
+    }
+    diagnosticFile = openSync('.local/voice-diagnostics.jsonl', 'w', 0o600);
+  } catch {}
   let diagnosticBytes = 0;
   const diagnose = event => {
     if (diagnosticFile === undefined || diagnosticBytes >= 1000000) return;

@@ -43,6 +43,7 @@ final class ScreenCompanion {
             self?.presentActivity()
         }
         voice.onPlaybackStart = { [weak self] epoch in self?.voiceScreen.playbackStarted(epoch: epoch) }
+        voice.onPlaybackEnd = { [weak self] epoch in self?.voiceScreen.playbackEnded(epoch: epoch) }
         voice.onSpeechDuration = { [weak self] seconds in
             Task { await self?.notepad.sketch.call("pace", payload: ["seconds": seconds]) }
         }
@@ -97,7 +98,7 @@ final class ScreenCompanion {
         voice.start(acceptanceCheck: true)
     }
 
-    func checkPointing(sentence: Bool = false) {
+    func checkPointing(sentence: Bool = false, speechAligned: Bool = false) {
         stop(); bot.show()
         let token = activation
         voiceScreen.isCurrent = { [weak self] in $0 == 0 && self?.activation == token }
@@ -107,7 +108,28 @@ final class ScreenCompanion {
                 guard !Task.isCancelled else { return }
                 do {
                     let point = try await ScreenPassageCapture.fixturePoint()
-                    result = await voiceScreen.checkPointing(at: point, sentence: sentence)
+                    result = await voiceScreen.checkPointing(at: point, sentence: sentence, speechAligned: speechAligned)
+                    if speechAligned, result["ok"] as? Bool == true,
+                       let root = Bundle.main.object(forInfoDictionaryKey: "CleoWorkspace") as? String {
+                        let silentBeforeSpeech = !voiceScreen.didDisplayMark(epoch: 0)
+                        let pcm = try Data(contentsOf: URL(fileURLWithPath: root).appendingPathComponent(".local/speech-mark-check.pcm"))
+                        let speaker = VoiceAudio()
+                        speaker.onPlayback = { [weak self] _, started in
+                            if started { self?.voiceScreen.playbackStarted(epoch: 0) }
+                            else { self?.voiceScreen.playbackEnded(epoch: 0) }
+                        }
+                        try speaker.start(captureInput: false)
+                        // Match production's bounded streamed audio chunks.
+                        for offset in stride(from: 0, to: pcm.count, by: 4800) {
+                            speaker.enqueue(pcm.subdata(in: offset..<min(offset + 4800, pcm.count)), id: "speech-mark-check")
+                        }
+                        speaker.generationDone("speech-mark-check")
+                        try await Task.sleep(for: .seconds(Double(pcm.count) / 48000 + 0.5))
+                        speaker.stop()
+                        result["silentBeforeSpeech"] = silentBeforeSpeech
+                        result["displayedDuringSpeech"] = voiceScreen.didDisplayMark(epoch: 0)
+                        result["ok"] = silentBeforeSpeech && voiceScreen.didDisplayMark(epoch: 0)
+                    }
                     break
                 } catch {
                     let failure = error as NSError
@@ -119,7 +141,7 @@ final class ScreenCompanion {
                     }
                 }
             }
-            bot.state.status = result["ok"] as? Bool == true ? "Exact words · mic off" : "Pointing check needs screen access"
+            bot.state.status = result["ok"] as? Bool == true ? "Exact words · mic off" : "Pointing check failed · see diagnostics"
             if let workspace = Bundle.main.object(forInfoDictionaryKey: "CleoWorkspace") as? String,
                let data = try? JSONSerialization.data(withJSONObject: result, options: [.prettyPrinted]) {
                 try? data.write(to: URL(fileURLWithPath: workspace).appendingPathComponent(".local/pointing-live-check.json"))

@@ -19,6 +19,7 @@ final class VoiceBridge {
     var onSpeech: () -> Void = {}
     var onEnded: () -> Void = {}
     var onPlaybackStart: (Int) -> Void = { _ in }
+    var onPlaybackEnd: (Int) -> Void = { _ in }
     var onSpeechDuration: (Double) -> Void = { _ in }
     var onAction: (String, [String: Any], Int) async -> [String: Any] = { _, _, _ in ["error": "Unavailable"] }
     var isActive: Bool { process != nil }
@@ -82,7 +83,10 @@ final class VoiceBridge {
                 audio.onPlayback = { [weak self] id, started in
                     guard let self else { return }
                     if started { self.playingResponses.insert(id); self.onPlaybackStart(self.epoch) }
-                    else { self.playingResponses.remove(id) }
+                    else {
+                        self.playingResponses.remove(id)
+                        if self.playingResponses.isEmpty { self.onPlaybackEnd(self.epoch) }
+                    }
                     self.send(["type": started ? "playback_started" : "playback_finished", "id": id])
                     // Playback can be only a preamble to tools. The sidecar
                     // decides when the complete turn is ready to listen again.

@@ -151,7 +151,7 @@ export class CleoVoice {
           ['Screen access unavailable. Do not claim to see the clause.', 'screen_unavailable']
         ]);
         this.diagnose({ event: 'native_result', action: pending.action,
-          outcome: message.result?.error ? errors.get(message.result.error) ?? 'error' : 'ok',
+          outcome: message.result?.error ? (['stale_revision','drawing_busy','layout_full','invalid_connector','crossing_stroke','invalid_plan'].includes(message.result.code) ? message.result.code : errors.get(message.result.error) ?? 'error') : 'ok',
           ...(Array.isArray(message.result?.elements) ? { elements: message.result.elements.length, revision: message.result.revision } : {}),
           ...(Number.isInteger(message.result?.queuedCount) ? { queuedCount: message.result.queuedCount } : {}) });
         pending.resolve(message.result);

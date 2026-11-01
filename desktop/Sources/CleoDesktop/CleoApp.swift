@@ -58,7 +58,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let companion = ScreenCompanion()
         self.companion = companion
         if CommandLine.arguments.contains("--pointing-live-check") {
-            companion.checkPointing(sentence: CommandLine.arguments.contains("--sentence-selection-check"))
+            companion.checkPointing(sentence: CommandLine.arguments.contains("--sentence-selection-check"),
+                                    speechAligned: CommandLine.arguments.contains("--speech-mark-check"))
             return
         }
         if CommandLine.arguments.contains("--notepad-live-check") {

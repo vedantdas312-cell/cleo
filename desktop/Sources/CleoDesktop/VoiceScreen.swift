@@ -1,4 +1,5 @@
 import AppKit
+import OSLog
 import CleoPresentation
 
 // Native code owns coordinates. The model receives text and opaque IDs only.
@@ -14,6 +15,12 @@ final class VoiceScreen {
     private var anchor: CGPoint?
     private var signature: FrameSignature?
     private var watch: Task<Void, Never>?
+    private var pendingMarks: [[String: Any]] = []
+    private var speakingEpoch: Int?
+    private var displayedEpoch: Int?
+    func didDisplayMark(epoch: Int) -> Bool { displayedEpoch == epoch }
+    private var marking: Task<Void, Never>?
+    private let logger = Logger(subsystem: "dev.vdfrz.cleo.source-preview", category: "speech-mark")
     var isCurrent: (Int) -> Bool = { _ in false }
     var onSketchOpening: () -> Void = {}
     var onSketchFailure: () -> Void = {}
@@ -21,8 +28,9 @@ final class VoiceScreen {
     init(bot: BotPanel, ink: ScreenInk, notepad: NotepadPanel) {
         self.bot = bot; self.ink = ink; self.notepad = notepad
     }
-    func invalidate() { watch?.cancel(); watch = nil; id = UUID(); lines = []; signature = nil; ink.clear(); bot.cancelMotion() }
+    func invalidate() { watch?.cancel(); watch = nil; marking?.cancel(); marking = nil; pendingMarks = []; displayedEpoch = nil; id = UUID(); lines = []; signature = nil; ink.clear(); bot.cancelMotion() }
     func interrupt() {
+        speakingEpoch = nil; pendingMarks = []; marking?.cancel(); marking = nil
         watch?.cancel(); watch = nil
         ink.clear(); bot.cancelMotion()
         Task { await notepad.sketch.call("pause") }
@@ -30,7 +38,25 @@ final class VoiceScreen {
     func clear() { interrupt(); invalidate(); surface = nil; region = nil; anchor = nil }
     func playbackStarted(epoch: Int) {
         guard isCurrent(epoch) else { return }
+        speakingEpoch = epoch
+        logger.notice("Speaker playback started; epoch \(epoch)")
+        revealPendingMarks(epoch: epoch)
         Task { await notepad.sketch.call("begin", payload: ["epoch": epoch]) }
+    }
+    func playbackEnded(epoch: Int) {
+        if speakingEpoch == epoch { speakingEpoch = nil }
+    }
+    private func revealPendingMarks(epoch: Int) {
+        guard marking == nil, !pendingMarks.isEmpty else { return }
+        let token = id
+        marking = Task {
+            defer { if id == token, isCurrent(epoch) { marking = nil } }
+            while speakingEpoch == epoch, isCurrent(epoch), id == token, !pendingMarks.isEmpty, !Task.isCancelled {
+                let args = pendingMarks.removeFirst()
+                let receipt = await mark(args, epoch: epoch, reveal: true)
+                if receipt["status"] as? String == "ready_for_speech" { break }
+            }
+        }
     }
 
     func perform(_ action: String, args: [String: Any], epoch: Int) async -> [String: Any] {
@@ -70,7 +96,7 @@ final class VoiceScreen {
 
     // Device acceptance uses an actual separate document window at a known point.
     // The capture, OCR, freshness checks, glide and ink are the production path.
-    func checkPointing(at point: CGPoint, sentence: Bool = false) async -> [String: Any] {
+    func checkPointing(at point: CGPoint, sentence: Bool = false, speechAligned: Bool = false) async -> [String: Any] {
         let snapshot = await read(epoch: 0, at: point)
         guard snapshot["error"] == nil,
               let index = lines.firstIndex(where: { $0.text.contains("thirty days") }) else {
@@ -83,10 +109,10 @@ final class VoiceScreen {
             }
             return await mark(["snapshotID": id.uuidString, "lineIDs": (start...end).map(String.init),
                 "quote": "Either party may end this agreement with thirty days of written notice, provided that all outstanding payment obligations continue during the notice period.",
-                "style": "selection"], epoch: 0)
+                "style": "selection"], epoch: 0, reveal: !speechAligned, fixture: !speechAligned)
         }
         return await mark(["snapshotID": id.uuidString, "lineIDs": [String(index)],
-                          "quote": "thirty days", "style": "highlight"], epoch: 0)
+                          "quote": "thirty days", "style": "highlight"], epoch: 0, reveal: !speechAligned, fixture: !speechAligned)
     }
 
     private func read(epoch: Int, at pointOverride: CGPoint? = nil) async -> [String: Any] {
@@ -116,7 +142,7 @@ final class VoiceScreen {
         } catch { return ["error": "Screen access unavailable. Do not claim to see the clause."] }
     }
 
-    private func mark(_ args: [String: Any], epoch: Int) async -> [String: Any] {
+    private func mark(_ args: [String: Any], epoch: Int, reveal: Bool = false, fixture: Bool = false) async -> [String: Any] {
         guard let snapshotID = args["snapshotID"] as? String, snapshotID == id.uuidString,
               let ids = args["lineIDs"] as? [String], !ids.isEmpty, ids.count <= 6,
               let surface, let region, let anchor, let signature else { return ["error": "Stale target; refresh_screen first"] }
@@ -157,12 +183,24 @@ final class VoiceScreen {
                   }) else {
                 return ["error": "Wording missing, ambiguous or too large. Copy the exact sentence and its visible line IDs; no mark was drawn."]
             }
+            // Keep a validated mark invisible until actual speaker playback.
+            // Playback re-enters this validation so an old page cannot be marked.
+            if !fixture && (!reveal || speakingEpoch != epoch) {
+                guard pendingMarks.count < 8 else { return ["error": "Too many pending marks; explain the selected wording first."] }
+                pendingMarks.append(args)
+                logger.notice("Exact mark ready for speech; epoch \(epoch)")
+                if !reveal && speakingEpoch == epoch { revealPendingMarks(epoch: epoch) }
+                return ["ok": true, "status": "ready_for_speech", "quote": quote, "style": style,
+                        "lineIDs": ids, "instruction": "Explain this wording aloud now. The native app reveals the mark during speaker playback; it is not visible yet."]
+            }
             let target = targets.reduce(CGRect.null) { $0.union($1) }
             let above = CGPoint(x: target.minX - 8, y: target.maxY + 10)
             let position = above.y + 60 <= surface.screen.visibleFrame.maxY ? above : CGPoint(x: target.minX - 8, y: target.minY - 70)
             bot.place(near: position, on: surface.screen, animated: true) { [weak self] in
-                guard let self, self.id == token, self.isCurrent(epoch) else { return }
+                guard let self, self.id == token, self.isCurrent(epoch), fixture || self.speakingEpoch == epoch else { return }
                 self.ink.mark(targets, style: style, on: surface.screen)
+                self.displayedEpoch = epoch
+                self.logger.notice("Exact mark displayed during playback; epoch \(epoch), fixture \(fixture)")
             }
             try await Task.sleep(for: .milliseconds(400))
             guard id == token, isCurrent(epoch) else { return ["error": "Turn interrupted"] }

@@ -1,4 +1,18 @@
 // Bounded, persistent sketch data. No model-generated code or markup is executed.
+export function sketchRejection(error, snapshot) {
+  const message = error?.message ?? 'Drawing plan rejected.';
+  const code = /changed/.test(message) ? 'stale_revision'
+    : /already queued/.test(message) ? 'drawing_busy'
+    : /clear space|Canvas full/.test(message) ? 'layout_full'
+    : /arrow|node IDs/.test(message) ? 'invalid_connector'
+    : /stroke crosses/.test(message) ? 'crossing_stroke'
+    : /Invalid|duplicate|Unknown element/.test(message) ? 'invalid_plan' : 'unknown';
+  return { error: message, code, retryable: !['unknown', 'drawing_busy'].includes(code),
+    currentRevision: snapshot.revision, canvasStatus: snapshot.status,
+    recovery: code === 'stale_revision' ? 'Read the canvas and use its current revision.'
+      : code === 'drawing_busy' ? 'The previous sketch has not finished. Do not queue another plan yet.'
+      : 'Read the canvas and submit one corrected plan with 3-5 simple boxes and anchored arrows, no freehand strokes. Use replace for a different clause; preserve existing objects for a same-clause follow-up. Keep every box and point within the 1000-by-1000 canvas. The canvas is open; this is a rejected plan, not a missing capability.' };
+}
 export class SketchBook {
   revision = 0; title = ''; elements = new Map(); pending = null; active = null;
   snapshot() {

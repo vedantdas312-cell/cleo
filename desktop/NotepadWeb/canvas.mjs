@@ -1,4 +1,4 @@
-import { SketchBook } from './book.mjs';
+import { SketchBook, sketchRejection } from './book.mjs';
 const book = new SketchBook();
 const svgNS = 'http://www.w3.org/2000/svg', drawing = document.querySelector('#drawing'), pen = document.querySelector('#pen');
 const colors = { ink: '#303b35', mint: '#26856a', red: '#bc5951', blue: '#5279a5' };
@@ -52,6 +52,18 @@ function sync() {
   svgLabel();
 }
 function svgLabel() { document.querySelector('#canvas').setAttribute('aria-label', `${book.title || 'Cleo sketch'}: ${book.snapshot().elements.map(e=>e.text || e.kind).join('; ')}`); }
+// WebKit can suspend animation frames in a nonactivating panel. Keep progress
+// bounded using the same monotonic clock, and never run a frame twice.
+function nextFrame(callback) {
+  let done = false, frameID, timer;
+  const run = () => {
+    if (done) return;
+    done = true; cancelAnimationFrame(frameID); clearTimeout(timer);
+    callback(performance.now());
+  };
+  frameID = requestAnimationFrame(run);
+  timer = setTimeout(run, 100);
+}
 function animate(group, token, duration) {
   const paths = [...group.querySelectorAll('path')], text = group.querySelector('text');
   const lengths = paths.map(path => path.getTotalLength());
@@ -72,8 +84,8 @@ function animate(group, token, duration) {
       if(clip) clip.setAttribute('width',(box.width+4)*t);
       if(paths.length && t<1) { const point=paths[0].getPointAtLength(lengths[0]*t); pen.setAttribute('cx',point.x); pen.setAttribute('cy',point.y); pen.setAttribute('visibility','visible'); }
       else if(box && t<1) { pen.setAttribute('cx',box.x+box.width*t);pen.setAttribute('cy',box.y+box.height);pen.setAttribute('visibility','visible'); }
-      if(t<1) requestAnimationFrame(frame); else { pen.setAttribute('visibility','hidden'); resolve(true); }
-    }; requestAnimationFrame(frame);
+      if(t<1) nextFrame(frame); else { pen.setAttribute('visibility','hidden'); resolve(true); }
+    }; nextFrame(frame);
   });
 }
 async function draw(plan, token) {
@@ -94,7 +106,7 @@ async function draw(plan, token) {
 }
 window.cleoSketch = {
   read: () => book.snapshot(),
-  stage: ({patch,epoch}) => { try { const result=book.stage(patch,epoch); document.querySelector('#status').textContent='Preparing your sketch…'; reportActivity('queued',epoch); return result; } catch(error) {return {error:error.message};} },
+  stage: ({patch,epoch}) => { try { const result=book.stage(patch,epoch); document.querySelector('#status').textContent='Preparing your sketch…'; reportActivity('queued',epoch); return result; } catch(error) {return sketchRejection(error,book.snapshot());} },
   begin: ({epoch}) => { const plan=book.begin(epoch); if(plan) { startedAt=performance.now();speechEnd=0;const token=++generation; reportActivity('drawing',epoch); draw(plan,token).catch(()=>{if(token===generation)window.cleoSketch.pause();}); } return {started:!!plan}; },
   pace: ({seconds}) => { if(book.active && Number.isFinite(seconds) && seconds>0 && seconds<120) speechEnd=startedAt+seconds*1000;return {ok:true}; },
   pause: () => { const epoch=book.active?.epoch ?? book.pending?.epoch; generation++; book.pause(); sync(); pen.setAttribute('visibility','hidden'); document.querySelector('#status').textContent='Your sketch stays here.'; reportActivity('idle',epoch); return book.snapshot(); }
