@@ -34,7 +34,7 @@ export class MeetingCoaching {
         suggestion=answer.text;
       }
       if(controller.signal.aborted||this.sessions.get(binding).revision!==before.revision||this.sessions.get(binding).status!=='active') {this.sessions.deliveryStatus(binding,event.id,'cancelled');return {status:'cancelled'};}
-      const text=`Private coaching: ${suggestion}\n\n${meetingCommandHelp(before)}`;
+      const text=`Private coaching: ${suggestion}\n\n${meetingCommandHelp()}`;
       const result=await this.options.messenger.send({owner:binding.owner,text,signal:controller.signal});
       const allowed=['not_configured','queued','accepted_for_agent','unavailable','unknown','cancelled'];
       const status=allowed.includes(result.status)?result.status:'unknown';

@@ -44,12 +44,18 @@ export function publicDocument(input: PublicDocument): PublicDocument {
   return { title: input.title, paragraphs, redlines };
 }
 export function parseMeetingCommand(text: string): { action: MeetingAction; redlineId?: string } {
-  const command = text.trim().toLowerCase().replace(/^cleo[, :]\s*/, '').replace(/[.!]$/, '');
-  if (['speak', 'speak now', 'take over', 'you can speak', 'please speak', 'walk us through the redline'].includes(command)) return { action:'speak' };
-  if (['quiet', 'be quiet', 'stop speaking', 'stop talking', 'mute'].includes(command)) return { action:'quiet' };
-  if (['share screen', 'share your screen', 'show the contract', 'start sharing'].includes(command)) return { action:'share' };
-  if (['stop sharing', 'stop screen share', 'hide the contract'].includes(command)) return { action:'stop_share' };
-  if (['stop', 'stop everything', 'leave meeting', 'end meeting'].includes(command)) return { action:'stop' };
+  // Match a direct request as a whole, never a command quoted inside private
+  // guidance. Politeness and common phrasing do not require a model to grant access.
+  const command = text.trim().toLowerCase().replace(/’/g, "'").replace(/\s+/g, ' ')
+    .replace(/[.!?]+$/, '').replace(/^(?:hey\s+)?cleo(?:[, :]\s*|\s+)/, '')
+    .replace(/^(?:please\s+)?(?:(?:can|could|would|will) you\s+)?(?:please\s+)?/, '')
+    .replace(/(?:,?\s+please|,?\s+thanks|,?\s+thank you)$/, '')
+    .replace(/\s+(?:now|for me)$/, '').trim();
+  if (['speak', 'start speaking', 'take over', 'take over the conversation', 'take over the negotiation', 'jump in', 'go ahead and speak', 'you can speak', 'you can take over', 'negotiate with them', 'walk us through the redline', 'walk us through the redlines', 'explain the redlines'].includes(command)) return { action:'speak' };
+  if (['quiet', 'be quiet', 'stay quiet', 'stop speaking', 'stop talking', 'mute', 'mute yourself', "don't speak", 'do not speak', "don't talk", 'let me speak', 'let me take over', "i'll take over"].includes(command)) return { action:'quiet' };
+  if (['share screen', 'share your screen', 'share the screen', 'show the contract', 'show us the contract', 'start sharing', 'start sharing your screen', 'you can share your screen'].includes(command)) return { action:'share' };
+  if (['stop sharing', 'stop sharing your screen', 'stop screen share', 'hide the contract', "don't share your screen", 'do not share your screen'].includes(command)) return { action:'stop_share' };
+  if (['stop', 'stop everything', 'leave meeting', 'leave the meeting', 'leave the call', 'end meeting', 'end the meeting'].includes(command)) return { action:'stop' };
   const select = /^(?:select|show|walk through) (r[1-9]\d{0,2})$/.exec(command);
   if (select) return {action:'select',redlineId:select[1]};
   const approve = /^approve proposal (r[1-9]\d{0,2})$/.exec(command);
@@ -82,9 +88,11 @@ export class MeetingSessions {
   recordIngress(event:OwnerMeetingEvent) {
     const at=Date.parse(event.at);
     if(!idOK(event.owner)||!idOK(event.id)||!bounded(event.text,6000)||event.channel!=='imessage'||event.isDirect!==true||!Number.isFinite(at)||Math.abs(this.now()-at)>300000)throw new DocumentError('Invalid verified owner ingress.');
-    const old=this.db.prepare('SELECT text FROM meeting_ingress WHERE owner=? AND event=?').get(event.owner,event.id);
+    const old=this.db.prepare('SELECT text,at FROM meeting_ingress WHERE owner=? AND event=?').get(event.owner,event.id);
     if(old&&old.text!==event.text)throw new DocumentError('Conflicting owner message ID.');
     this.db.prepare('INSERT INTO meeting_ingress VALUES(?,?,?,?) ON CONFLICT DO NOTHING').run(event.owner,event.id,event.text,at);
+    // A retried webhook must not turn a pre-meeting message into fresh consent.
+    return {...event,at:new Date(old ? Number(old.at) : at).toISOString()};
   }
   requireJoinIntent(owner:string,meetingUrl:string,eventId:string) {
     const row=this.db.prepare('SELECT text,at FROM meeting_ingress WHERE owner=? AND event=?').get(owner,eventId);
@@ -168,6 +176,7 @@ export class MeetingSessions {
     const last=Number(this.db.prepare('SELECT last_control FROM meeting_sessions WHERE id=?').get(s.sessionId)?.last_control);
     if (at<s.createdAt||at<this.now()-300000||at>this.now()+30000||at<=last) throw new DocumentError('Meeting control message is stale or out of order.');
     this.requireActive(b);
+    // Honor previously issued commands without allowing an old code to name a new meeting.
     const suffix=/\s+#([a-f0-9]{12})\s*$/i.exec(event.text);
     if(suffix&&suffix[1].toLowerCase()!==createHash('sha256').update(s.sessionId).digest('hex').slice(0,12))throw new DocumentError('This command names a different meeting.');
     const command=parseMeetingCommand(suffix?event.text.slice(0,suffix.index):event.text);
