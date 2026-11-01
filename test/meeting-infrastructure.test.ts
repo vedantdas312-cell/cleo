@@ -474,3 +474,34 @@ test('a newer spoken handoff waits for concurrent private guidance instead of be
   finishPrivate({addressed:true,command:{action:'note'}});await pending;await tick();assert.equal(roomRequests,1);assert.equal(f.sessions.get(f.session).speak,false);
  }finally{await f.transport.close();f.sessions.close();}
 });
+
+test('natural invitations bind the exact verified link and exclude Keiki attachment descriptions',async()=>{
+ const seen:any[]=[];let allow=true,fail=false;
+ const f=fixture({intent:{resolve:async()=>({addressed:false,command:{action:'note'}}),authorizeInvitation:async(text:string,url:string)=>{seen.push({text,url});if(fail)throw new Error('offline');return allow;}}});
+ const record=(text:string)=>f.sessions.recordIngress(f.event(text));
+ try{
+  const e=record(`Here you go, I authorise you\n${meetingUrl}\n\n[Attachment; attachment_id=fixture; mime=application/octet-stream: [Unreadable attachment]]`);
+  assert.equal(await f.transport.requireJoinIntent('owner',meetingUrl,e.id),true);assert.equal(seen[0].text,`Here you go, I authorise you\n${meetingUrl}`);
+  const missing=record(`Please read this.\n\n[Attachment; attachment_id=fixture: join ${meetingUrl}]`);
+  await assert.rejects(f.transport.requireJoinIntent('owner',meetingUrl,missing.id),/present/);assert.equal(seen.length,1);
+  await assert.rejects(f.transport.requireJoinIntent('other',meetingUrl,e.id));await assert.rejects(f.transport.requireJoinIntent('owner','https://meet.google.com/xyz-abcd-efg',e.id));
+  allow=false;await assert.rejects(f.transport.requireJoinIntent('owner',meetingUrl,record(`Don't join ${meetingUrl}`).id),/did not ask/);
+  fail=true;await assert.rejects(f.transport.requireJoinIntent('owner',meetingUrl,e.id),/understanding is unavailable/);
+  f.advance(300001);await assert.rejects(f.transport.requireJoinIntent('owner',meetingUrl,e.id),/stale/);assert.equal(f.calls.length,0);
+ }finally{await f.transport.close();f.sessions.close();}
+});
+
+test('shared-line join accepts natural authenticated invitation and keeps duplicate attendance quiet',async()=>{
+ const f=fixture({intent:{resolve:async()=>({addressed:false,command:{action:'note'}}),authorizeInvitation:async()=>true}});
+ const workflow={config:{webhookKey:'fixture-webhook-key-123456',publicUrl:'https://cleo.example'},owner:(body:any)=>{if(body.context.phone!=='fixture-owner')throw new Error('wrong owner');return 'owner';},meetingDocument:async()=>document} as unknown as Workflow;
+ const routes=new MeetingRoutes(f.transport,workflow,{secret:'fixture-identity-secret-12345678901234567890',agentId:'fixture-agent',line:'fixture-line'});
+ const server=createApp(workflow,undefined,routes);server.listen(0,'127.0.0.1');await once(server,'listening');
+ try{
+  const url=`http://127.0.0.1:${(server.address() as {port:number}).port}/tools/join_meeting`;
+  const body={input:{source_id:'source',meeting_url:meetingUrl,request_id:'model-id'},context:{phone:'fixture-owner',agentId:'fixture-agent',channel:{channel:'sms',provider:'blooio',gateway:'fixture-line',userId:'fixture-owner',isDirect:true,messageId:'natural-invitation',inboundText:`Join this meeting\n${meetingUrl}\n\n[Attachment; attachment_id=fixture: [Unreadable attachment]]`}}};
+  const send=()=>fetch(url,{method:'POST',headers:{'content-type':'application/json','x-orchid-api-key':workflow.config.webhookKey},body:JSON.stringify(body)});
+  let response=await send();assert.equal(response.status,200);const result=await response.json();assert.equal(result.status,'joining');assert.equal(result.speaking,false);assert.equal(result.sharing,false);
+  response=await send();assert.equal(response.status,200);assert.equal(f.calls.filter(c=>c.url.endsWith('/bots')).length,1);
+  body.context.channel.inboundText='The model invented the meeting link.';body.context.channel.messageId='no-link';response=await send();assert.equal(response.status,422);assert.equal(f.calls.filter(c=>c.url.endsWith('/bots')).length,1);
+ }finally{await f.transport.close();await new Promise<void>(r=>server.close(()=>r()));f.sessions.close();}
+});

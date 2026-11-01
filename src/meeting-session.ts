@@ -116,12 +116,21 @@ export class MeetingSessions {
     return {...event,at:new Date(old ? Number(old.at) : at).toISOString()};
   }
   requireJoinIntent(owner:string,meetingUrl:string,eventId:string) {
-    const row=this.db.prepare('SELECT text,at FROM meeting_ingress WHERE owner=? AND event=?').get(owner,eventId);
-    const match=row&&/^(?:cleo[, :]\s*)?(?:join(?: me)?(?: quietly)?\s+)?(https:\/\/meet\.google\.com\/[a-z]{3}-[a-z]{4}-[a-z]{3})[.!]?$/i.exec(String(row.text).trim());
+    const text=this.joinInvitation(owner,meetingUrl,eventId);
+    const match=/^(?:cleo[, :]\s*)?(?:join(?: me)?(?: quietly)?\s+)?(https:\/\/meet\.google\.com\/[a-z]{3}-[a-z]{4}-[a-z]{3})[.!]?$/i.exec(text);
     if(!match||match[1]!==meetingUrl)throw new DocumentError('A verified direct user meeting link is required before joining.');
+    return true;
+  }
+  joinInvitation(owner:string,meetingUrl:string,eventId:string) {
+    const row=this.db.prepare('SELECT text,at FROM meeting_ingress WHERE owner=? AND event=?').get(owner,eventId);
+    // Keiki appends attachment descriptions to the authenticated user text.
+    // They are not an invitation and must never supply the meeting URL.
+    const text=String(row?.text??'').split(/\n\s*\[Attachment;/)[0].trim();
+    const links:string[]=text.match(/https:\/\/meet\.google\.com\/[a-z]{3}-[a-z]{4}-[a-z]{3}(?![\w/-])/g)??[];
+    if(!/^https:\/\/meet\.google\.com\/[a-z]{3}-[a-z]{4}-[a-z]{3}$/.test(meetingUrl)||!links.includes(meetingUrl))throw new DocumentError('The requested Meet link must be present in the verified owner message.');
     const existing=this.db.prepare('SELECT 1 FROM meeting_sessions WHERE owner=? AND request=?').get(owner,eventId);
     if(!existing&&Number(row!.at)<this.now()-300000)throw new DocumentError('The meeting invitation is stale; send the link again.');
-    return true;
+    return text;
   }
   private save(s: MeetingSession) { this.db.prepare('UPDATE meeting_sessions SET data=? WHERE id=?').run(JSON.stringify(s),s.sessionId); }
   private revoke(b: MeetingBinding) { for (const fn of this.listeners) { try { fn({owner:b.owner,sourceId:b.sourceId,sessionId:b.sessionId}); } catch { /* Gates are already revoked even if a transport cancellation fails. */ } } }

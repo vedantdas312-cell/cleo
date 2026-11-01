@@ -31,3 +31,17 @@ test('aborting an in-flight interpretation rejects and closes its connection',as
  const controller=new AbortController(),intent=new RealtimeMeetingIntent('fixture',Session as unknown as typeof RealtimeSession);
  const pending=intent.resolve(input,controller.signal);controller.abort();await assert.rejects(pending,/interrupted/);assert.equal(Session.closed,true);
 });
+
+test('natural invitations use an isolated text-only decision tool with strict boolean results',async()=>{
+ const created:any[]=[],messages:any[]=[];let decision:any={join_now:true};
+ class Session extends EventEmitter {
+  agent:any;config:any;closed=false;
+  constructor(agent:any,config:any){super();this.agent=agent;this.config=config;created.push(this);}
+  async connect(){}sendMessage(text:string){messages.push(JSON.parse(text));void this.agent.tools[0].invoke({context:{}},JSON.stringify(decision));}close(){this.closed=true;}
+ }
+ const intent=new RealtimeMeetingIntent('fixture',Session as unknown as typeof RealtimeSession),url='https://meet.google.com/abc-defg-hij';
+ assert.equal(await intent.authorizeInvitation('Come discuss the privacy doc with us. '+url,url,new AbortController().signal),true);
+ decision={join_now:false};assert.equal(await intent.authorizeInvitation('Do not join. '+url,url,new AbortController().signal),false);
+ assert.deepEqual(created[0].agent.tools.map((t:any)=>t.name),['authorize_invitation']);assert.deepEqual(created[0].config.config.outputModalities,['text']);assert.ok(created.every(s=>s.closed));assert.deepEqual(Object.keys(messages[0]),['text','meetingUrl']);
+ decision={join_now:'yes'};await assert.rejects(intent.authorizeInvitation(url,url,new AbortController().signal));
+});

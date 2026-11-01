@@ -10,6 +10,7 @@ import type {MeetingPresenter} from './meeting-computer.ts';
 import {readableDiff} from './docx.ts';
 import type {MeetingIntent,MeetingIntentInput} from './meeting-intent.ts';
 import type {PrivateMessenger} from './meeting-coaching.ts';
+import {DocumentError} from './docx.ts';
 
 const hash = (token: string) => createHash('sha256').update(token).digest('hex');
 const freshToken = () => randomBytes(32).toString('base64url');
@@ -69,6 +70,17 @@ export class MeetingTransport {
     });
   }
   private row(session: string) { return this.db.prepare('SELECT * FROM meeting_transport WHERE session=?').get(session) as Row | undefined; }
+  async requireJoinIntent(owner:string,meetingUrl:string,eventId:string) {
+    if(!this.options.intent?.authorizeInvitation)return this.sessions.requireJoinIntent(owner,meetingUrl,eventId);
+    const text=this.sessions.joinInvitation(owner,meetingUrl,eventId);
+    let allowed:boolean;
+    try{allowed=await this.options.intent.authorizeInvitation(text,meetingUrl,AbortSignal.timeout(15000));}
+    catch{throw new DocumentError('Your direct message was verified, but meeting invitation understanding is unavailable. No join was attempted.');}
+    if(!allowed)throw new DocumentError('Your direct message was verified, but it did not ask Cleo to join this meeting now.');
+    // Re-check the original receipt after asynchronous interpretation.
+    this.sessions.joinInvitation(owner,meetingUrl,eventId);
+    return true;
+  }
   private active(binding: MeetingBinding) {
     const session = this.sessions.get(binding);
     if (this.closed || session.status !== 'active' || session.expiresAt <= (this.options.now?.() ?? Date.now())) throw new Error('Meeting is closed.');
