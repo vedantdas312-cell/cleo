@@ -125,6 +125,17 @@ export class GoogleRedline {
   }
   result(id: string): GooglePublishResult { return {status:'verified_suggestions',document_id:id,url:`https://docs.google.com/document/d/${id}/edit`,
     coverage:'Separate extracted-text review copy with headings and clause spacing; original layout not preserved. Word contains the full explanatory comments. Text integrity checked; professional quality still requires review.',sharing:'not_verified'}; }
+  async presentationAllowed(id:string) {
+    if(!/^[\w-]{10,200}$/.test(id))return false;
+    try {
+      const response=await this.fetchImpl(`https://www.googleapis.com/drive/v3/files/${id}/comments?fields=comments(id),nextPageToken&pageSize=1&includeDeleted=false`,
+        {redirect:'error',signal:AbortSignal.timeout(15000),headers:{Authorization:`Bearer ${await this.token()}`}});
+      if(!response.ok)return false;const result=await response.json();
+      // Comments may contain private rationale. Only the comment-free generated
+      // review copy can be opened on the public presentation browser.
+      return Array.isArray(result.comments)&&result.comments.length===0&&!result.nextPageToken;
+    }catch{return false;}
+  }
 }
 
 export function googleBaselineStyles(paragraphs: {text:string;style:string}[], prefix: number, length: number, tabId: string) {

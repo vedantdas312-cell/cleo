@@ -14,10 +14,12 @@ export type MeetingSession = MeetingBinding & {
   meetingUrl: string; providerBotId?: string; status: 'active' | 'ended';
   speak: boolean; share: boolean; revision: number; createdAt: number; expiresAt: number;
   selectedRedlineId: string | null; approvedRedlineIds: string[];
+  googleDocumentId?: string;
 };
 export type OwnerMeetingEvent = { id: string; owner: string; text: string; at: string; channel: 'imessage'; isDirect: true };
 export type MeetingLease = MeetingBinding & { capability: 'speak' | 'share'; revision: number; expiresAt: number };
-export type MeetingAction = 'speak' | 'quiet' | 'share' | 'stop_share' | 'stop' | 'select' | 'approve' | 'note';
+export type MeetingAction = 'speak' | 'quiet' | 'share' | 'stop_share' | 'stop' | 'select' | 'approve' | 'note' | 'remind' | 'explain' | 'walkthrough' | 'next' | 'previous' | 'combined';
+export type MeetingCommand = { action: MeetingAction; redlineId?: string; actions?: MeetingCommand[] };
 const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const bounded = (s: unknown, max: number): s is string => typeof s === 'string' && !!s.trim() && s.length <= max;
 const idOK = (s: unknown): s is string => typeof s === 'string' && /^[\w:.-]{1,200}$/.test(s);
@@ -43,7 +45,20 @@ export function publicDocument(input: PublicDocument): PublicDocument {
   });
   return { title: input.title, paragraphs, redlines };
 }
-export function parseMeetingCommand(text: string): { action: MeetingAction; redlineId?: string } {
+export function parseMeetingCommand(text: string): MeetingCommand {
+  const single=parseSingleMeetingCommand(text);
+  if(single.action!=='note')return single;
+  const parts=text.trim().split(/\s+(?:and then|and|then|also)\s+|;\s*/i);
+  if(parts.length>1) {
+    if(parts.length>5)return {action:'note'};
+    const actions=parts.map(parseSingleMeetingCommand);
+    // Do not extract an apparent permission from quoted or conditional guidance.
+    if(actions.some(c=>c.action==='note'))return {action:'note'};
+    return {action:'combined',actions};
+  }
+  return single;
+}
+function parseSingleMeetingCommand(text: string): MeetingCommand {
   // Match a direct request as a whole, never a command quoted inside private
   // guidance. Politeness and common phrasing do not require a model to grant access.
   const command = text.trim().toLowerCase().replace(/’/g, "'").replace(/\s+/g, ' ')
@@ -51,9 +66,15 @@ export function parseMeetingCommand(text: string): { action: MeetingAction; redl
     .replace(/^(?:please\s+)?(?:(?:can|could|would|will) you\s+)?(?:please\s+)?/, '')
     .replace(/(?:,?\s+please|,?\s+thanks|,?\s+thank you)$/, '')
     .replace(/\s+(?:now|for me)$/, '').trim();
-  if (['speak', 'start speaking', 'take over', 'take over the conversation', 'take over the negotiation', 'jump in', 'go ahead and speak', 'you can speak', 'you can take over', 'negotiate with them', 'walk us through the redline', 'walk us through the redlines', 'explain the redlines'].includes(command)) return { action:'speak' };
-  if (['quiet', 'be quiet', 'stay quiet', 'stop speaking', 'stop talking', 'mute', 'mute yourself', "don't speak", 'do not speak', "don't talk", 'let me speak', 'let me take over', "i'll take over"].includes(command)) return { action:'quiet' };
-  if (['share screen', 'share your screen', 'share the screen', 'show the contract', 'show us the contract', 'start sharing', 'start sharing your screen', 'you can share your screen'].includes(command)) return { action:'share' };
+  if (/^(?:remind me(?: about| of)?|explain to me|privately explain) (?:this|that|the|the current) (?:redline|change|clause)$/.test(command)
+    || /^(?:explain|summarize) (?:this|that|the current) (?:redline|change|clause)(?: to me| privately| to me privately)$/.test(command)) return {action:'remind'};
+  if (/^(?:walk (?:us|everyone) through|go through|present|explain) (?:all (?:of )?)?(?:the |your )?redlines(?: to (?:everyone|the meeting))?$/.test(command)) return {action:'walkthrough'};
+  if (/^(?:explain|present|discuss) (?:this|that|the current) (?:redline|change|clause) to (?:everyone|the meeting|them)$/.test(command)||command==='walk us through the redline') return {action:'explain'};
+  if (/^(?:(?:go|move|glide|scroll) to (?:the )?|show (?:us )?(?:the )?)?next (?:redline|change|clause)$/.test(command)) return {action:'next'};
+  if (/^(?:(?:go|move|glide|scroll) (?:back )?to (?:the )?|show (?:us )?(?:the )?)?previous (?:redline|change|clause)$/.test(command)) return {action:'previous'};
+  if (['speak', 'start speaking', 'take over', 'take over the conversation', 'take over the negotiation', 'jump in', 'go ahead and speak', 'you can speak', 'you can take over', 'negotiate with them'].includes(command)) return { action:'speak' };
+  if (['quiet', 'be quiet', 'stay quiet', 'stop speaking', 'stop talking', 'stop the walkthrough', 'pause the walkthrough', 'mute', 'mute yourself', "don't speak", 'do not speak', "don't talk", 'let me speak', 'let me take over', "i'll take over"].includes(command)) return { action:'quiet' };
+  if (['share screen', 'share your screen', 'share the screen', 'share the google doc', 'show the google doc', 'show the contract', 'show us the contract', 'start sharing', 'start sharing your screen', 'you can share your screen'].includes(command)) return { action:'share' };
   if (['stop sharing', 'stop sharing your screen', 'stop screen share', 'hide the contract', "don't share your screen", 'do not share your screen'].includes(command)) return { action:'stop_share' };
   if (['stop', 'stop everything', 'leave meeting', 'leave the meeting', 'leave the call', 'end meeting', 'end the meeting'].includes(command)) return { action:'stop' };
   const select = /^(?:select|show|walk through) (r[1-9]\d{0,2})$/.exec(command);
@@ -146,6 +167,15 @@ export class MeetingSessions {
     if ((existing&&existing.sessionId!==s.sessionId)||(s.providerBotId&&s.providerBotId!==providerBotId)) throw new DocumentError('Provider bot is already bound.');
     s.providerBotId=providerBotId;this.save(s);return s;
   }
+  bindGoogleDocument(b:MeetingBinding,id:string) {
+    if(!/^[\w-]{10,200}$/.test(id))throw new DocumentError('Invalid Google review document.');
+    const s=this.requireActive(b);s.googleDocumentId=id;this.save(s);
+  }
+  advanceWalkthrough(b:MeetingBinding,revision:number,redlineId:string) {
+    const s=this.requireActive(b);
+    if(!s.speak||s.revision!==revision||!this.publicView(b).redlines.some(r=>r.id===redlineId))throw new DocumentError('Walkthrough was interrupted.');
+    s.selectedRedlineId=redlineId;this.save(s);return s;
+  }
   byProvider(id:string): MeetingSession | undefined {
     return this.db.prepare('SELECT data FROM meeting_sessions').all().map(r=>JSON.parse(String(r.data)) as MeetingSession).find(s=>s.providerBotId===id);
   }
@@ -180,22 +210,33 @@ export class MeetingSessions {
     const suffix=/\s+#([a-f0-9]{12})\s*$/i.exec(event.text);
     if(suffix&&suffix[1].toLowerCase()!==createHash('sha256').update(s.sessionId).digest('hex').slice(0,12))throw new DocumentError('This command names a different meeting.');
     const command=parseMeetingCommand(suffix?event.text.slice(0,suffix.index):event.text);
-    if (command.redlineId&&!this.publicView(b).redlines.some(r=>r.id===command.redlineId)) throw new DocumentError('Choose an existing saved redline ID.');
-    switch(command.action) {
-      case 'speak': s.speak=true;break;
+    const actions=command.actions??[command],redlines=this.publicView(b).redlines;
+    for(const action of actions) {
+    if (action.redlineId&&!redlines.some(r=>r.id===action.redlineId)) throw new DocumentError('Choose an existing saved redline ID.');
+    switch(action.action) {
+      case 'speak': case 'explain': case 'walkthrough': s.speak=true;break;
       case 'quiet': s.speak=false;break;
       case 'share': s.share=true;break;
       case 'stop_share': s.share=false;break;
       case 'stop': s.speak=false;s.share=false;s.status='ended';break;
-      case 'select': s.selectedRedlineId=command.redlineId!;break;
-      case 'approve': if(!s.approvedRedlineIds.includes(command.redlineId!))s.approvedRedlineIds.push(command.redlineId!);break;
+      case 'select': s.selectedRedlineId=action.redlineId!;break;
+      case 'next': case 'previous': {
+        const index=redlines.findIndex(r=>r.id===s.selectedRedlineId),next=index+(action.action==='next'?1:-1);
+        if(next<0||next>=redlines.length)throw new DocumentError('There is no further saved redline in that direction.');
+        s.selectedRedlineId=redlines[next].id;break;
+      }
+      case 'approve': if(!s.approvedRedlineIds.includes(action.redlineId!))s.approvedRedlineIds.push(action.redlineId!);break;
     }
+    }
+    // Revocations and a request for private advice take precedence over grants.
+    if(actions.some(a=>['quiet','remind','stop'].includes(a.action)))s.speak=false;
+    if(actions.some(a=>['stop_share','stop'].includes(a.action)))s.share=false;
     // New private guidance invalidates any answer generated under older instructions.
     s.revision++;
     this.db.prepare('INSERT INTO meeting_events VALUES(?,?,?,?,?,?)').run(s.owner,event.id,s.sessionId,fingerprint,event.text,at);
     this.save(s);
     this.db.prepare('UPDATE meeting_sessions SET last_control=? WHERE id=?').run(at,s.sessionId);
-    return {status:'applied' as const,session:s,action:command.action};
+    return {status:'applied' as const,session:s,action:command.action,actions:actions.map(a=>a.action)};
   }
   end(b:MeetingBinding) {const s=this.get(b);s.speak=false;s.share=false;s.status='ended';s.revision++;this.save(s);this.revoke(s);return s;}
   lease(b:MeetingBinding,capability:'speak'|'share'):MeetingLease {

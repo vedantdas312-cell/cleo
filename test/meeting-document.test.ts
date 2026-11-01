@@ -8,6 +8,7 @@ import { Workflow, type Config } from '../src/workflow.ts';
 import { LocalStore } from '../src/local-store.ts';
 import { MeetingSessions } from '../src/meeting-session.ts';
 import { sha256, redlineDocx } from '../src/docx.ts';
+import {MatterContext} from '../src/matter-context.ts';
 
 const config:Config={webhookKey:'test-webhook-key-with-24-chars',downloadSecret:'test-download-secret-with-at-least-32-chars',publicUrl:'https://cleo.example',allowedSenders:['tester'],attachmentOrigins:['https://media.example']};
 test('walkthrough reads only exact persisted owner redlines; excludes private rationale and filename',async()=>{
@@ -22,6 +23,12 @@ test('walkthrough reads only exact persisted owner redlines; excludes private ra
  const view=await workflow.meetingDocument(owner,sourceId,'redline-1');
  assert.deepEqual(view.redlines,[{id:'r1',paragraphId:'p0',original:'sixty days',replacement:'thirty days'}]);assert.doesNotMatch(JSON.stringify(view),/PRIVATE_SENTINEL|reason|filename/);
  assert.equal((await workflow.meetingDocument(owner,sourceId)).redlines.length,0);
+ const context=new MatterContext(':memory:');context.register(owner,sourceId,'Contract');workflow.matter=context;
+ let checks=0;workflow.google={presentationAllowed:async()=>true,publish:async(o:string,s:string,p:string)=>{checks++;assert.equal(o,owner);assert.equal(s,sourceId);assert.equal(p,'redline-1');return {status:'verified_suggestions',sharing:'anyone_with_link_viewer',document_id:'verified-google-doc'};}} as any;
+ assert.equal(await workflow.meetingGoogleDocument(owner,sourceId,'redline-1'),undefined);assert.equal(checks,0);
+ context.claimExport(owner,sourceId,'redline-1');context.exportProgress(owner,sourceId,'redline-1','verified','verified-google-doc');
+ assert.equal(await workflow.meetingGoogleDocument(owner,sourceId,'redline-1'),'verified-google-doc');assert.equal(checks,1);
+ assert.equal(await workflow.meetingGoogleDocument('other',sourceId,'redline-1'),undefined);context.close();
  await assert.rejects(workflow.meetingDocument('other',sourceId,'redline-1'));await assert.rejects(workflow.meetingDocument(owner,sourceId,'invented'));
  store.db.prepare("UPDATE files SET data=json_set(data,'$.outputSha256','bad') WHERE kind='output' AND id=?").run('redline-1');
  await assert.rejects(workflow.meetingDocument(owner,sourceId,'redline-1'));store.db.close();rmSync(dir,{recursive:true,force:true});

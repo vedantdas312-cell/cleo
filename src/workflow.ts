@@ -99,6 +99,16 @@ export class Workflow {
     }
     return result;
   }
+  async meetingGoogleDocument(owner:string,sourceId:string,outputId?:string) {
+    if(!outputId||!this.google||!this.matter)return undefined;
+    const exported=this.matter.exportState(owner,sourceId,outputId);
+    if(exported?.status!=='verified'||typeof exported.doc!=='string')return undefined;
+    const source=await this.store.getSource(sourceId,owner),output=await this.store.getOutput(outputId,owner);
+    if(!source||!output||output.sourceId!==sourceId)throw new DocumentError('Saved Google review copy does not match this contract.');
+    // publish re-reads an existing verified export; it never creates another copy here.
+    const verified=await this.google.publish(owner,sourceId,outputId,source.bytes,output.plan);
+    return verified.status==='verified_suggestions'&&verified.sharing==='anyone_with_link_viewer'&&verified.document_id&&await this.google.presentationAllowed(verified.document_id) ? verified.document_id : undefined;
+  }
   async read(request: ToolRequest) {
     const owner = this.owner(request);
     const input = request.input;

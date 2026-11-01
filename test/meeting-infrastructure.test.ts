@@ -125,7 +125,7 @@ function fixture(extra: Record<string, any> = {}) {
   const transport = new MeetingTransport(sessions, { path: ':memory:', publicUrl: 'https://cleo.example', attendee, openaiKey: 'fixture',
     onTranscript: async (b, e) => { transcripts.push({ b, e }); }, now: () => now, ...extra });
   const event = (text: string): OwnerMeetingEvent => ({ id: 'e' + (++now), owner: 'owner', text, at: new Date(now).toISOString(), channel: 'imessage', isDirect: true });
-  return { sessions, session, calls, transcripts, transport, event };
+  return { sessions, session, calls, transcripts, transport, event, advance:(ms:number)=>{now+=ms;} };
 }
 
 test('join retries are durable; sharing is live and separately revoked without exposing private notes', async () => {
@@ -164,6 +164,49 @@ test('provider callbacks bind bot and session, dedupe, and cannot grant public p
     assert.equal(f.sessions.get(f.session).speak, false); assert.equal(f.sessions.get(f.session).share, false);
   } finally { await f.transport.close(); f.sessions.close(); }
 });
+test('a combined private reminder shares the Google browser without speaking and revokes an in-flight frame',async()=>{
+ let release!:(frame:any)=>void;let framePending=false;
+ const f=fixture({intelligence:{reply:async()=>{throw new Error('Must not speak');},remind:async()=> 'PRIVATE_SENTINEL reminder'},
+   presenter:{prepare:async()=>{},close:async()=>{},frame:async()=>{framePending=true;return new Promise(resolve=>{release=resolve;});}}});
+ try{
+  f.sessions.bindGoogleDocument(f.session,'fixture-google-document');await f.transport.join(f.session);
+  const result=await f.transport.control(f.session,f.event('remind me this redline and share your screen'));
+  assert.ok('private_reminder' in result);assert.equal(result.private_reminder,'PRIVATE_SENTINEL reminder');assert.equal(result.speaking_permitted,false);await tick();
+  const share=f.calls.find(c=>c.body?.screenshare_url);assert.ok(share);const token=new URL(share.body.screenshare_url).hash.slice(1);
+  assert.equal(f.transport.presentation(token)?.mode,'google_doc');assert.doesNotMatch(JSON.stringify(f.transport.presentation(token)),/PRIVATE_SENTINEL/);
+  const pending=f.transport.presentationFrame(token);await tick();assert.equal(framePending,true);
+  await f.transport.control(f.session,f.event('stop sharing'));release({imageB64:'/9j/',mimeType:'image/jpeg'});
+  assert.equal(await pending,undefined);assert.equal(f.transport.presentation(token),undefined);
+ }finally{await f.transport.close();f.sessions.close();}
+});
+test('waking the presentation computer can outlast an output lease without renewing a revoked grant',async()=>{
+ let release!:()=>void,prepared=false;
+ const f=fixture({presenter:{prepare:async(_b:any,_d:any,_q:any,valid:()=>boolean)=>{await new Promise<void>(r=>release=r);prepared=valid();},close:async()=>{},frame:async()=>undefined}});
+ try{
+  f.sessions.bindGoogleDocument(f.session,'fixture-google-document');await f.transport.join(f.session);
+  await f.transport.control(f.session,f.event('share your screen'));await tick();f.advance(35000);release();await tick();
+  assert.equal(prepared,true);assert.ok(f.calls.some(c=>c.body?.screenshare_url));
+ }finally{await f.transport.close();f.sessions.close();}
+});
+test('walkthrough navigates before each spoken redline and quiet interrupts the sequence',async()=>{
+ const spoken:string[]=[],located:string[]=[],modes:string[]=[];let finish!:(ok:boolean)=>void;
+ class Voice {async connect(){}cancel(){finish?.(false);}close(){this.cancel();}receiveAudio(){}async speak(text:string){spoken.push(text);return new Promise<boolean>(resolve=>{finish=resolve;});}}
+ const f=fixture({Voice,intelligence:{reply:async(binding:any,_signal:any,mode:string)=>{modes.push(mode);return f.sessions.publicSpeech(binding);}},presenter:{prepare:async(_b:any,_d:any,q:string[])=>{located.push(q[0]);},close:async()=>{},frame:async()=>undefined}});
+ const s=f.sessions.create({owner:'owner',sourceId:'source',meetingUrl,publicDocument:{...document,paragraphs:[...document.paragraphs,{id:'p2',text:'Notice is ten days.'}],redlines:[...document.redlines,{id:'r2',paragraphId:'p2',original:'ten days',replacement:'twenty days'}]},requestId:'walkthrough'});
+ const server=createServer();f.transport.attach(server);server.listen(0,'127.0.0.1');await once(server,'listening');
+ try{
+  f.sessions.bindGoogleDocument(s,'fixture-google-document');await f.transport.join(s);
+  const path=new URL(f.calls[0].body.websocket_settings.audio.url).pathname;
+  const ws=new WebSocket(`ws://127.0.0.1:${(server.address() as {port:number}).port}${path}`);await once(ws,'open');
+  await f.transport.control(s,f.event('share your screen and walk us through the redlines'));await tick();
+  assert.equal(spoken.length,1);assert.match(spoken[0],/thirty days/);assert.equal(located.at(-1),'thirty days');
+  finish(true);await tick();assert.equal(spoken.length,2);assert.match(spoken[1],/ten days/);assert.equal(located.at(-1),'ten days');
+  await f.transport.control(s,f.event('let me speak'));await tick();assert.equal(f.sessions.get(s).speak,false);assert.equal(f.transport.status(s).walkthrough,'off');
+  f.sessions.transcript(s,{id:'unrelated-turn',text:'What about a different payment term?',at:new Date().toISOString()});
+  await f.transport.control(s,f.event('share your screen and explain this redline to everyone'));await tick();
+  assert.equal(spoken.length,3);assert.match(spoken[2],/ten days/);assert.deepEqual(modes,['walkthrough','walkthrough','walkthrough']);finish(true);
+ }finally{await f.transport.close();await new Promise<void>(r=>server.close(()=>r()));f.sessions.close();}
+});
 
 test('real websocket upgrade rejects unknown token and wrong bot binding', async () => {
   const f = fixture(); const server = createServer(); f.transport.attach(server);
@@ -179,6 +222,19 @@ test('real websocket upgrade rejects unknown token and wrong bot binding', async
     ws.send(JSON.stringify({ bot_id: 'bot_other', trigger: 'realtime_audio.mixed', data: { sample_rate: 24000, timestamp_ms: Date.now(), chunk: Buffer.alloc(960).toString('base64') } }));
     const [code] = await once(ws, 'close'); assert.equal(code, 1008);
   } finally { await f.transport.close(); await new Promise<void>(r => server.close(() => r())); f.sessions.close(); }
+});
+
+test('a selected-redline explanation requested before audio connects keeps its purpose',async()=>{
+ let explained=0,spoken=0;
+ class Voice {async connect(){}cancel(){}close(){}receiveAudio(){}async speak(){spoken++;return true;}}
+ const f=fixture({Voice,intelligence:{reply:async(binding:any,_signal:any,mode:string)=>{assert.equal(mode,'walkthrough');explained++;return f.sessions.publicSpeech(binding);}}});
+ const server=createServer();f.transport.attach(server);server.listen(0,'127.0.0.1');await once(server,'listening');
+ try{
+  await f.transport.join(f.session);await f.transport.control(f.session,f.event('explain this redline to everyone'));await tick();assert.equal(explained,0);
+  const path=new URL(f.calls[0].body.websocket_settings.audio.url).pathname;
+  const ws=new WebSocket(`ws://127.0.0.1:${(server.address() as {port:number}).port}${path}`);await once(ws,'open');await tick();
+  assert.equal(explained,1);assert.equal(spoken,1);
+ }finally{await f.transport.close();await new Promise<void>(r=>server.close(()=>r()));f.sessions.close();}
 });
 
 test('HTTP routes reject model-controlled grants and require signed direct Meet-link intent', async () => {
