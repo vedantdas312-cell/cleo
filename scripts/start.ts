@@ -15,6 +15,7 @@ import { MeetingRoutes } from '../src/meeting-routes.ts';
 import { MeetingCoaching } from '../src/meeting-coaching.ts';
 import { KeikiPrivateMessenger } from '../src/keiki.mjs';
 import { MeetingIntelligence, openAIMeetingReasoner } from '../src/meeting-intelligence.ts';
+import {MaritimeMeetingPresenter} from '../src/meeting-computer.ts';
 
 const required = (key: string) => { const value = process.env[key]; if (!value) throw new Error(`Set ${key} before starting Cleo.`); return value; };
 const config = {
@@ -47,6 +48,7 @@ if (process.env.CLEO_MEETINGS_ENABLED === 'true') {
   coaching = new MeetingCoaching(sessions, { matter, planner, messenger });
   const transport = new MeetingTransport(sessions, { path, publicUrl: config.publicUrl, attendee: new Attendee(attendeeKey), openaiKey,
     webhookSecret: process.env.ATTENDEE_WEBHOOK_SECRET, intelligence: planner,
+    presenter:process.env.MARITIME_COMPUTERS_KEY?new MaritimeMeetingPresenter(process.env.MARITIME_COMPUTERS_KEY):undefined,
     onTranscript: (binding, event) => coaching!.onTranscript(binding,event),
     applyControl: async (binding,event) => {
       const result = await workflow.meetingControl(binding.owner,binding.sourceId,binding.sessionId,event);

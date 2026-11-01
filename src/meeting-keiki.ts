@@ -3,7 +3,7 @@ import { DocumentError } from './docx.ts';
 import { type OwnerMeetingEvent } from './meeting-session.ts';
 
 export function meetingCommandHelp() {
-  return 'Text “take over” to let me discuss and negotiate proposals, or “share your screen” to show only the contract. These are separate permissions for your current meeting; no codes are needed. Text “be quiet”, “stop sharing” or “leave the meeting” to stop. Use “show r1” to choose a saved redline. Other messages guide me privately. Nothing is accepted or signed.';
+  return 'You can combine requests: “remind me this redline and share your screen” gives you a private reminder while sharing. “Share the Google Doc and walk us through the redlines” presents the saved edits in order. “Explain this redline to everyone” speaks to the meeting. Say “next redline”, “previous redline” or “show r2” to navigate. “Let me speak”, “stop sharing” and “leave the meeting” stop the corresponding action. No codes. Nothing is accepted or signed.';
 }
 // The legacy webhook key authenticates the whole platform envelope, including
 // inboundText. A model may request this tool but cannot supply its command text.

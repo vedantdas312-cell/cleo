@@ -77,3 +77,18 @@ test('failed sharing never claims anyone-with-link access and can retry without 
  assert.equal(result.status,'verified_suggestions');assert.equal(result.sharing,'not_verified');
  assert.equal((await g.publish('u','s','plan',bytes,planFor(bytes))).sharing,'not_verified');assert.equal(p.writes(),2);c.close();
 });
+
+test('public browser requires a successful empty comment check, including pagination',async()=>{
+ const context=new MatterContext(':memory:');
+ try{
+  for(const [body,status,allowed] of [[{comments:[]},200,true],[{comments:[{id:'private-comment'}]},200,false],[{comments:[],nextPageToken:'more'},200,false],[{},200,false],[{comments:[]},403,false]] as const){
+   const google=new GoogleRedline(async()=>'fixture-token',context,async(url,init)=>{
+    assert.match(String(url),/\/comments\?fields=comments\(id\),nextPageToken/);
+    assert.equal(new Headers(init?.headers).get('authorization'),'Bearer fixture-token');
+    return Response.json(body,{status});
+   });
+   assert.equal(await google.presentationAllowed('verified-review-document'),allowed);
+   assert.equal(await google.presentationAllowed('../invalid'),false);
+  }
+ }finally{context.close();}
+});

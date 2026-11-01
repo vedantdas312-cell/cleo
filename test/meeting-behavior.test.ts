@@ -16,12 +16,12 @@ function event(text:string, id=`m-${++now}`):OwnerMeetingEvent {return {owner:'o
 
 test('natural owner requests preserve separate permissions and leave ambiguous or quoted text private',()=>{
  const cases = {
-  speak: ['take over', 'Cleo, could you please take over?', 'Please take over for me!', 'Can you jump in please?', 'walk us through the redlines', 'negotiate with them'],
+  speak: ['take over', 'Cleo, could you please take over?', 'Please take over for me!', 'Can you jump in please?', 'negotiate with them'],
   share: ['share your screen', 'Hey Cleo, can you share your screen?', 'please show us the contract', 'start sharing your screen now'],
   quiet: ['let me speak', 'Cleo, please stop talking!', "don't speak", 'please be quiet', 'let me take over'],
   stop_share: ['please stop sharing', 'could you stop sharing your screen?', 'do not share your screen'],
   stop: ['leave the meeting', 'please leave the call', 'stop'],
-  note: ['They asked you to take over', '“take over”', 'do not take over', 'could you take over later?', 'if they agree, share your screen', 'take over and do not share your screen', 'my limit is private; please advise me', 'can you explain what take over means?'],
+  note: ['They asked you to take over', '“take over”', 'do not take over', 'could you take over later?', 'if they agree, share your screen', 'my limit is private; please advise me', 'can you explain what take over means?'],
  };
  for(const [action,phrases] of Object.entries(cases))for(const phrase of phrases)assert.equal(parseMeetingCommand(phrase).action,action,phrase);
  assert.doesNotMatch(meetingCommandHelp(),/#/);
@@ -44,6 +44,28 @@ test('pre-meeting ingress cannot become fresh permission when a webhook is retri
  assert.equal(sessions.get(s).speak,false);
  assert.throws(()=>sessions.recordIngress({...early,text:'share your screen',at:new Date(now).toISOString()}));
  sessions.close();
+});
+test('combined requests distinguish private reminders, public walkthroughs and independent screen permission',()=>{
+ const sessions=new MeetingSessions(':memory:',{now:()=>now}),s=make(sessions);
+ sessions.control(s,event('take over'));
+ const privateResult=sessions.control(s,event('Cleo remind me this redline and share your screen'));
+ assert.deepEqual(privateResult.actions,['remind','share']);assert.equal(sessions.get(s).speak,false);assert.equal(sessions.get(s).share,true);
+ const publicResult=sessions.control(s,event('share the Google Doc and walk us through the redlines'));
+ assert.deepEqual(publicResult.actions,['share','walkthrough']);assert.equal(sessions.get(s).speak,true);
+ sessions.control(s,event('let me speak and stop sharing'));assert.equal(sessions.get(s).speak,false);assert.equal(sessions.get(s).share,false);
+ assert.throws(()=>sessions.control(s,event('share your screen and show r99')));assert.equal(sessions.get(s).share,false);
+ sessions.control(s,event('take over and do not share your screen'));assert.equal(sessions.get(s).speak,true);assert.equal(sessions.get(s).share,false);
+ for(const message of ['They said take over and share your screen','If I ask, share your screen and explain this redline to everyone','remind me this redline and tell them my private limit'])assert.equal(parseMeetingCommand(message).action,'note');
+ sessions.control(s,event('stop and take over'));assert.equal(sessions.get(s).speak,false);assert.equal(sessions.get(s).status,'ended');sessions.close();
+});
+test('redline navigation is source bound and automatic advancement cannot survive a new owner message',()=>{
+ const sessions=new MeetingSessions(':memory:',{now:()=>now});
+ const s=sessions.create({owner:'owner-a',sourceId:'source-a',meetingUrl:'https://meet.google.com/abc-defg-hij',publicDocument:{...doc,paragraphs:[...doc.paragraphs,{id:'p1',text:'Payment is due.'}],redlines:[...doc.redlines,{id:'r2',paragraphId:'p1',original:'due',replacement:'due in 30 days'}]}});
+ sessions.control(s,event('next redline'));assert.equal(sessions.get(s).selectedRedlineId,'r2');
+ assert.throws(()=>sessions.control(s,event('next redline')));sessions.control(s,event('previous redline'));
+ assert.equal(sessions.get(s).selectedRedlineId,'r1');sessions.control(s,event('walk us through the redlines'));
+ const revision=sessions.get(s).revision;sessions.advanceWalkthrough(s,revision,'r2');assert.equal(sessions.get(s).revision,revision);
+ sessions.control(s,event('New private guidance.'));assert.throws(()=>sessions.advanceWalkthrough(s,revision,'r1'));sessions.close();
 });
 test('quiet join; separate grants; revocation invalidates all pending frames, including a rapid re-grant',()=>{
  const sessions=new MeetingSessions(':memory:',{now:()=>now}),s=make(sessions);let cancelled=0;sessions.onRevoke(()=>cancelled++);

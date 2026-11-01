@@ -67,3 +67,17 @@ test('reasoner is stateless, requests JSON and never exposes provider errors',as
   const failed=openAIMeetingReasoner('fixture',async()=>new Response('PRIVATE_SENTINEL',{status:503}));
   await assert.rejects(failed('test',{},new AbortController().signal),e=>!/PRIVATE_SENTINEL/.test(String(e)));
 });
+test('private reminders can use private context while quiet and never produce a public speech lease',async()=>{
+ const f=fixture();const calls:any[]=[];
+ const engine=new MeetingIntelligence(f.sessions,async(instructions,input)=>{calls.push({instructions,input});return JSON.stringify({text:'Private reminder: PRIVATE_SENTINEL. The proposal changes thirty to sixty days.'});});
+ const reminder=await engine.remind(f.binding,new AbortController().signal);
+ assert.match(reminder,/PRIVATE_SENTINEL/);assert.equal(calls.length,1);assert.match(calls[0].instructions,/privately/);
+ assert.equal(f.sessions.get(f.binding).speak,false);assert.equal(f.sessions.get(f.binding).share,false);
+ assert.doesNotMatch(JSON.stringify(f.sessions.publicView(f.binding)),/PRIVATE_SENTINEL/);f.sessions.close();
+});
+test('an interrupted private reminder is never returned for the new meeting state',async()=>{
+ const f=fixture();let release!:(text:string)=>void;
+ const engine=new MeetingIntelligence(f.sessions,()=>new Promise(resolve=>{release=resolve;}));
+ const pending=engine.remind(f.binding,new AbortController().signal);f.control('leave the meeting');release('{"text":"old advice"}');
+ await assert.rejects(pending,/interrupted/);f.sessions.close();
+});

@@ -49,6 +49,13 @@ export class MeetingRoutes {
       const view = token ? this.transport.presentation(token) : undefined;
       return view ? json(200, view) : json(403, { active: false });
     }
+    if (request.method === 'GET' && url.pathname === '/meeting/presentation-frame') {
+      const token=/^Bearer ([\w-]{43})$/.exec(request.headers.authorization??'')?.[1];
+      const frame=token?await this.transport.presentationFrame(token):undefined;
+      response.setHeader('Cache-Control','no-store');
+      if(!frame)return json(403,{active:false});
+      response.writeHead(200,{'Content-Type':frame.mimeType});response.end(Buffer.from(frame.imageB64,'base64'));return true;
+    }
     if (request.method !== 'POST' || !request.headers['content-type']?.startsWith('application/json')) return json(404, { error: 'Not found.' });
     const callback = /^\/meeting\/events\/([\w-]{43})$/.exec(url.pathname);
     if (callback) {
@@ -74,7 +81,11 @@ export class MeetingRoutes {
         for (const event of events) {
           try {
             const result = await this.transport.control(session, event);
-            if ('action' in result && result.action !== 'note') reply = result.action === 'speak'
+            if('private_reminder' in result&&result.private_reminder)reply=result.private_reminder;
+            else if ('action' in result && result.action !== 'note') reply = result.action==='combined'
+              ? 'Your combined requests were applied to the current meeting. Speech and screen delivery remain subject to the connection status.'
+              : result.action==='walkthrough' ? 'I will walk through the saved redlines when meeting audio is connected.'
+              : result.action === 'speak'
               ? 'Speaking permission received. I will discuss the selected saved redline when meeting audio is connected. Screen sharing is a separate permission.'
               : result.action === 'share' ? 'Contract sharing requested. Only the dedicated public contract view can be shown.'
               : result.action === 'stop' ? 'Public output stopped. Leaving the meeting was requested.'
@@ -96,7 +107,7 @@ export class MeetingRoutes {
         const session = this.transport.sessions.active(owner);
         if (!session) return { status:'no_active_meeting' };
         const result=await this.transport.control(session,event);
-        return {...result,instruction:'action' in result && result.action==='note'?'Recorded privately. Do not repeat this instruction publicly.':'Report the actual permissions, not confirmed playback or screen delivery.'};
+        return {...result,instruction:'private_reminder' in result&&result.private_reminder?'Reply with private_reminder only to this owner over iMessage. Never repeat it to the meeting. Report any sharing status separately.':'action' in result && result.action==='note'?'Recorded privately. Do not repeat this instruction publicly.':'Report the actual permissions, not confirmed playback or screen delivery.'};
       }
     }
     if (path === '/tools/join_meeting') {
@@ -108,6 +119,8 @@ export class MeetingRoutes {
       const document = await this.workflow.meetingDocument(owner, input.source_id, input.output_id as string | undefined);
       const session = this.transport.sessions.create({ owner, sourceId: input.source_id, meetingUrl: input.meeting_url,
         requestId, publicDocument: document });
+      const googleDocument=await this.workflow.meetingGoogleDocument?.(owner,input.source_id,input.output_id as string|undefined);
+      if(googleDocument)this.transport.sessions.bindGoogleDocument(session,googleDocument);
       const result = await this.transport.join(session);
       return { ...result, source_id: session.sourceId, instruction: meetingCommandHelp(),
         private_coaching: 'Provider captions are sent to private coaching; any iMessage notice delivery must be checked separately.' };
