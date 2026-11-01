@@ -10,7 +10,29 @@ import { DocumentError, inspectDocx, MAX_FILE_BYTES, sha256, boundedEntry } from
 import { createDraftDocx } from './draft-docx.ts';
 
 export const SUPPORTED_EXTENSIONS = ['.docx', '.doc', '.pdf', '.html', '.htm', '.pptx', '.ppt', '.txt', '.md'];
-export type ImportMetadata = { format: string; originalSha256: string; converted: boolean; warnings: string[] };
+export type ImportMetadata = { format: string; originalSha256: string; converted: boolean; warnings: string[];
+  omittedSourceFurniture?: {coverSheets:number;pageLabels:number} };
+
+export function pdfReviewText(extracted: string) {
+  const pages=extracted.replace(/\f[ \t\r\n]*$/, '').split('\f');
+  if(pages.some(p=>!p.trim())) throw new DocumentError('The PDF includes pages with no extractable text. Scanned or image-only pages need OCR or a text/Word version.');
+  let coverSheets=0,pageLabels=0;
+  const content=pages.flatMap((page,index)=>{
+    // Explicitly labelled navigation wrapper, not an inferred contract preamble.
+    const compact=page.replace(/\s+/g,' ');
+    if(index===0 && /Annexure [A-Z]-\d+/.test(compact)
+      && compact.includes('This cover sheet and page labels were added for navigation.')
+      && compact.includes('Original source files are preserved separately.')) {coverSheets++;return [];}
+    const lines=page.split('\n');const nonempty=lines.flatMap((line,i)=>line.trim()?[i]:[]);
+    return [lines.filter((line,i)=>{
+      const edge=nonempty.indexOf(i);if(edge<0 || (edge>2 && edge<nonempty.length-3))return true;
+      const furniture=/^(?:Docusign Envelope ID:\s*[A-Fa-f0-9-]{32,36}|Annexure [A-Z]-\d+\s*\|\s*Page \d+\s*\|\s*Source page \d+|Page \d+(?: of \d+)?)$/i.test(line.trim());
+      if(furniture)pageLabels++;
+      return !furniture;
+    }).join('\n').trim()];
+  });
+  return {text:content.filter(Boolean).join('\n\n'),omittedSourceFurniture:{coverSheets,pageLabels}};
+}
 // Respect visible line boundaries for clause numbers, headings and checklist entries.
 // Do not infer legal structure by splitting sentences or embedded cross-references.
 export function structuredTextBlocks(text: string): { kind: 'heading' | 'paragraph'; text: string }[] {
@@ -74,15 +96,13 @@ async function nativeText(bytes: Buffer, ext: string) {
   try {
     const path = join(dir, 'input' + ext); await writeFile(path, bytes, { mode: 0o600 });
     const command = ext === '.pdf' ? 'pdftotext' : ext === '.doc' ? 'antiword' : 'catppt';
-    const args = ext === '.pdf' ? ['-enc', 'UTF-8', path, '-'] : ext === '.doc' ? ['-m', 'UTF-8.txt', path] : ['-d', 'utf-8', path];
+    const args = ext === '.pdf' ? ['-layout', '-enc', 'UTF-8', path, '-'] : ext === '.doc' ? ['-m', 'UTF-8.txt', path] : ['-d', 'utf-8', path];
     // Parsers receive only a private temporary file. No shell, macros, URL fetching or app credentials.
     const { stdout } = await run(command, args, { timeout: 20_000, maxBuffer: 512_000, encoding: 'utf8', env: { PATH: process.env.PATH, LANG: 'C.UTF-8', HOME: dir }, killSignal: 'SIGKILL' });
     if (ext === '.pdf') {
-      const pages = stdout.replace(/\f[ \t\r\n]*$/, '').split('\f');
-      if (pages.some(p => !p.trim())) throw new DocumentError('The PDF includes pages with no extractable text. Scanned or image-only pages need OCR or a text/Word version.');
-      return pages.map((p, i) => `Page ${i + 1}\n\n${p.trim()}`).join('\n\n');
+      return pdfReviewText(stdout);
     }
-    return stdout.replace(/\f/g, '\n\n');
+    return {text:stdout.replace(/\f/g, '\n\n')};
   } catch (e) {
     if (e instanceof DocumentError) throw e;
     if ((e as NodeJS.ErrnoException).code === 'ENOENT') throw new DocumentError('This format converter is unavailable on the server. Try a DOCX or plain-text copy.');
@@ -100,7 +120,8 @@ export async function importDocument(bytes: Buffer, filename: string) {
   else if (['.pdf', '.doc', '.ppt'].includes(ext)) {
     const validMagic = ext === '.pdf' ? bytes.subarray(0, 5).toString() === '%PDF-' : bytes.subarray(0, 8).toString('hex') === 'd0cf11e0a1b11ae1';
     if (!validMagic) throw new DocumentError('File content does not match its extension. Export a clean copy in the correct format.');
-    text = await nativeText(bytes, ext);
+    const extracted=await nativeText(bytes, ext);text=extracted.text;
+    if ('omittedSourceFurniture' in extracted) metadata.omittedSourceFurniture=extracted.omittedSourceFurniture;
   } else {
     try { text = new TextDecoder('utf-8', { fatal: true }).decode(bytes); } catch { throw new DocumentError('Text and HTML files must use UTF-8 encoding.'); }
     if (ext === '.html' || ext === '.htm') {
@@ -115,6 +136,8 @@ export async function importDocument(bytes: Buffer, filename: string) {
   const blocks = structuredTextBlocks(text);
   if (blocks.length > 490 || blocks.some(p => p.text.length > 8000)) throw new DocumentError('Converted content exceeds paragraph limits. Split the source into smaller sections.');
   metadata.warnings = ['Converted text-only review copy. Original layout, formatting, images, signatures and embedded objects are not preserved. Tracked changes compare against extracted text, not the original file. Extraction can miss visual content; compare this copy with the original before relying on it.'];
+  if(metadata.omittedSourceFurniture && (metadata.omittedSourceFurniture.coverSheets || metadata.omittedSourceFurniture.pageLabels))
+    metadata.warnings.push('Navigation cover sheets and identified page-header/footer labels are omitted from this review body; the original PDF is retained.');
   if (ext === '.pptx' || ext === '.ppt') metadata.warnings.push('Slide text only; speaker notes, charts, SmartArt and image text are outside review coverage.');
   const draft = await createDraftDocx({ title: 'Contract review copy', blocks: [{ kind: 'paragraph', text: metadata.warnings.join(' ') }, ...blocks] });
   return { bytes: draft.bytes, metadata };

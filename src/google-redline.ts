@@ -24,7 +24,8 @@ export class GoogleRedline {
     const inspected = await inspectDocx(bytes);
     if (inspected.sourceSha256 !== plan.sourceSha256) throw new Error('Source changed before Docs export.');
     // Separate readable review copy. DOCX remains the layout-preserving artifact.
-    const disclosure = 'Cleo review copy — extracted main-body text. Original layout, tables, images, headers and signatures are not reproduced. Proposed changes require review.\n\n';
+    const disclosure = inspected.paragraphs[2]?.text.startsWith('Converted text-only review copy.') ? ''
+      : 'Cleo review copy — extracted main-body text. Original layout, tables, images, headers and signatures are not reproduced. Proposed changes require review.\n\n';
     const baseline = disclosure + inspected.paragraphs.map(p => p.text).join('\n');
     if (baseline.length > 300000 || /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/u.test(baseline)) throw new Error('Unsupported Google Docs text baseline.');
     const edits: {start: number; original: string; replacement: string}[] = [];
@@ -76,7 +77,8 @@ export class GoogleRedline {
       const tabId = doc.tabs?.[0]?.tabProperties?.tabId;
       if (!tabId || !doc.revisionId) throw new Error('Missing Google tab or revision.');
       await this.request(`/${docId}:batchUpdate`, { writeControl:{requiredRevisionId:doc.revisionId},
-        requests:[{insertText:{location:{index:1,tabId},text:baseline}}] });
+        requests:[{insertText:{location:{index:1,tabId},text:baseline}},
+          ...googleBaselineStyles(inspected.paragraphs, disclosure.length, baseline.length, tabId)] });
       doc = await read();
       const runs = (d: any) => d.tabs.find((t: any)=>t.tabProperties?.tabId===tabId)?.documentTab?.body?.content
         ?.flatMap((p: any)=>(p.paragraph?.elements??[]).map((e: any)=>e.textRun).filter(Boolean)) ?? [];
@@ -122,5 +124,25 @@ export class GoogleRedline {
     } catch { return {...this.result(id),sharing:'not_verified'}; }
   }
   result(id: string): GooglePublishResult { return {status:'verified_suggestions',document_id:id,url:`https://docs.google.com/document/d/${id}/edit`,
-    coverage:'Separate extracted-text review copy; original layout not preserved. Word contains the full explanatory comments.',sharing:'not_verified'}; }
+    coverage:'Separate extracted-text review copy with headings and clause spacing; original layout not preserved. Word contains the full explanatory comments. Text integrity checked; professional quality still requires review.',sharing:'not_verified'}; }
+}
+
+export function googleBaselineStyles(paragraphs: {text:string;style:string}[], prefix: number, length: number, tabId: string) {
+  const range = {startIndex:1,endIndex:length+1,tabId};
+  const requests: any[] = [
+    {updateTextStyle:{range,textStyle:{weightedFontFamily:{fontFamily:'Times New Roman'},fontSize:{magnitude:11,unit:'PT'}},fields:'weightedFontFamily,fontSize'}},
+    {updateParagraphStyle:{range,paragraphStyle:{spaceAbove:{magnitude:0,unit:'PT'},spaceBelow:{magnitude:6,unit:'PT'},lineSpacing:115},fields:'spaceAbove,spaceBelow,lineSpacing'}},
+  ];
+  let index=prefix+1;
+  for(const paragraph of paragraphs) {
+    const range={startIndex:index,endIndex:index+paragraph.text.length,tabId};
+    const heading=/^Heading[1-6]$/i.test(paragraph.style);
+    const title=paragraph.style==='Title';
+    if(paragraph.text.length && (heading || title)) {
+      requests.push({updateParagraphStyle:{range,paragraphStyle:{namedStyleType:title?'TITLE':'HEADING_2',keepWithNext:true},fields:'namedStyleType,keepWithNext'}});
+      requests.push({updateTextStyle:{range,textStyle:{fontSize:{magnitude:title?18:13,unit:'PT'}},fields:'fontSize'}});
+    }
+    index+=paragraph.text.length+1;
+  }
+  return requests;
 }

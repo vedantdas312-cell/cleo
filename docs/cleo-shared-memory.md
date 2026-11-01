@@ -88,3 +88,12 @@ The Google account belongs to the configured single tester. This prototype is no
 `src/cleo-shared-policy.mjs` is the common guidance for both channels. Voice imports it directly; `node scripts/sync-cleo-policy.mjs` refreshes the managed block in the iMessage prompt. A test rejects drift. Spoken pacing and screen tools stay specific to voice; file generation and channel delivery stay specific to iMessage.
 
 The hosted backend accepts `CLEO_GOOGLE_CLIENT_JSON` and `CLEO_GOOGLE_OAUTH_JSON` from encrypted runtime secrets instead of baking credentials into the image. Its context store uses `/data/cleo/context.sqlite`; the container entrypoint prepares this app-owned directory on the persistent volume. OAuth testing-mode renewal still applies.
+
+
+## Same-Doc screen editing — 1 November follow-up
+
+The desktop bridge adds `/desktop/read_document` and `/desktop/suggest_document`, authenticated with the existing separate pairing token. Only this paired user's verified generated Google review copies are eligible. The voice session selects the exact Doc, reads its current proposed text and revision, and submits one requested quote replacement as native suggestions. Unrelated source files and other users' Docs remain inaccessible.
+
+Each edit uses the current revision, maps proposed wording to inline indexes without including old pending deletions, and verifies both the proposed text and unchanged rejection baseline. A durable request ID prevents duplicate retries. Uncertain writes block further edits until the same request can be reconciled; the assistant must not announce completion. Suggestions are never accepted and documents are not sent by these tools.
+
+Native browser identity requires macOS Accessibility permission in addition to existing Screen Recording access. Without it, the user can explicitly identify the generated Doc link. The native app does not prompt for or change that permission automatically. Public health only verifies a backend revision, not this browser binding or the spoken user flow.

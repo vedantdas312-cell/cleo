@@ -10,7 +10,8 @@ const MAX_EXPANDED_BYTES = 40 * 1024 * 1024;
 const children = (element: Element) => Array.from(element.childNodes).filter(n => n.nodeType === 1) as Element[];
 const is = (element: Element, name: string) => element.namespaceURI === W && element.localName === name;
 const elements = (document: Document | Element, name: string) => Array.from(document.getElementsByTagNameNS(W, name));
-const textOf = (node: Element) => elements(node, 't').map(t => t.textContent ?? '').join('');
+const textOf = (node: Element) => Array.from(node.getElementsByTagNameNS(W, '*'))
+  .map(e => is(e, 't') ? e.textContent ?? '' : is(e, 'br') ? '\n' : '').join('');
 export const sha256 = (data: Uint8Array | string) => createHash('sha256').update(data).digest('hex');
 
 export class DocumentError extends Error {}
@@ -74,7 +75,8 @@ export async function inspectDocx(input: Buffer) {
   return { sourceSha256: sha256(input),
     coverage: { scope: 'Main document body and table paragraphs only. Headers, footers, footnotes, endnotes, comments, images and embedded documents are not reviewed.',
       unreviewedParts: [...parts.keys()].filter(name => /^word\/(header|footer|footnotes|endnotes|comments|embeddings)/.test(name)) },
-    paragraphs: paragraphs.map((p, index) => ({ id: `p${index}`, text: textOf(p), editable: editable(p) })) };
+    paragraphs: paragraphs.map((p, index) => ({ id: `p${index}`, text: textOf(p), editable: editable(p),
+      style: elements(p, 'pStyle')[0]?.getAttributeNS(W, 'val') ?? 'Normal' })) };
 }
 
 export type Replacement = { paragraphId: string; original: string; replacement: string; reason: string };
@@ -83,8 +85,11 @@ export type RedlinePlan = { sourceSha256: string; changes: Replacement[] };
 function runFragment(document: Document, run: Element, value: string, deletion = false) {
   const copy = run.cloneNode(false) as Element;
   for (const prop of children(run).filter(c => is(c, 'rPr'))) copy.appendChild(prop.cloneNode(true));
-  const t = document.createElementNS(W, deletion ? 'w:delText' : 'w:t');
-  t.setAttributeNS(XML, 'xml:space', 'preserve'); t.appendChild(document.createTextNode(value)); copy.appendChild(t);
+  value.split('\n').forEach((line, index) => {
+    if (index) copy.appendChild(document.createElementNS(W, 'w:br'));
+    const t = document.createElementNS(W, deletion ? 'w:delText' : 'w:t');
+    t.setAttributeNS(XML, 'xml:space', 'preserve'); t.appendChild(document.createTextNode(line)); copy.appendChild(t);
+  });
   return copy;
 }
 
@@ -121,9 +126,13 @@ export async function redlineDocx(input: Buffer, plan: RedlinePlan, now = new Da
     seen.add(change.paragraphId);
     const p = paragraphs[Number(change.paragraphId.slice(1))];
     if (!p || !editable(p)) throw new DocumentError('The selected paragraph has unsupported fields, links or embedded content.');
-    for (const value of [change.original, change.replacement, change.reason]) {
-      if (typeof value !== 'string' || value.length > 20_000 || /[\u0000-\u001f\ufffe\uffff]/u.test(value) || !value.isWellFormed()) throw new DocumentError('Use single-line valid text for replacements and reasons.');
+    for (const [field, value] of Object.entries({original: change.original, replacement: change.replacement, reason: change.reason})) {
+      const invalid = field === 'replacement' ? /[\u0000-\u0009\u000b-\u001f\ufffe\uffff]/u : /[\u0000-\u001f\ufffe\uffff]/u;
+      if (typeof value !== 'string' || value.length > 20_000 || invalid.test(value) || !value.isWellFormed()) throw new DocumentError('Use valid text. Only replacement may contain newline separators; keep original and reason single-line.');
     }
+    if (change.replacement.split('\n').length > 40) throw new DocumentError('Use at most 40 clause lines in one replacement.');
+    const sections = change.replacement.match(/\b[A-Z]\.\d+\s+[A-Z]/g) ?? [];
+    if (sections.length >= 3 && !change.replacement.includes('\n')) throw new DocumentError('Separate new numbered sections with newline characters. Do not flatten an exhibit into one paragraph.');
     if (!change.original || !change.reason.trim() || change.original === change.replacement) throw new DocumentError('Each change needs distinct wording and a reason.');
     const text = textOf(p), start = text.indexOf(change.original);
     if (start < 0 || text.indexOf(change.original, start + 1) >= 0) throw new DocumentError('Original wording must match exactly once in its paragraph.');
@@ -223,7 +232,7 @@ export async function redlineDocx(input: Buffer, plan: RedlinePlan, now = new Da
     if (textOf(savedParagraphs[i]) !== expected) throw new DocumentError('Accepted-text verification failed.');
     const rejected = savedParagraphs[i].cloneNode(true) as Element;
     for (const insertion of elements(rejected, 'ins')) insertion.parentNode!.removeChild(insertion);
-    const original = Array.from(rejected.getElementsByTagNameNS(W, '*')).filter(e => is(e, 't') || is(e, 'delText')).map(e => e.textContent).join('');
+    const original = Array.from(rejected.getElementsByTagNameNS(W, '*')).map(e => is(e, 't') || is(e, 'delText') ? e.textContent : is(e, 'br') ? '\n' : '').join('');
     if (original !== originalTexts[i]) throw new DocumentError('Rejecting revisions did not restore the original.');
   }
   return { bytes: output, commentCount: plan.changes.length, sourceSha256: plan.sourceSha256, outputSha256: sha256(output), revisionCount: elements(saved, 'ins').length + elements(saved, 'del').length, changes: plan.changes };

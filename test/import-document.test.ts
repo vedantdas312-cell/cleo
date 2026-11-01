@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import JSZip from 'jszip';
-import { importDocument, structuredTextBlocks } from '../src/import-document.ts';
+import { importDocument, structuredTextBlocks, pdfReviewText } from '../src/import-document.ts';
 import { inspectDocx, redlineDocx } from '../src/docx.ts';
 import { spawnSync } from 'node:child_process';
 
@@ -31,9 +31,19 @@ function pdf(pages: string[]) {
 test('native PDF extraction preserves page order and rejects unreadable pages', { skip: spawnSync('pdftotext', ['-v']).error ? 'Requires Poppler; installed in the production image' : false }, async () => {
   const result = await importDocument(pdf(['Notice is sixty days.', 'Payment is monthly.']), 'contract.pdf');
   const text = (await inspectDocx(result.bytes)).paragraphs.map(p => p.text).join('\n');
-  assert.match(text, /Page 1\nNotice is sixty days\.\nPage 2\nPayment is monthly\./);
+  assert.match(text, /Notice is sixty days\.\nPayment is monthly\./);
+  assert.doesNotMatch(text, /Page [12]/);
   await assert.rejects(importDocument(pdf(['Notice is sixty days.', '']), 'mixed.pdf'), /no extractable text/);
   await assert.rejects(importDocument(pdf(['']), 'scanned.pdf'), /no extractable text/);
+});
+
+test('PDF navigation wrappers are excluded, while an in-clause reference to an envelope is preserved',()=>{
+ const envelope='Docusign Envelope ID: 12345678-1234-1234-1234-123456789abc';
+ const result=pdfReviewText('Annexure A-002 Signed agreement\nThis cover sheet and page labels were added for navigation. Original source files are preserved separately.\f'+envelope+'\n\n1. SERVICES\nThe parties refer to '+envelope+' for the executed copy.\n\nAnnexure A-002 | Page 2 | Source page 1\f');
+ assert.deepEqual(result.omittedSourceFurniture,{coverSheets:1,pageLabels:2});
+ assert.ok(result.text.startsWith('1. SERVICES'));
+ assert.ok(result.text.includes('The parties refer to '+envelope));
+ assert.doesNotMatch(result.text,/Annexure|Source page|cover sheet/);
 });
 
 for (const ext of ['txt', 'md', 'html', 'htm']) {

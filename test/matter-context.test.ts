@@ -42,7 +42,9 @@ test('conversation pagination exposes the full recorded history without an unbou
  const c=new MatterContext(':memory:');c.register('a','one','A');
  for(let i=0;i<25;i++)c.append('a','one',event('m'+i,'message '+i));
  const page=await c.recall('a','one');assert.equal(page.recent_messages.length,20);
- const earlier=await c.recall('a','one','',page.older_before!);assert.equal(earlier.recent_messages.length,5);assert.equal(earlier.older_before,null);c.close();
+ const earlier=await c.recall('a','one','',page.older_before!);assert.equal(earlier.recent_messages.length,5);assert.equal(earlier.older_before,null);
+ assert.deepEqual(earlier.current_user_messages.map(m=>m.text),['message 21','message 22','message 23','message 24']);
+ assert.match(earlier.instruction,/not independently verified/);c.close();
 });
 test('Google export claim prevents duplicate external writes across processes',()=>{
  const path=join(mkdtempSync(join(tmpdir(),'cleo-claims-')),'context.sqlite');

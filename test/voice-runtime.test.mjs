@@ -113,8 +113,9 @@ test('voice can retrieve the real shared legal library with voice-specific capab
     assert.equal(result.id, 'cleo-clause-explainer');
     assert.ok(result.references[0].content.length > 100);
     assert.ok(result.boundaries.some(text => text.includes('scrolling and delivery are not connected')));
-    assert.ok(result.boundaries.some(text => text.includes('sketchbook supports drawing')));
-    assert.match(result.references[0].content, /read_notepad then sketch_notepad/);
+    assert.ok(result.boundaries.some(text => text.includes('sketch tools draw separately')));
+    assert.ok(result.boundaries.some(text => text.includes('verified_suggestion')));
+    assert.match(result.references[0].content, /read_notepad then sketch_diagram/);
     assert.doesNotMatch(result.references[0].content, /visual-capable future client/);
     assert.ok(!result.boundaries.some(text => text.startsWith('Return a checked copy')));
     const rejected = await tool.invoke({}, JSON.stringify({ skill_id: '../../.env' }), { toolCall: { callId: 'skill' } });

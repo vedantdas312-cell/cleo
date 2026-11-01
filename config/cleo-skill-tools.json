@@ -80,7 +80,8 @@
                 },
                 "replacement": {
                   "type": "string",
-                  "maxLength": 20000
+                  "maxLength": 20000,
+                  "description": "Exact proposed wording. Use newline characters between new numbered sections or clause lines; never flatten them to satisfy validation. Word retains tracked line breaks; Google Docs retains paragraph breaks."
                 },
                 "reason": {
                   "type": "string",

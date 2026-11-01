@@ -33,6 +33,7 @@ export async function createReviewPdf(bytes: Buffer) {
       if (e.namespaceURI !== W) return;
       if (e.localName === 'ins') kind = 'insert';
       if (e.localName === 'del') kind = 'delete';
+      if (e.localName === 'br') { spans.push({text: '\n', kind}); return; }
       if (e.localName === 't' || e.localName === 'delText') { spans.push({ text: e.textContent ?? '', kind }); return; }
       // Nested table paragraphs are handled independently by the outer loop.
       for (const child of Array.from(e.childNodes)) if (child.nodeType === 1 && (child as Element).localName !== 'p') walk(child as Element, kind);
@@ -43,10 +44,22 @@ export async function createReviewPdf(bytes: Buffer) {
     const heading = /^(Title|Heading)/i.test(style);
     if (pdf.y > pdf.page.height - 120) pdf.addPage();
     pdf.font(heading ? 'Heading' : 'Body').fontSize(heading ? 12 : 10);
-    for (let i = 0; i < spans.length; i++) {
-      const span = spans[i];
-      pdf.fillColor(span.kind === 'delete' ? '#AA1E25' : span.kind === 'insert' ? '#174FA3' : '#111111')
-        .text(span.text, { continued: i < spans.length - 1, strike: span.kind === 'delete', underline: span.kind === 'insert', lineGap: 3 });
+    // A standalone newline in a continued PDFKit text run is treated as spacing.
+    // End the line explicitly so Word's tracked breaks stay visible in the PDF.
+    const lines: Span[][] = [[]];
+    for (const span of spans) {
+      span.text.split('\n').forEach((text,index) => {
+        if(index) lines.push([]);
+        if(text) lines.at(-1)!.push({...span,text});
+      });
+    }
+    for (const line of lines) {
+      if(!line.length) { pdf.moveDown(0.5); continue; }
+      for (let i = 0; i < line.length; i++) {
+        const span=line[i];
+        pdf.fillColor(span.kind === 'delete' ? '#AA1E25' : span.kind === 'insert' ? '#174FA3' : '#111111')
+          .text(span.text, { continued: i < line.length - 1, strike: span.kind === 'delete', underline: span.kind === 'insert', lineGap: 3 });
+      }
     }
     pdf.moveDown(0.65);
     const ids = elements(p, 'commentReference').map(r => r.getAttributeNS(W, 'id'));

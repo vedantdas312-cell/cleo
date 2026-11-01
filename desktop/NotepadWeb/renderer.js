@@ -27,8 +27,10 @@ class SketchBook {
     if (!['append', 'replace'].includes(patch.mode) || typeof patch.title !== 'string' || patch.title.length > 100
       || !Array.isArray(patch.elements) || patch.elements.length > 16 || !Array.isArray(patch.removeIDs) || patch.removeIDs.length > 32) throw Error('Invalid sketch update.');
     const ids = new Set();
-    for (const element of patch.elements) {
-      if (!validElement(element) || ids.has(element.id)) throw Error('Invalid or duplicate sketch element.');
+    for (const [index, element] of patch.elements.entries()) {
+      const problem = elementProblem(element);
+      if (problem) throw Error(`Invalid sketch element ${index}: ${problem}`);
+      if (ids.has(element.id)) throw Error(`Invalid sketch element ${index}: duplicate id`);
       ids.add(element.id);
     }
     if (patch.removeIDs.some(id => typeof id !== 'string' || !this.elements.has(id))) throw Error('Unknown element to remove.');
@@ -39,7 +41,7 @@ class SketchBook {
     const base = patch.mode === 'replace' ? [] : [...this.elements.values()].filter(e => !patch.removeIDs.includes(e.id));
     const arranged = arrange(patch.elements, base);
     this.pending = structuredClone({ ...patch, elements: arranged, epoch });
-    return { ok: true, status: 'queued_for_speech', revision: this.revision, queuedCount: arranged.length, layoutAdjusted: true };
+    return { ok: true, status: 'queued_for_speech', revision: this.revision, queuedCount: arranged.length, layoutAdjusted: true, instruction: 'Explain the clause now. This receipt means prepared, not drawn. Say the substantive point only; do not say I have added, drawn or finished anything. Speaker playback starts the drawing.' };
   }
   begin(epoch) {
     if (!this.pending || this.pending.epoch !== epoch || this.active) return null;
@@ -61,18 +63,22 @@ class SketchBook {
 }
 
 function validElement(e) {
+  return elementProblem(e) === null;
+}
+function elementProblem(e) {
   if (!e || typeof e !== 'object' || !/^[a-zA-Z0-9_-]{1,40}$/.test(e.id)
     || !['label', 'rectangle', 'ellipse', 'arrow', 'stroke'].includes(e.kind)
     || !['ink', 'mint', 'red', 'blue'].includes(e.color)
     || typeof e.text !== 'string' || e.text.length > 100
-    || !Array.isArray(e.points) || e.points.length > 48) return false;
-  for (const key of ['x', 'y', 'width', 'height']) if (!Number.isFinite(e[key]) || e[key] < 0 || e[key] > 1000) return false;
-  if (e.x + e.width > 1000 || e.y + e.height > 1000) return false;
-  if (e.kind === 'label' && (!e.text.trim() || e.width < 80 || e.height < 30)) return false;
-  if (['rectangle', 'ellipse'].includes(e.kind) && (e.width < 10 || e.height < 10)) return false;
-  if (e.kind === 'stroke' && e.points.length < 2) return false;
-  if (e.kind === 'arrow' && (typeof e.fromID !== 'string' || typeof e.toID !== 'string' || !e.fromID || !e.toID || e.fromID === e.toID)) return false;
-  return e.points.every(p => p && Number.isFinite(p.x) && Number.isFinite(p.y) && p.x >= 0 && p.x <= 1000 && p.y >= 0 && p.y <= 1000);
+    || !Array.isArray(e.points) || e.points.length > 48) return 'check id, kind, color, text (at most 100 characters), and points array';
+  for (const key of ['x', 'y', 'width', 'height']) if (!Number.isFinite(e[key]) || e[key] < 0 || e[key] > 1000) return `${key} must be between 0 and 1000`;
+  if (e.x + e.width > 1000 || e.y + e.height > 1000) return 'x + width and y + height must each be at most 1000';
+  if (e.kind === 'label' && (!e.text.trim() || e.width < 80 || e.height < 30)) return 'labels need text, width >= 80 and height >= 30';
+  if (['rectangle', 'ellipse'].includes(e.kind) && (e.width < 10 || e.height < 10)) return 'boxes need width and height >= 10';
+  if (e.kind === 'stroke' && e.points.length < 2) return 'strokes need at least two points';
+  if (e.kind === 'arrow' && (typeof e.fromID !== 'string' || typeof e.toID !== 'string' || !e.fromID || !e.toID || e.fromID === e.toID)) return 'arrows need two distinct nonempty node IDs';
+  if (!e.points.every(p => p && Number.isFinite(p.x) && Number.isFinite(p.y) && p.x >= 0 && p.x <= 1000 && p.y >= 0 && p.y <= 1000)) return 'points must lie within the canvas';
+  return null;
 }
 
 // Keep existing nodes stable, place new nodes in free space, and derive arrows

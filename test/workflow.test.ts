@@ -215,6 +215,14 @@ test('desktop bridge accepts only its separate credential and ignores caller-sup
  try {
   const call=(path:string,input:unknown,key=workflow.config.desktopToken)=>fetch(base+path,{method:'POST',headers:{'content-type':'application/json','x-cleo-desktop-key':key!},body:JSON.stringify({input,context:{phone:'someone-else'},owner:'someone-else'})});
   assert.equal((await call('/desktop/list',{},workflow.config.webhookKey)).status,401);
+  for(const action of ['read_document','suggest_document'])
+    assert.equal((await call('/desktop/'+action,{},workflow.config.webhookKey)).status,401);
+  const edits:any[]=[];
+  workflow.editing={read:async(owner:string,id:string)=>{edits.push({owner,id});return {status:'read'};},
+    suggest:async(owner:string,input:any)=>{edits.push({owner,input});return {status:'verified_suggestion'};}} as any;
+  assert.equal((await call('/desktop/read_document',{document_id:'selected'})).status,200);
+  assert.equal((await call('/desktop/suggest_document',{document_id:'selected'})).status,200);
+  assert.ok(edits.every(e=>e.owner===workflow.owner(request)),'document routes use the paired identity, never the supplied owner');
   const listed=await (await call('/desktop/list',{})).json();assert.equal(listed.length,1);assert.equal(listed[0].source_id,source.source_id);
   assert.equal((await call('/desktop/recall',{source_id:'secret'})).status,422);
   const event={id:'spoken-bridge',role:'user',channel:'screen',at:'2026-11-01T10:00:00Z',text:'Keep the commercial position practical.'};

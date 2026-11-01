@@ -1,5 +1,5 @@
-// Desktop credential covers the paired user's context and requested Meet links.
-// It cannot invoke redlining, retrieve source files, or select another user's identity.
+// Paired context, requested Meet links and tracked suggestions in this user's
+// verified Google review copies only. No source-file or other-owner access.
 export class DesktopContextClient {
   constructor(base, token, fetchImpl=fetch) {
     const url=new URL(base);
@@ -9,11 +9,13 @@ export class DesktopContextClient {
   }
   async request(action,input={}) {
     const response=await this.fetch(`${this.base}/desktop/${action}`, {method:'POST',headers:{'Content-Type':'application/json','x-cleo-desktop-key':this.token},
-      body:JSON.stringify({input}),redirect:'error',signal:AbortSignal.timeout(action === 'meeting' ? 45000 : 8000)});
+      body:JSON.stringify({input}),redirect:'error',signal:AbortSignal.timeout(action === 'suggest_document' ? 65000 : action === 'meeting' ? 45000 : action === 'read_document' ? 25000 : 8000)});
     if(!response.ok)throw new Error('Shared contract context is unavailable.');
     return response.json();
   }
   createMeeting(request_id) { return this.request('meeting',{request_id}); }
+  readDocument(document_id,offset=0) { return this.request('read_document',{document_id,offset}); }
+  suggestDocument(input) { return this.request('suggest_document',input); }
   list() { return this.request('list'); }
   recall(_owner,source,query='',before) { return this.request('recall',{source_id:source,query,before}); }
   async byDocument(_owner,id) { return (await this.request('resolve',{document_id:id})).source_id; }

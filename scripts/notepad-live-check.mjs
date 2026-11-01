@@ -37,6 +37,7 @@ async function finish(result) {
   if(finishing)return;finishing=true;
   clearTimeout(timeout);
   await writeFile('.local/notepad-live-check.json',JSON.stringify({...result,injectedRejection,diagnostics},null,2),{mode:0o600});
+  if (await readFile('.local/notepad-visual-check', 'utf8').then(() => true, () => false)) await new Promise(resolve=>setTimeout(resolve,30000));
   voice.close(); process.exit(0);
 }
 async function afterSpeech(id) {

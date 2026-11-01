@@ -34,7 +34,7 @@ export function createApp(workflow: Workflow, skills = new LegalSkillLibrary()) 
         response.writeHead(200, { 'Content-Type': filename.endsWith('.pdf') ? 'application/pdf' : 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'Content-Disposition': `attachment; filename="${filename}"` });
         response.end(file.bytes); return;
       }
-      if (request.method === 'POST' && ['/desktop/meeting','/desktop/list','/desktop/resolve','/desktop/recall','/desktop/remember'].includes(url.pathname)) {
+      if (request.method === 'POST' && ['/desktop/meeting','/desktop/list','/desktop/resolve','/desktop/recall','/desktop/remember','/desktop/read_document','/desktop/suggest_document'].includes(url.pathname)) {
         const supplied = request.headers['x-cleo-desktop-key'];
         if (!workflow.config.desktopToken || typeof supplied !== 'string' || !equalSecret(supplied,workflow.config.desktopToken)) return json(401,{error:'Unauthorized.'});
         if (!request.headers['content-type']?.startsWith('application/json')) return json(415,{error:'Use application/json.'});

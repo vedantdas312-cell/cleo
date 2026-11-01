@@ -120,26 +120,40 @@ final class VoiceScreen {
         let overCleo = bot.frame.contains(mouse) || notepad.frame?.contains(mouse) == true
         // A follow-up over the bot/notepad continues to refer to the prior clause.
         let candidate = overCleo ? surface : HoverSurface.under(mouse)
-        guard let candidate else { return ["error": "No visible document under the pointer. Ask the user to hover over the clause."] }
+        guard let candidate else { return ["error": "No visible document under the pointer. Ask the user to hover over the clause.", "code": "no_document_target"] }
         let point = overCleo ? (anchor ?? mouse) : mouse
         let area = candidate.bounds.intersection(candidate.screen.frame)
         invalidate()
         let token = id
         do {
             let image = try await ScreenPassageCapture.image(region: area, screen: candidate.screen)
-            let found = try await Task.detached(priority: .userInitiated) { try TextRecognition.lines(in: image, region: area) }.value
-            guard id == token, isCurrent(epoch) else { return ["error": "Screen observation interrupted"] }
-            guard !found.isEmpty, found.count <= 80 else { return ["error": "No readable text in this window"] }
+            let allLines = try await Task.detached(priority: .userInitiated) { try TextRecognition.lines(in: image, region: area) }.value
+            guard id == token, isCurrent(epoch) else { return ["error": "Screen observation interrupted", "code": "interrupted"] }
+            guard !allLines.isEmpty else { return ["error": "The window was captured but contains no readable text. This is not a permission denial.", "code": "no_readable_text"] }
+            // Dense Docs windows include menus and suggestion cards. Keep a bounded
+            // contiguous reading window around the pointer instead of rejecting all OCR.
+            let nearest = PassageGeometry.line(near: point, in: allLines) ?? 0
+            let start = max(0, min(nearest - 40, allLines.count - 80))
+            let found = Array(allLines.dropFirst(start).prefix(80))
             self.lines = found; surface = candidate; region = area; anchor = point
             signature = FrameSignature(image: image)
             notepad.state.lines = found; notepad.state.isCurrent = false
             notepad.state.notice = "Visible text shared with OpenAI for this conversation. OCR may contain errors."
-            return ["snapshotID": id.uuidString,
+            var result: [String: Any] = ["snapshotID": id.uuidString,
                     "markStyles": ["selection", "highlight", "circle", "underline"],
                     "exactPhraseMarks": true,
                     "hoveredLineID": PassageGeometry.line(near: point, in: found).map(String.init) ?? "",
-                    "lines": found.enumerated().map { ["id": String($0.offset), "text": String($0.element.text.prefix(1000))] }]
-        } catch { return ["error": "Screen access unavailable. Do not claim to see the clause."] }
+                    "lines": found.enumerated().map { ["id": String($0.offset), "text": String($0.element.text.prefix(1000))] },
+                    "observedLineCount": allLines.count, "truncated": allLines.count > 80]
+            if let url = BrowserDocumentIdentity.url(for: candidate, at: point) {
+                result["browserDocument"] = ["kind": "native_browser_document", "url": url]
+            }
+            return result
+        } catch ScreenPassageError.permission {
+            return ["error": "macOS denied Screen Recording permission for Cleo.", "code": "screen_permission_denied"]
+        } catch {
+            return ["error": "This screen capture failed. It does not establish a permission denial. Keep the document visible and try one fresh read.", "code": "screen_capture_failed"]
+        }
     }
 
     private func mark(_ args: [String: Any], epoch: Int, reveal: Bool = false, fixture: Bool = false) async -> [String: Any] {

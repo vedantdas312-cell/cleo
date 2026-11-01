@@ -4,7 +4,7 @@ import { VoiceTurns } from './voice-turns.mjs';
 import { VoiceReviews, reviewWithOpenAI } from './voice-review.mjs';
 import { cleoVoiceInstructions } from './voice-policy.mjs';
 import { LegalSkillLibrary } from './legal-skills.ts';
-import { sketchProperties } from './notepad-tool.mjs';
+import { sketchProperties, diagramProperties, compileDiagram } from './notepad-tool.mjs';
 
 const string = { type: 'string' };
 const schema = properties => ({ type: 'object', properties, required: Object.keys(properties), additionalProperties: false });
@@ -41,6 +41,12 @@ export class CleoVoice {
           { url: string, query: string }, async args => { try { return await context.openGoogleDoc(args.url,args.query); } catch { return {error:'Could not identify this Google Doc.'}; } }),
         make('recall_contract_context', 'Recall recorded iMessages, spoken instructions and semantic memory for the selected contract. Latest user corrections take priority. before=0 means latest page.',
           { query: string, before: {type:'integer',minimum:0} }, async args => { try { return await context.recall(args.query,args.before || undefined); } catch { return {error:'Could not recall the selected contract.'}; } }),
+        make('read_google_doc', 'Read current proposed wording and revision of the selected verified Google review copy before editing. Existing suggestions remain unresolved. Use offset for later paragraphs.',
+          {offset:{type:'integer',minimum:0}},async args=>{try{return await context.readDocument(args.offset);}catch{return {status:'unavailable',instruction:'The current Google Doc could not be read; do not invent its wording or claim an edit.'};}}),
+        make('suggest_google_doc', 'Apply one user-requested exact wording change as tracked suggestions in the SAME selected Google Doc. Read it first. Reuse request_id after uncertain results. Never accept suggestions or edit unrelated documents. Only verified_suggestion proves completion.',
+          {document_id:string,revision_id:string,paragraph_id:string,original:string,replacement:string,request_id:string},async args=>{
+            try{return await context.suggestDocument(args);}catch{return {status:'needs_inspection',instruction:'The edit is not verified. Read the document and reuse the same request_id; never claim completion or blindly create another edit.'};}
+          }),
       ] : []),
       make('list_review_skills', 'Search the approved legal workflow references. Load only those relevant to the actual task.',
         { query: string, offset: { type: 'integer', minimum: 0 } }, async args => {
@@ -61,6 +67,9 @@ export class CleoVoice {
         {}, () => this.request('read_notepad', {})),
       make('sketch_notepad', 'Queue an actual animated sketch in the floating notepad. Drawing starts with your next spoken reply. Append preserves the conversation drawing; replace only for a fresh topic or requested reset. Supply only bounded geometry and text.',
         sketchProperties, args => this.request('sketch_notepad', args)),
+      make('sketch_diagram', 'Preferred for clause explanations: give 2–5 short labelled nodes and links. Cleo computes valid box and arrow geometry. Read the canvas revision first. An accepted plan starts drawing with your spoken explanation; it is not yet complete.',
+        diagramProperties, args => { try { return this.request('sketch_notepad', compileDiagram(args)); }
+          catch(error) { return {error:error.message,code:'invalid_plan',retryable:true}; } }),
       make('review_clause', 'Start a deeper read-only review of selected clause lines using the shared risk workflow and up to two applicable specialist skill IDs. Include known party/objective in question. Returns an accepted task ID.',
         { question: string, lineIDs: { type: 'array', items: string, minItems: 1, maxItems: 12 },
           skillIDs: { type: 'array', items: string, maxItems: 2 } }, args => {
@@ -165,7 +174,8 @@ export class CleoVoice {
           ['Screen access unavailable. Do not claim to see the clause.', 'screen_unavailable']
         ]);
         this.diagnose({ event: 'native_result', action: pending.action,
-          outcome: message.result?.error ? (['stale_revision','drawing_busy','layout_full','invalid_connector','crossing_stroke','invalid_plan'].includes(message.result.code) ? message.result.code : errors.get(message.result.error) ?? 'error') : 'ok',
+          outcome: message.result?.error ? (['stale_revision','drawing_busy','layout_full','invalid_connector','crossing_stroke','invalid_plan','screen_permission_denied','screen_capture_failed','no_document_target','no_readable_text','interrupted'].includes(message.result.code) ? message.result.code : errors.get(message.result.error) ?? 'error') : 'ok',
+          ...(pending.action==='refresh_screen' && Array.isArray(message.result?.lines) ? {lineCount:message.result.lines.length,browserIdentity:message.result.browserDocument?.kind==='native_browser_document'} : {}),
           ...(Array.isArray(message.result?.elements) ? { elements: message.result.elements.length, revision: message.result.revision } : {}),
           ...(Number.isInteger(message.result?.queuedCount) ? { queuedCount: message.result.queuedCount } : {}) });
         pending.resolve(message.result);
@@ -187,7 +197,10 @@ export class CleoVoice {
       this.epoch++; this.calls.clear(); this.audio.clear(); this.audioSeconds.clear(); this.turns.speechStarted(event.item_id);
       this.emit({ type: 'speech_started', epoch: this.epoch });
       this.reading = this.request('refresh_screen', {});
-      this.contextReading = this.context ? this.reading.then(s => this.context.fromScreen(s)).catch(()=>({status:'unavailable'})) : Promise.resolve(null);
+      this.contextReading = this.context ? this.reading.then(s => this.context.fromScreen(s)).then(result=>{
+        this.diagnose({event:'context_binding',status:result?.source_id?'bound':result?.status==='not_bound'?'not_bound':'unavailable'});
+        return result;
+      }).catch(()=>({status:'unavailable'})) : Promise.resolve(null);
       this.transcriptSources.set(event.item_id, this.contextReading.then(result => result?.source_id ?? null));
       if (this.transcriptSources.size > 40) this.transcriptSources.delete(this.transcriptSources.keys().next().value);
     } else if (event.type === 'input_audio_buffer.speech_stopped') {

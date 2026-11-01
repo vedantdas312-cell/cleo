@@ -84,3 +84,20 @@ test('revision checked replacement, removals and validation keep model data boun
   book.stage({ ...patch(2, []), removeIDs: ['two'] }, 3); book.begin(3); book.finish(3);
   assert.deepEqual(book.snapshot().elements, []);
 });
+
+test('compiled clause diagrams pass the actual renderer, begin with speech and preserve a completed sketch after rejection',async()=>{
+ const {compileDiagram}=await import('../src/notepad-tool.mjs');
+ const book=new SketchBook();
+ const args={expectedRevision:0,title:'Notice',mode:'replace',nodes:[{id:'notice',label:'Written notice'},{id:'period',label:'Thirty days'},{id:'end',label:'Engagement ends'}],links:[{fromID:'notice',toID:'period'},{fromID:'period',toID:'end'}]};
+ const plan=compileDiagram(args);
+ assert.equal(book.stage(plan,1).queuedCount,5);
+ assert.equal(book.snapshot().elements.length,0);
+ const active=book.begin(1);
+ for(const e of active.elements)book.drawn(e,active.revision);
+ book.finish(active.revision);
+ assert.equal(book.snapshot().elements.length,5);
+ assert.throws(()=>compileDiagram({...args,links:[{fromID:'notice',toID:'unknown'}]}),/different IDs/);
+ assert.equal(book.snapshot().elements.length,5);
+ const invalid={...plan,expectedRevision:1,elements:[{...plan.elements[0],x:990,width:100}]};
+ assert.throws(()=>book.stage(invalid,2),/element 0: x \+ width/);
+});

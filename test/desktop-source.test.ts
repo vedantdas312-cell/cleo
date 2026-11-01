@@ -24,7 +24,7 @@ test('desktop picker source preserves bytes and exact paragraph/hash identity ac
   const source = await inspectDesktopSource(path);
   assert.equal(source.sourceSha256, sha256(bytes));
   assert.equal(source.byteLength, bytes.length);
-  assert.deepEqual(source.paragraphs, [{ id: 'p0', text: 'Notice is sixty days.', editable: true }]);
+  assert.deepEqual(source.paragraphs, [{ id: 'p0', text: 'Notice is sixty days.', editable: true, style: 'Normal' }]);
   assert.match(source.coverage.scope, /Headers/);
   assert.deepEqual(await inspectDesktopSource(path, source.sourceSha256), source);
   const { stdout } = await promisify(execFile)(process.execPath, ['scripts/desktop-source.ts', path]);

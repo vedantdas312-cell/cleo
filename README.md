@@ -62,7 +62,7 @@ The current MVP is the submission baseline. These are follow-up work, not comple
 - [ ] **Independent review pass:** evaluate unsupported facts, contradictions, unnecessary edits and instruction compliance; measure quality, latency and model usage before enabling it.
 - [ ] **Broader evaluation:** test real user flows, interrupted requests, expired links, file conversions and varied agreements against human-reviewed expectations.
 - [ ] **Customer readiness:** verified enrollment and matter isolation, retention/deletion controls, durable job cancellation and operational monitoring.
-- [ ] **Later product layers:** explicit cross-channel matter linking, Supermemory recall, Attendly meetings and a verified native document-editor integration.
+- [ ] **Later product layers:** Attendly meeting participation and broader document-editor integrations. The paired Google Docs suggestion bridge is implemented; the full user-led iMessage → screen walkthrough remains an acceptance check.
 
 ## Product and implementation notes
 

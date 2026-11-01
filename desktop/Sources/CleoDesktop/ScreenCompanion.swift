@@ -98,6 +98,29 @@ final class ScreenCompanion {
         voice.start(acceptanceCheck: true)
     }
 
+    // Explicit, microphone-free check of the real hovered document. Store only
+    // bounded status/identity metadata, never the captured contract text.
+    func checkContext() {
+        stop()
+        voiceScreen.isCurrent = { $0 == 0 }
+        work = Task {
+            let snapshot=await voiceScreen.perform("refresh_screen", args: [:], epoch: 0)
+            let lines=snapshot["lines"] as? [[String: String]] ?? []
+            let report: [String: Any] = ["readableLines":lines.count,
+                "hoveredLineAvailable":!(snapshot["hoveredLineID"] as? String ?? "").isEmpty,
+                "browserDocument":snapshot["browserDocument"] ?? NSNull(),
+                "code":snapshot["code"] ?? "ok", "microphoneUsed":false,
+                "accessibilityTrusted":AXIsProcessTrusted()]
+            if let root=Bundle.main.object(forInfoDictionaryKey:"CleoWorkspace") as? String,
+               let data=try? JSONSerialization.data(withJSONObject:report,options:[.prettyPrinted]) {
+                let path=URL(fileURLWithPath:root).appendingPathComponent(".local/screen-context-check.json")
+                try? data.write(to:path,options:.atomic)
+                try? FileManager.default.setAttributes([.posixPermissions:0o600],ofItemAtPath:path.path)
+            }
+            NSApp.terminate(nil)
+        }
+    }
+
     func checkPointing(sentence: Bool = false, speechAligned: Bool = false) {
         stop(); bot.show()
         let token = activation

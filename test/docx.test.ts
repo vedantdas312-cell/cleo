@@ -130,3 +130,17 @@ test('short unchanged legal words remain outside revision markup', async()=>{
  const ins=Array.from(doc.getElementsByTagNameNS(W,'ins')).map(n=>n.textContent).join('|');
  for(const text of [del,ins]) { assert.doesNotMatch(text,/\bnot\b|\bor\b|confidential information|personal data/); }
 });
+
+test('new exhibit sections retain tracked line breaks and reject a flattened numbered block', async () => {
+  const input=await fixture('<w:p><w:r><w:t>Payment within thirty days.</w:t></w:r></w:p>');
+  const original='Payment within thirty days.';
+  const replacement=original+'\n\nA.1 Reserved IP: [DESCRIBE].\n\nA.2 Equity: [AMOUNT].\n\nA.3 Trigger: [AGREE EVENT].';
+  const plan={sourceSha256:sha256(input),changes:[{paragraphId:'p0',original,replacement,reason:'Keep new terms separately readable.'}]};
+  const result=await redlineDocx(input,plan);
+  const zip=await JSZip.loadAsync(result.bytes);
+  const doc=new DOMParser().parseFromString(await zip.file('word/document.xml')!.async('string'),'application/xml');
+  const inserted=Array.from(doc.getElementsByTagNameNS(W,'ins'));
+  assert.equal(inserted.reduce((n,e)=>n+e.getElementsByTagNameNS(W,'br').length,0),6);
+  assert.equal(doc.getElementsByTagNameNS(W,'del').length,0,'unchanged payment wording stays untouched');
+  await assert.rejects(redlineDocx(input,{...plan,changes:[{...plan.changes[0],replacement:replacement.replaceAll('\n',' ')}]}),/Separate new numbered sections/);
+});

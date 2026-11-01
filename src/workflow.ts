@@ -8,6 +8,7 @@ import { createReviewPdf } from './review-pdf.ts';
 import { MatterContext, type ContextEvent } from './matter-context.ts';
 import type { GoogleMeet } from './google-meet.ts';
 import type { GoogleRedline } from './google-redline.ts';
+import { GoogleEditing, type DocEdit } from './google-editing.ts';
 
 export type ToolAttachment = { filename?: string | null; url?: string; sha256?: string; mime_type?: string };
 const MIME_EXTENSIONS: Record<string, string> = {
@@ -30,7 +31,7 @@ export function attachmentFilename(file: ToolAttachment) {
   throw new DocumentError('The attachment format could not be identified. Supported files: DOCX, DOC, PDF, HTML, HTM, PPTX, PPT, TXT and MD.');
 }
 export type ToolRequest = {
-  input: { attachment_id?: string; source_id?: string; source_sha256?: string; offset?: number; changes?: Replacement[]; query?: string; skill_id?: string; draft?: unknown; events?: ContextEvent[]; before?: number; document_id?: string; request_id?: string };
+  input: { attachment_id?: string; source_id?: string; source_sha256?: string; offset?: number; changes?: Replacement[]; query?: string; skill_id?: string; draft?: unknown; events?: ContextEvent[]; before?: number; document_id?: string; request_id?: string;revision_id?:string;paragraph_id?:string;original?:string;replacement?:string };
   context: { phone?: string; channel?: string | { channel?: string; isDirect?: boolean }; internal?: boolean; attachments?: Record<string, ToolAttachment> };
 };
 export type Config = { webhookKey: string; downloadSecret: string; publicUrl: string; allowedSenders: string[]; attachmentOrigins: string[]; localOnly?: boolean; desktopToken?: string; desktopSender?: string };
@@ -40,7 +41,7 @@ export function equalSecret(a: string, b: string) {
 }
 
 export class Workflow {
-  store: Store; config: Config; fetch: typeof fetch; matter?: MatterContext; google?: GoogleRedline; meet?: GoogleMeet;
+  store: Store; config: Config; fetch: typeof fetch; matter?: MatterContext; google?: GoogleRedline; meet?: GoogleMeet; editing?:GoogleEditing;
   constructor(store: Store, config: Config, fetchImpl = fetch, matter?: MatterContext, google?: GoogleRedline, meet?: GoogleMeet) {
     if (config.webhookKey.length < 24 || config.downloadSecret.length < 32 || !config.allowedSenders.length || !config.attachmentOrigins.length) throw new Error('Configure webhook authentication, download secret, allowed sender and attachment origins before starting.');
     const base = new URL(config.publicUrl);
@@ -52,6 +53,7 @@ export class Workflow {
     }
     if (config.desktopToken && (config.desktopToken.length < 32 || !config.desktopSender || !config.allowedSenders.includes(config.desktopSender))) throw new Error('Desktop pairing requires a strong separate token and an already configured tester.');
     this.matter=matter; this.google=google; this.meet=meet;
+    if(matter&&google&&typeof google.request==='function')this.editing=new GoogleEditing(google.request.bind(google),matter);
     this.store = store; this.config = config; this.fetch = fetchImpl;
   }
   owner(request: ToolRequest) {
@@ -89,7 +91,7 @@ export class Workflow {
     }
     const originalBytes = Buffer.concat(chunks), originalSha256 = sha256(originalBytes);
     if (file.sha256 && file.sha256 !== originalSha256) throw new DocumentError('Attachment checksum mismatch.');
-    const id = extname(filename).toLowerCase() === '.docx' ? originalSha256 : sha256(JSON.stringify(['text-import-v2', extname(filename).toLowerCase(), originalSha256]));
+    const id = extname(filename).toLowerCase() === '.docx' ? originalSha256 : sha256(JSON.stringify(['text-import-v3', extname(filename).toLowerCase(), originalSha256]));
     let source = await this.store.getSource(id, owner);
     if (!source) {
       const imported = await importDocument(originalBytes, filename);
@@ -133,7 +135,7 @@ export class Workflow {
     if (!source) throw new DocumentError('Source not found in this conversation owner’s records.');
     if (source.metadata?.converted && input.changes?.some(c => /^p[0-2]$/.test(c.paragraphId))) throw new DocumentError('Keep the conversion disclosure intact.');
     const plan = { sourceSha256: input.source_sha256 ?? '', changes: input.changes ?? [] };
-    const id = sha256(JSON.stringify(['precise-redline-v3', source.id, plan]));
+    const id = sha256(JSON.stringify(['precise-redline-v4', source.id, plan]));
     let output = await this.store.getOutput(id, owner);
     if (!output) {
       const result = await redlineDocx(source.bytes, plan);
@@ -151,7 +153,7 @@ export class Workflow {
     }
     const expires = Math.floor(Date.now() / 1000) + 900;
     const signature = this.sign(id, owner, expires);
-    return { google_doc, status: 'verified_tracked_changes', import: source.metadata ?? { format: 'docx', converted: false }, filename: output.filename, output_sha256: output.outputSha256, change_count: output.plan.changes.length, comment_count: output.plan.changes.length,
+    return { google_doc, status: 'verified_tracked_changes', verification_scope:'accepted_and_rejected_text_integrity', visual_review:'not_performed', professional_quality:'not_verified', import: source.metadata ?? { format: 'docx', converted: false }, filename: output.filename, output_sha256: output.outputSha256, change_count: output.plan.changes.length, comment_count: output.plan.changes.length,
       download_url: `${this.config.publicUrl.replace(/\/$/, '')}/files/${id}?owner=${owner}&expires=${expires}&signature=${signature}`,
       preview_filename: 'Cleo-redline-review.pdf', preview_sha256: output.previewSha256,
       preview_download_url: `${this.config.publicUrl.replace(/\/$/, '')}/previews/${id}?owner=${owner}&expires=${expires}&signature=${this.sign('preview:' + id, owner, expires)}`,
@@ -161,6 +163,10 @@ export class Workflow {
     const sender = this.config.desktopSender;
     if (!sender || !this.config.desktopToken || !this.matter) throw new DocumentError('Desktop context is not configured.');
     const owner = this.owner({input:{},context:{phone:sender,channel:'imessage'}});
+    if(action==='read_document'||action==='suggest_document') {
+      if(!this.editing)return {status:'not_configured',instruction:'Live Google Doc editing is not connected to this backend.'};
+      return action==='read_document'?this.editing.read(owner,input.document_id??'',input.offset??0):this.editing.suggest(owner,input as DocEdit);
+    }
     if (action === 'meeting') return this.meet ? this.meet.create(owner,input) : {status:'not_configured'};
     if (action === 'list') return this.matter.list(owner);
     if (action === 'resolve') {
