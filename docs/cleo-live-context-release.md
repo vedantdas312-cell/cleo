@@ -19,3 +19,5 @@ The experimental outgoing voice adapter and playable-link delivery were withdraw
 Historical verification: the shared line rejected native voice uploads. Web playback subsequently worked, but the user chose to remove it before a fresh iMessage link-delivery test. No dedicated number was purchased.
 
 All 100 remaining tests, TypeScript and syntax checks pass. The live Keiki configuration was read back: nine original tools remain, incoming media processing is enabled, and the prompt directs text replies. Other tools and agent settings were preserved. Backend deployment verification follows.
+
+Removal deployed as revision `2400c20f2077180aada128d7126a6ea4f423e7ce`, deployment `a082e123-dee5-4626-9839-9f63c1e1c5bf`. Exact public health revision was verified; the former audio player, download and generation routes return 404. The hosted outgoing-speech credential was removed; other runtime variable names were preserved. No GitHub push or merge occurred.
