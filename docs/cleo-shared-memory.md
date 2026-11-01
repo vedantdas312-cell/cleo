@@ -1,6 +1,6 @@
 # Shared contract context — local implementation
 
-This slice connects the local iMessage webhook workflow and the native Cleo voice sidecar to the same private contract record. It adds Supermemory recall and a Google Docs publisher. It does not deploy changes to Maritime, register new tools with Keiki, import old iMessage history automatically, or change the signed desktop application.
+This slice connects the local iMessage webhook workflow and the native Cleo voice sidecar to the same private contract record. It adds Supermemory recall and a Google Docs publisher. The 1 November follow-up deployed this slice to the existing Maritime instance and registered nine tools with Keiki. It does not import old iMessage history automatically or change the signed desktop application.
 
 ## What is implemented
 
@@ -48,7 +48,7 @@ If authorization is absent, the workflow returns verified Word/PDF outputs with 
 
 ## Hosted follow-up
 
-The live iMessage line still uses its existing deployment until explicitly updated. The code now includes a authenticated desktop bridge for context and meeting creation (`/desktop/list`, `/desktop/resolve`, `/desktop/recall`, `/desktop/remember`, `/desktop/meeting`). For hosted use, set `CLEO_CONTEXT_DB` to a persistent path (for example `/data/cleo-context.sqlite` on a single instance), configure a fresh `CLEO_DESKTOP_TOKEN` and bind `CLEO_DESKTOP_SENDER` to an already allowed tester. Put only that token and the HTTPS backend origin in the Mac's `.local/context.env`. Register the three added Keiki tools and updated instructions. These operations were not performed on the live service by this local work.
+The live iMessage line now uses backend revision `c034551`, deployed on 1 November 2026. The code now includes a authenticated desktop bridge for context and meeting creation (`/desktop/list`, `/desktop/resolve`, `/desktop/recall`, `/desktop/remember`, `/desktop/meeting`). For hosted use, set `CLEO_CONTEXT_DB` to a persistent path (for example `/data/cleo-context.sqlite` on a single instance), configure a fresh `CLEO_DESKTOP_TOKEN` and bind `CLEO_DESKTOP_SENDER` to an already allowed tester. Put only that token and the HTTPS backend origin in the Mac's `.local/context.env`. Register the three added Keiki tools and updated instructions. These settings and tool registrations were applied and read back in the authorized hosted follow-up; the Mac pairing now targets the hosted HTTPS backend.
 
 The context SQLite store supports the single-instance prototype; use a shared database adapter before horizontally scaling. The existing document store can remain PostgreSQL. Never distribute hosted master/provider secrets to the desktop. Rotate the dedicated pairing token to revoke desktop context access.
 
@@ -75,7 +75,7 @@ Semantic recall is supporting evidence, not an authoritative source for contract
 - Real Supermemory credentials authenticated. A labelled synthetic message was accepted and later retrieved semantically with the expected thirty-day term. No real contract was uploaded in that provider check.
 - The loopback backend was exercised through its actual authenticated webhook and separate desktop routes. Synthetic intake travelled webhook → desktop; a synthetic spoken follow-up travelled desktop → webhook. Generated Word/PDF downloads matched their persisted checksums. No iMessages were sent.
 - Live personal Google OAuth succeeded. A synthetic Google Doc was created with native suggestions; accepted/rejected text and anyone-with-link Viewer permission passed API readback. A real Google Meet link was created and independently fetched with OPEN access. The browser also showed both native suggestions and anyone-with-link Viewer access. The paired desktop resolved that Google Doc back to the same contract and recalled the synthetic senior-associate instructions; its meeting result matched the webhook. No real contract was uploaded and no external messages or invitations were sent. The Cloud trial shows €269.43 credit and 90 days, with Individual tax status in the payment profile.
-- No hosted deployment, Keiki agent update, native app rebuild, GitHub push or merge was performed. The desktop on-screen microphone flow with these new context tools has not been user-tested.
+- The authorized follow-up deployed to the existing Maritime instance, registered nine Keiki tools, verified the shared prompt exactly, retained model/reasoning/history/steering settings, and paired the Mac to the hosted service. Hosted synthetic checks passed for both context directions, Google suggestions/sharing, document mapping, Word/PDF checksums and Meet links. These checks seeded synthetic source data and bypassed actual attachment intake. The user chose their own contract for the pending iMessage and microphone walkthrough. No native rebuild, GitHub push or merge was performed.
 
 ## Google Meet links
 

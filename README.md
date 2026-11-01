@@ -4,13 +4,13 @@ Cleo is a conversational contract-review assistant. Send a document through iMes
 
 The [native Mac companion](desktop/README.md) supports spoken clause discussion, exact screen marks and a sketchbook. The latest local changes connect recorded contract context across the iMessage webhook and desktop, and add Google Docs export when authorized. Hosted deployment and local implementation are tracked separately below.
 
-## Local shared-memory update — 1 November 2026
+## Live shared-memory update — 1 November 2026
 
-The local branch now includes Supermemory-backed contract context, paired desktop recall,
+The live Maritime backend and Keiki agent now include Supermemory-backed contract context, paired desktop recall,
 more precise Word revisions, verified Google Docs suggestions with anyone-with-link viewing, and open Google Meet links when OAuth is connected.
 See [setup, verification and remaining connection work](docs/cleo-shared-memory.md).
 The existing native voice/screen companion is implemented; the historical submission
-snapshot below predates it. The live iMessage service has not been updated by this local work.
+snapshot below predates it. The live service is deployed at backend revision `c034551`. Nine webhook tools and the shared channel instructions were saved and read back. The Mac companion is paired to that service. Hosted synthetic checks passed; the user’s own contract → iMessage → Google Doc → spoken screen walkthrough is pending.
 
 ## Hosted submission baseline — 31 October 2026
 
