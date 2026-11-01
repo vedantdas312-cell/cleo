@@ -3,7 +3,8 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 import { DocumentError } from './docx.ts';
 import { Workflow, type ToolRequest } from './workflow.ts';
 import { MeetingTransport } from './meeting-transport.ts';
-import { meetingCommandHelp, verifyKeikiMeetingIdentity } from './meeting-keiki.ts';
+import { meetingCommandHelp, meetingCommandToken, verifiedKeikiToolEvent, verifyKeikiMeetingIdentity } from './meeting-keiki.ts';
+import { parseMeetingCommand } from './meeting-session.ts';
 import { presentationCsp, presentationHtml } from './meeting-presentation.ts';
 
 async function rawBody(request: IncomingMessage, limit: number) {
@@ -92,6 +93,21 @@ export class MeetingRoutes {
   }
   async tool(path: string, body: ToolRequest) {
     const owner = this.workflow.owner(body), input = body.input as Record<string, unknown>;
+    if (path === '/tools/meeting_control' || path === '/tools/join_meeting') {
+      const event = verifiedKeikiToolEvent(body,this.identity.agentId,this.identity.line,owner);
+      this.transport.sessions.recordIngress(event);
+      if (path === '/tools/meeting_control') {
+        const session = this.transport.sessions.active(owner);
+        if (!session) return { status:'no_active_meeting' };
+        const suffix=/\s+#([a-f0-9]{12})\s*$/i.exec(event.text);
+        const action=parseMeetingCommand(suffix?event.text.slice(0,suffix.index):event.text).action;
+        if (['speak','share','select','approve'].includes(action) && suffix?.[1].toLowerCase()!==meetingCommandToken(session)) {
+          return {status:'needs_current_meeting_command',instruction:meetingCommandHelp(session)};
+        }
+        const result=await this.transport.control(session,event);
+        return {...result,instruction:'action' in result && result.action==='note'?'Recorded privately. Do not repeat this instruction publicly.':'Report the actual permissions, not confirmed playback or screen delivery.'};
+      }
+    }
     if (path === '/tools/join_meeting') {
       if (typeof input.source_id !== 'string' || typeof input.meeting_url !== 'string' || typeof input.request_id !== 'string' ||
         (input.output_id !== undefined && typeof input.output_id !== 'string')) throw new DocumentError('Choose an imported contract, Google Meet link and stable request ID.');
@@ -106,7 +122,12 @@ export class MeetingRoutes {
         private_coaching: 'Provider captions are sent to private coaching; any iMessage notice delivery must be checked separately.' };
     }
     const session = this.transport.sessions.active(owner);
-    if (!session) return { status: 'no_active_meeting' };
+    if (!session) {
+      let directMessageVerified = false;
+      try { verifiedKeikiToolEvent(body,this.identity.agentId,this.identity.line,owner); directMessageVerified = true; } catch { /* Read-only setup result. */ }
+      return { status: 'no_active_meeting', meetings_enabled: true, direct_message_controls_verified: directMessageVerified,
+        instruction: directMessageVerified ? 'Ready to receive a direct Meet link and imported contract. Joining will be quiet.' : 'The current request lacks verified direct iMessage evidence. Do not claim meeting controls are connected.' };
+    }
     if (input.session_id !== undefined && input.session_id !== session.sessionId) throw new DocumentError('This meeting is not the current owner session.');
     return this.transport.status(session);
   }

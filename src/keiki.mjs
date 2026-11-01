@@ -6,7 +6,7 @@ export function conversationId({ userId, matterId, sessionId, audience }) {
   }
   if (!['private', 'meeting'].includes(audience)) throw new Error('Choose private or meeting context explicitly.');
   // Stable across restarts; no raw identity or matter name in the header.
-  return `athena-${createHash('sha256').update(JSON.stringify([userId, matterId, sessionId, audience])).digest('hex')}`;
+  return createHash('sha256').update(JSON.stringify([userId, matterId, sessionId, audience])).digest('hex');
 }
 
 export class Keiki {
@@ -52,10 +52,10 @@ export class Keiki {
 // Official contract: POST /api/v1/developer/agents/{agentId}/notice in onkeiki.com/openapi.json.
 // Notices enter the existing agent's private conversation. They are NOT delivery receipts.
 export class KeikiPrivateMessenger {
-  constructor({ apiKey, agentId, resolveRecipient, fetchImpl = fetch }) {
+  constructor({ apiKey, agentId, resolveRecipient, line, fetchImpl = fetch }) {
     if (typeof apiKey !== 'string' || !apiKey || /\s/u.test(apiKey) || typeof agentId !== 'string' || !/^[\w-]{1,200}$/u.test(agentId)
       || typeof resolveRecipient !== 'function') throw new Error('Configure a private Keiki notice key, agent and owner recipient resolver.');
-    this.apiKey = apiKey; this.agentId = agentId; this.resolveRecipient = resolveRecipient; this.fetch = fetchImpl;
+    this.apiKey = apiKey; this.agentId = agentId; this.resolveRecipient = resolveRecipient; this.fetch = fetchImpl; this.line = line;
   }
   async send({ owner, text, signal }) {
     // Never accept recipient information from the planner, transcript, tool arguments, or session URL.
@@ -67,7 +67,7 @@ export class KeikiPrivateMessenger {
       const response = await this.fetch(`https://onkeiki.com/api/v1/developer/agents/${encodeURIComponent(this.agentId)}/notice`, {
         method: 'POST', redirect: 'error',
         headers: { Authorization: `Bearer ${this.apiKey}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ phone, text }),
+        body: JSON.stringify({ phone, text, ...(this.line ? {line:this.line} : {}) }),
         signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(15000)]) : AbortSignal.timeout(15000),
       });
       if ([401, 403, 404].includes(response.status)) return { status: 'not_configured' };

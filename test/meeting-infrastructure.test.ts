@@ -113,7 +113,7 @@ test('stop invalidates delayed Realtime responses and every subsequent paced fra
   voice.close();
 });
 
-function fixture() {
+function fixture(extra: Record<string, any> = {}) {
   let now = Date.now();
   const sessions = new MeetingSessions(':memory:', { now: () => now });
   const session = sessions.create({ owner: 'owner', sourceId: 'source', meetingUrl, publicDocument: document, requestId: 'join1' });
@@ -124,7 +124,7 @@ function fixture() {
     return new Response(String(url).endsWith('/bots') ? JSON.stringify({ id: 'bot_fixture', state: 'joining' }) : null);
   }) as typeof fetch);
   const transport = new MeetingTransport(sessions, { path: ':memory:', publicUrl: 'https://cleo.example', attendee, openaiKey: 'fixture',
-    onTranscript: async (b, e) => { transcripts.push({ b, e }); }, now: () => now });
+    onTranscript: async (b, e) => { transcripts.push({ b, e }); }, now: () => now, ...extra });
   const event = (text: string): OwnerMeetingEvent => ({ id: 'e' + (++now), owner: 'owner', text, at: new Date(now).toISOString(), channel: 'imessage', isDirect: true });
   return { sessions, session, calls, transcripts, transport, event };
 }
@@ -196,7 +196,7 @@ test('HTTP routes reject model-controlled grants and require signed direct Meet-
     let response = await fetch(base + '/meeting/presentation-data'); assert.equal(response.status, 403);
     response = await fetch(base + '/meeting/presentation'); assert.equal(response.status, 200); assert.match(response.headers.get('content-security-policy')!, /default-src 'none'/);
     assert.doesNotMatch(await response.text(), /getDisplayMedia|getUserMedia|innerHTML/);
-    response = await fetch(base + '/tools/meeting_control', { method: 'POST' }); assert.equal(response.status, 404);
+    response = await fetch(base + '/tools/meeting_control', { method: 'POST' }); assert.equal(response.status, 401);
     const tool = { input: { source_id: 'source', meeting_url: meetingUrl, request_id: 'unverified' }, context: { phone: 'fixture-owner', channel: 'imessage' } };
     response = await fetch(base + '/tools/join_meeting', { method: 'POST', headers: { 'content-type': 'application/json', 'x-orchid-api-key': workflow.config.webhookKey }, body: JSON.stringify(tool) });
     assert.equal(response.status, 422); assert.equal(f.calls.length, 0);
@@ -243,4 +243,36 @@ test('the actual startup entrypoint enables meeting routes with synthetic creden
     const response=await fetch(`http://127.0.0.1:${port}/meeting/presentation-data`); assert.equal(response.status,403);
     child.kill('SIGTERM'); const [code]=await exited; assert.equal(code,0,logs);
   } finally { if(child.exitCode===null){child.kill('SIGTERM');await exited;} await rm(dir,{recursive:true,force:true}); }
+});
+
+
+test('meeting captions trigger freeform speech only after owner grant and stop cancels pending negotiation', async () => {
+  const spoken:string[]=[];let resolveReply:((x:any)=>void)|undefined;let deferred=false;
+  class Voice {
+    async connect() {}
+    async speak(text:string) {spoken.push(text);return true;}
+    receiveAudio() {} cancel() {} close() {}
+  }
+  let f:ReturnType<typeof fixture>;
+  f=fixture({Voice,intelligence:{async reply(binding:any,signal:AbortSignal) {
+    const lease=f.sessions.lease(binding,'speak');
+    if(deferred)return new Promise(resolve=>{resolveReply=resolve;});
+    assert.match(f.sessions.recentTranscript(binding).join(' '),/payment/);
+    return {text:'Could we discuss a provisional alternative for payment?',lease};
+  }}});
+  const server=createServer();f.transport.attach(server);server.listen(0,'127.0.0.1');await once(server,'listening');
+  try {
+    await f.transport.join(f.session);
+    const path=new URL(f.calls[0].body.websocket_settings.audio.url).pathname;
+    const ws=new WebSocket(`ws://127.0.0.1:${(server.address() as {port:number}).port}${path}`);await once(ws,'open');
+    const token=new URL(f.calls[0].body.webhooks[0].url).pathname.split('/').at(-1)!;
+    const caption=(id:string,text:string)=>({bot_id:'bot_fixture',idempotency_key:id,trigger:'transcript.update',data:{speaker_name:'Other participant',transcription:{transcript:text}}});
+    await f.transport.webhook(token,caption('quiet-turn','Could we discuss payment?'));await delay(1300);assert.equal(spoken.length,0);
+    await f.transport.control(f.session,f.event('speak'));await delay(30);assert.equal(spoken.length,1);assert.equal(f.sessions.get(f.session).share,false);
+    // A fresh private note revokes old work without restoring a queued answer.
+    deferred=true;const pending=f.transport.respond(f.session);await delay(10);
+    const oldLease=f.sessions.lease(f.session,'speak');
+    await f.transport.control(f.session,f.event('quiet'));resolveReply!({text:'This stale answer must never play.',lease:oldLease});
+    assert.equal(await pending,false);assert.equal(spoken.length,1);ws.close();
+  } finally {await f.transport.close();await new Promise<void>(resolve=>server.close(()=>resolve()));f.sessions.close();}
 });

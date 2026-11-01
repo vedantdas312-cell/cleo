@@ -5,7 +5,20 @@ import { parseMeetingCommand, type MeetingSession, type OwnerMeetingEvent } from
 export const meetingCommandToken = (session: Pick<MeetingSession,'sessionId'>) => createHash('sha256').update(session.sessionId).digest('hex').slice(0,12);
 export function meetingCommandHelp(session: Pick<MeetingSession,'sessionId'>) {
   const token=meetingCommandToken(session);
-  return `Text “speak #${token}” to let me discuss the selected redline, or “share screen #${token}” to show only the contract. These are separate permissions. Text “quiet”, “stop sharing” or “stop” to revoke them. Use “select r1 #${token}” to choose a saved redline. Approval records a proposal only; it never accepts or signs a contract.`;
+  return `Text “speak #${token}” to let me discuss and negotiate proposals, or “share screen #${token}” to show only the contract. These are separate permissions. Text “quiet”, “stop sharing” or “stop” to revoke them. Use “select r1 #${token}” to choose a saved redline. Other messages guide me privately. Nothing is accepted or signed.`;
+}
+// The legacy webhook key authenticates the whole platform envelope, including
+// inboundText. A model may request this tool but cannot supply its command text.
+export function verifiedKeikiToolEvent(body: any, agentId: string, line: string, owner: string, now = Date.now()): OwnerMeetingEvent {
+  const context = body?.context, channel = context?.channel;
+  if (context?.agentId !== agentId || context.internal === true || !channel || typeof channel !== 'object' ||
+    !['sms','imessage'].includes(channel.channel) || !['photon','blooio'].includes(channel.provider) ||
+    channel.isDirect !== true || channel.teamId !== line || channel.userId !== context.phone ||
+    typeof channel.messageId !== 'string' || !/^[\w:.-]{1,200}$/.test(channel.messageId) ||
+    typeof channel.inboundText !== 'string' || !channel.inboundText.trim() || channel.inboundText.length > 6000) {
+    throw new DocumentError('Meeting controls need a verified direct message from the paired owner.');
+  }
+  return { id: channel.messageId, owner, text: channel.inboundText, at: new Date(now).toISOString(), channel:'imessage', isDirect:true };
 }
 export type VerifiedMeetingIdentity = {owner:string;events:OwnerMeetingEvent[];grantNeedsSessionToken:boolean};
 // Consumes only the official signed identity callback. Model tool input is deliberately not accepted.

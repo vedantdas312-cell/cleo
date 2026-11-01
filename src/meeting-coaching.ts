@@ -16,9 +16,9 @@ export class MeetingCoaching {
     this.unsubscribe=sessions.onRevoke(b=>{this.pending.get(b.sessionId)?.abort();});
   }
   async onTranscript(binding:MeetingBinding,event:{id:string;text:string;at:string}) {
-    if(!this.sessions.transcript(binding,event))return {status:'duplicate'};
+    this.sessions.transcript(binding,event);
     if(!this.options.messenger)return {status:'not_configured'};
-    if(!this.sessions.claimDelivery(binding,event.id))return {status:String(this.sessions.deliveryStatus(binding,event.id))};
+    if(!this.sessions.claimDelivery(binding,event.id))return {status:'duplicate'};
     if(this.pending.has(binding.sessionId)) {this.sessions.deliveryStatus(binding,event.id,'coalesced');return {status:'coalesced'};}
     const controller=new AbortController();this.pending.set(binding.sessionId,controller);
     const before=this.sessions.get(binding);

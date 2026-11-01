@@ -13,7 +13,8 @@ import { MeetingSessions } from '../src/meeting-session.ts';
 import { MeetingTransport } from '../src/meeting-transport.ts';
 import { MeetingRoutes } from '../src/meeting-routes.ts';
 import { MeetingCoaching } from '../src/meeting-coaching.ts';
-import { Keiki, KeikiPrivateMessenger } from '../src/keiki.mjs';
+import { KeikiPrivateMessenger } from '../src/keiki.mjs';
+import { MeetingIntelligence, openAIMeetingReasoner } from '../src/meeting-intelligence.ts';
 
 const required = (key: string) => { const value = process.env[key]; if (!value) throw new Error(`Set ${key} before starting Cleo.`); return value; };
 const config = {
@@ -40,12 +41,12 @@ if (process.env.CLEO_MEETINGS_ENABLED === 'true') {
   if (identity.secret.length < 32) throw new Error('KEIKI_IDENTITY_SECRET must contain at least 32 characters.');
   sessions = new MeetingSessions(path); workflow.meetings = sessions;
   const recipients = new Map(config.allowedSenders.map(phone => [workflow.owner({input:{},context:{phone,channel:'imessage'}}),phone]));
-  const planner = process.env.KEIKI_API_KEY ? new Keiki({ apiKey: process.env.KEIKI_API_KEY, agentId: identity.agentId, baseUrl: process.env.KEIKI_BASE_URL }) : undefined;
+  const planner = new MeetingIntelligence(sessions, openAIMeetingReasoner(openaiKey), matter);
   const messenger = process.env.KEIKI_NOTICE_API_KEY ? new KeikiPrivateMessenger({ apiKey: process.env.KEIKI_NOTICE_API_KEY, agentId: identity.agentId,
     resolveRecipient: owner => recipients.get(owner) }) : undefined;
   coaching = new MeetingCoaching(sessions, { matter, planner, messenger });
   const transport = new MeetingTransport(sessions, { path, publicUrl: config.publicUrl, attendee: new Attendee(attendeeKey), openaiKey,
-    webhookSecret: process.env.ATTENDEE_WEBHOOK_SECRET,
+    webhookSecret: process.env.ATTENDEE_WEBHOOK_SECRET, intelligence: planner,
     onTranscript: (binding, event) => coaching!.onTranscript(binding,event),
     applyControl: async (binding,event) => {
       const result = await workflow.meetingControl(binding.owner,binding.sourceId,binding.sessionId,event);

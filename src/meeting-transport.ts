@@ -5,6 +5,7 @@ import { WebSocketServer, WebSocket } from 'ws';
 import { Attendee, verifyAttendeeWebhook } from './attendee.ts';
 import { MeetingSessions, type MeetingBinding, type MeetingLease, type OwnerMeetingEvent } from './meeting-session.ts';
 import { MeetingRealtime } from './meeting-realtime.ts';
+import type { MeetingIntelligence } from './meeting-intelligence.ts';
 
 const hash = (token: string) => createHash('sha256').update(token).digest('hex');
 const freshToken = () => randomBytes(32).toString('base64url');
@@ -15,6 +16,7 @@ type TransportOptions = {
   onTranscript?: (binding: MeetingBinding, event: Transcript) => Promise<unknown>;
   applyControl?: (binding: MeetingBinding, event: OwnerMeetingEvent) => Promise<ReturnType<MeetingSessions['control']>>;
   Voice?: typeof MeetingRealtime; now?: () => number;
+  intelligence?: Pick<MeetingIntelligence, 'reply'>;
 };
 
 export class MeetingTransport {
@@ -28,6 +30,9 @@ export class MeetingTransport {
   private lastAudio = new Map<string, number>();
   private pendingVoice = new Set<string>();
   private waitingSpeech = new Map<string, MeetingLease>();
+  private negotiations = new Map<string, AbortController>();
+  private replyTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private spokenAt = new Map<string, number>();
   private expirations = new Map<string, ReturnType<typeof setTimeout>>();
   private wss = new WebSocketServer({ noServer: true, maxPayload: 150_000, perMessageDeflate: false });
   private removeListener: () => void;
@@ -97,11 +102,15 @@ export class MeetingTransport {
     // Revocation above is synchronous. Provider operations continue without delaying
     // the identity callback (which may be retried by the messaging provider).
     if (result.action === 'speak' || (result.action === 'select' && result.session.speak)) {
-      void this.speak(binding).catch(() => { /* No output on voice failure. */ });
+      if (result.action === 'speak' && this.options.intelligence && this.sessions.recentTranscript(binding).length) {
+        void this.respond(binding).catch(() => {});
+      } else void this.speak(binding).catch(() => { /* No output on voice failure. */ });
     }
     return { action: result.action, ...this.status(binding) };
   }
   private cancel(binding: MeetingBinding) {
+    this.negotiations.get(binding.sessionId)?.abort();
+    clearTimeout(this.replyTimers.get(binding.sessionId)); this.replyTimers.delete(binding.sessionId);
     this.waitingSpeech.delete(binding.sessionId);
     this.voices.get(binding.sessionId)?.cancel();
     for (const [token, share] of this.shares) if (share.binding.sessionId === binding.sessionId) this.shares.delete(token);
@@ -148,10 +157,11 @@ export class MeetingTransport {
           redlines: selected ? [selected] : [] } };
     } catch { return undefined; }
   }
-  async speak(binding: MeetingBinding) {
+  async speak(binding: MeetingBinding, prepared?: {text:string;lease:MeetingLease}) {
     const id = binding.sessionId;
     if (this.pendingVoice.has(id)) return false;
-    const speech = this.sessions.publicSpeech(binding);
+    const speech = prepared ?? (this.sessions.publicView(binding).selectedRedlineId ? this.sessions.publicSpeech(binding) :
+      {text:'I can help explain this contract and discuss possible wording. Any alternatives are proposals for discussion and remain subject to approval.',lease:this.sessions.lease(binding,'speak')});
     if (!this.sockets.has(id)) { this.waitingSpeech.set(id, speech.lease); return false; }
     this.pendingVoice.add(id);
     try {
@@ -178,8 +188,32 @@ export class MeetingTransport {
         this.voices.set(id, voice);
         try { await voice.connect(); } catch { voice.close(); this.voices.delete(id); return false; }
       }
-      return await voice.speak(speech.text, speech.lease);
+      const played = await voice.speak(speech.text, speech.lease);
+      this.spokenAt.set(id, this.options.now?.() ?? Date.now());
+      if (played) this.sessions.recordPublicSpeech(binding, speech.text);
+      return played;
     } finally { this.pendingVoice.delete(id); }
+  }
+  private scheduleReply(binding: MeetingBinding) {
+    if (!this.options.intelligence || !this.sessions.get(binding).speak) return;
+    clearTimeout(this.replyTimers.get(binding.sessionId));
+    this.negotiations.get(binding.sessionId)?.abort();
+    const timer = setTimeout(() => {
+      this.replyTimers.delete(binding.sessionId);
+      void this.respond(binding).catch(() => {});
+    }, 1200);
+    timer.unref(); this.replyTimers.set(binding.sessionId,timer);
+  }
+  async respond(binding: MeetingBinding) {
+    if (!this.options.intelligence || this.closed || !this.sockets.has(binding.sessionId) || !this.sessions.get(binding).speak) return false;
+    if (this.pendingVoice.has(binding.sessionId)) { this.scheduleReply(binding); return false; }
+    const controller = new AbortController();
+    this.negotiations.get(binding.sessionId)?.abort(); this.negotiations.set(binding.sessionId,controller);
+    try {
+      const speech = await this.options.intelligence.reply(binding,controller.signal);
+      if (!speech || controller.signal.aborted || !this.valid(speech.lease)) return false;
+      return await this.speak(binding,speech);
+    } finally { if(this.negotiations.get(binding.sessionId)===controller)this.negotiations.delete(binding.sessionId); }
   }
   attach(server: Server) {
     server.on('upgrade', (request, socket, head) => {
@@ -244,7 +278,18 @@ export class MeetingTransport {
       const text = payload.data?.transcription?.transcript;
       if (typeof text !== 'string' || !text.trim() || text.length > 6000) return false;
       try { this.active(binding); } catch { return true; }
+      // Captions may contain our own voice. Never let those start a feedback loop.
+      const speaker = payload.data?.participant;
+      if (speaker?.is_bot === true || /^cleo$/i.test(String(payload.data?.speaker_name ?? speaker?.full_name ?? speaker?.name ?? ''))) return true;
+      const normalize = (value:string) => value.toLowerCase().replace(/[^\p{L}\p{N}]/gu,'');
+      const normalized = normalize(text);
+      if (normalized && this.sessions.publicUtterances(binding).some(speech=>normalize(speech).includes(normalized))) return true;
+      if (this.pendingVoice.has(binding.sessionId) || (this.options.now?.() ?? Date.now()) - (this.spokenAt.get(binding.sessionId) ?? 0) < 1500) return true;
       const event = { id: payload.idempotency_key, text, at: new Date(this.options.now?.() ?? Date.now()).toISOString() };
+      // Persist before scheduling public reasoning. Coaching uses the same event
+      // and owns notice dedupe, independent of the public permission.
+      this.sessions.transcript(binding,event);
+      this.scheduleReply(binding);
       // Acknowledge provider promptly; coaching owns durable delivery deduplication.
       void this.options.onTranscript?.(binding, event).catch(() => {});
     }
@@ -260,6 +305,8 @@ export class MeetingTransport {
   async close() {
     this.closed = true; this.removeListener(); this.shares.clear();
     for (const timer of this.expirations.values()) clearTimeout(timer);
+    for (const timer of this.replyTimers.values()) clearTimeout(timer);
+    for (const controller of this.negotiations.values()) controller.abort();
     for (const voice of this.voices.values()) voice.close();
     for (const socket of this.sockets.values()) socket.close();
     this.wss.close();

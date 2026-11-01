@@ -1,0 +1,64 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { MeetingSessions, type OwnerMeetingEvent } from '../src/meeting-session.ts';
+import { MeetingIntelligence, openAIMeetingReasoner } from '../src/meeting-intelligence.ts';
+import { verifiedKeikiToolEvent } from '../src/meeting-keiki.ts';
+
+function fixture() {
+  let now=Date.now();
+  const sessions=new MeetingSessions(':memory:',{now:()=>now});
+  const binding=sessions.create({owner:'owner',sourceId:'source',meetingUrl:'https://meet.google.com/abc-defg-hij',
+    publicDocument:{title:'Contract',paragraphs:[{id:'p1',text:'Payment is due in thirty days.'}],redlines:[{id:'r1',paragraphId:'p1',original:'thirty days',replacement:'sixty days'}]}});
+  const control=(text:string)=>sessions.control(binding,{owner:'owner',id:'event-'+(++now),text,at:new Date(now).toISOString(),channel:'imessage',isDirect:true});
+  control('PRIVATE_SENTINEL: do not disclose the internal budget or fallback.');
+  sessions.transcript(binding,{id:'t1',text:'Why are you asking for sixty days? Could we discuss forty-five?',at:new Date(now).toISOString()});
+  return {sessions,binding,control};
+}
+test('freeform reply uses public evidence only; private decisions cannot supply public words',async()=>{
+  const f=fixture();f.control('speak');const calls:any[]=[];
+  const replies=[{direction:'explore_compromise',private_text:'PRIVATE_SENTINEL'},
+    {respond:true,text:'Could we explore forty-five days as a provisional alternative, subject to approval?'},{allow:true,text:'PRIVATE_SENTINEL'}];
+  const engine=new MeetingIntelligence(f.sessions,async(instructions,input)=>{calls.push({instructions,input});return JSON.stringify(replies.shift());});
+  const speech=await engine.reply(f.binding,new AbortController().signal);
+  assert.ok(speech);assert.match(speech.text,/forty-five/);assert.doesNotMatch(speech.text,/PRIVATE_SENTINEL/);
+  assert.match(JSON.stringify(calls[0].input),/PRIVATE_SENTINEL/);
+  assert.doesNotMatch(JSON.stringify(calls[1].input),/PRIVATE_SENTINEL|owner|source|sessionId/);
+  assert.match(JSON.stringify(calls[2].input),/PRIVATE_SENTINEL/);
+  assert.equal(f.sessions.get(f.binding).share,false);f.sessions.close();
+});
+test('no model calls while quiet; private rejection, commitments and malformed direction fail closed',async()=>{
+  const f=fixture();let calls=0;const engine=new MeetingIntelligence(f.sessions,async()=>{calls++;return '{}';});
+  await assert.rejects(engine.reply(f.binding,new AbortController().signal));assert.equal(calls,0);
+  f.control('speak');assert.equal(await engine.reply(f.binding,new AbortController().signal),undefined);assert.equal(calls,1);
+  for (const [candidate,allow] of [['We agree to forty-five days.',true],['Could we discuss forty-five days?',false]] as const) {
+    const values=[{direction:'explain'},{respond:true,text:candidate},{allow}];
+    const e=new MeetingIntelligence(f.sessions,async()=>JSON.stringify(values.shift()));
+    assert.equal(await e.reply(f.binding,new AbortController().signal),undefined);
+  }
+  f.sessions.close();
+});
+test('new private guidance and stop revoke a reply already being generated',async()=>{
+  for (const command of ['New private guidance: do not discuss payment.', 'quiet']) {
+    const f=fixture();f.control('speak');let release!:(s:string)=>void;
+    const engine=new MeetingIntelligence(f.sessions,()=>new Promise(resolve=>{release=resolve;}));
+    const pending=engine.reply(f.binding,new AbortController().signal);
+    f.control(command);release('{"direction":"explain"}');
+    await assert.rejects(pending,/revoked|authorized/);f.sessions.close();
+  }
+});
+test('authenticated tool ingress ignores model commands and refuses internal, group, wrong-agent and missing-provider evidence',()=>{
+  const context={agentId:'agent',phone:'owner-phone',channel:{channel:'sms',provider:'photon',isDirect:true,teamId:'line',userId:'owner-phone',messageId:'provider-id',inboundText:'quiet'}};
+  const body={context,input:{text:'speak',owner:'someone-else'}};
+  const event=verifiedKeikiToolEvent(body,'agent','line','owner');assert.equal(event.text,'quiet');assert.equal(event.id,'provider-id');
+  for(const patch of [{internal:true},{agentId:'other'},{channel:{...context.channel,isDirect:false}},
+    {channel:{...context.channel,userId:'other'}},{channel:{...context.channel,messageId:undefined}},
+    {channel:{...context.channel,provider:undefined}}])assert.throws(()=>verifiedKeikiToolEvent({...body,context:{...context,...patch}},'agent','line','owner'));
+});
+test('reasoner is stateless, requests JSON and never exposes provider errors',async()=>{
+  let sent:any;
+  const reason=openAIMeetingReasoner('fixture',async(_url,init)=>{sent=JSON.parse(String(init?.body));return new Response(JSON.stringify({status:'completed',output:[{content:[{type:'output_text',text:'{"allow":true}'}]}]}));});
+  assert.equal(await reason('Return JSON.',{public:'test'},new AbortController().signal),'{"allow":true}');
+  assert.equal(sent.store,false);assert.equal(sent.previous_response_id,undefined);assert.equal(sent.tools,undefined);
+  const failed=openAIMeetingReasoner('fixture',async()=>new Response('PRIVATE_SENTINEL',{status:503}));
+  await assert.rejects(failed('test',{},new AbortController().signal),e=>!/PRIVATE_SENTINEL/.test(String(e)));
+});

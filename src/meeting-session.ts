@@ -71,7 +71,8 @@ export class MeetingSessions {
       CREATE TABLE IF NOT EXISTS meeting_events(owner TEXT,event TEXT,session TEXT,fingerprint TEXT,text TEXT,at INTEGER,PRIMARY KEY(owner,event));
       CREATE TABLE IF NOT EXISTS meeting_ingress(owner TEXT,event TEXT,text TEXT,at INTEGER,PRIMARY KEY(owner,event));
       CREATE TABLE IF NOT EXISTS meeting_deliveries(session TEXT,event TEXT,status TEXT,PRIMARY KEY(session,event));
-      CREATE TABLE IF NOT EXISTS meeting_transcripts(session TEXT,event TEXT,text TEXT,at INTEGER,PRIMARY KEY(session,event));`);
+      CREATE TABLE IF NOT EXISTS meeting_transcripts(session TEXT,event TEXT,text TEXT,at INTEGER,PRIMARY KEY(session,event));
+      CREATE TABLE IF NOT EXISTS meeting_public_speech(session TEXT,text TEXT,at INTEGER);`);
     // Never resume a public output grant after process restart or reconstruct queued audio.
     for (const row of this.db.prepare('SELECT id,data FROM meeting_sessions').all()) {
       const s = JSON.parse(String(row.data)) as MeetingSession;
@@ -152,7 +153,7 @@ export class MeetingSessions {
     let result: ReturnType<MeetingSessions['applyControl']>;
     try {result=this.applyControl(b,event);this.db.exec('COMMIT');}
     catch(error){this.db.exec('ROLLBACK');throw error;}
-    if(result.status==='applied'&&result.action!=='note')this.revoke(result.session);
+    if(result.status==='applied')this.revoke(result.session);
     return result;
   }
   private applyControl(b: MeetingBinding, event: OwnerMeetingEvent) {
@@ -180,7 +181,8 @@ export class MeetingSessions {
       case 'select': s.selectedRedlineId=command.redlineId!;break;
       case 'approve': if(!s.approvedRedlineIds.includes(command.redlineId!))s.approvedRedlineIds.push(command.redlineId!);break;
     }
-    if(command.action!=='note')s.revision++;
+    // New private guidance invalidates any answer generated under older instructions.
+    s.revision++;
     this.db.prepare('INSERT INTO meeting_events VALUES(?,?,?,?,?,?)').run(s.owner,event.id,s.sessionId,fingerprint,event.text,at);
     this.save(s);
     this.db.prepare('UPDATE meeting_sessions SET last_control=? WHERE id=?').run(at,s.sessionId);
@@ -208,6 +210,21 @@ export class MeetingSessions {
   privateNotes(b:MeetingBinding) {
     this.requireActive(b);
     return this.db.prepare('SELECT event AS id,text,at FROM meeting_events WHERE session=? AND owner=? ORDER BY at DESC LIMIT 12').all(b.sessionId,b.owner).reverse();
+  }
+  recentTranscript(b:MeetingBinding) {
+    this.requireActive(b);
+    return this.db.prepare('SELECT text FROM meeting_transcripts WHERE session=? ORDER BY at DESC,rowid DESC LIMIT 10')
+      .all(b.sessionId).reverse().map(row => String(row.text).slice(0,2000));
+  }
+  recordPublicSpeech(b:MeetingBinding,text:string) {
+    this.requireActive(b);
+    if(!bounded(text,6000))throw new DocumentError('Invalid public speech.');
+    this.db.prepare('INSERT INTO meeting_public_speech VALUES(?,?,?)').run(b.sessionId,text,this.now());
+  }
+  publicUtterances(b:MeetingBinding) {
+    this.requireActive(b);
+    return this.db.prepare('SELECT text FROM meeting_public_speech WHERE session=? ORDER BY rowid DESC LIMIT 6')
+      .all(b.sessionId).reverse().map(row=>String(row.text));
   }
   transcript(b:MeetingBinding,event:{id:string;text:string;at:string}) {
     this.requireActive(b);const at=Date.parse(event.at);
