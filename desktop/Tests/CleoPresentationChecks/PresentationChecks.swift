@@ -113,14 +113,31 @@ func presentationChecks() async throws {
     let original = FrameSignature(image: image)!
     precondition(!original.differs(from: FrameSignature(image: image)!))
     precondition(original.differs(from: FrameSignature(image: makeTextImage("Payment is thirty days."))!), "Changed screen text must invalidate its anchor")
+    // The old whole-window gate rejected this harmless change before checking
+    // the selected words. Re-read the real pixels and distinguish it from edits.
+    let chromeChanged = makeTextImage("Notice is sixty days.", chromeChanged: true)
+    precondition(original.differs(from: FrameSignature(image: chromeChanged)!))
+    let stillVisible = try TextRecognition.passage(in: chromeChanged, region: region,
+        quote: "sixty days", selectedLines: lines)
+    precondition(PassageGeometry.unchanged(lines, in: stillVisible.lines) && stillVisible.matches.count == 1,
+                 "Unrelated toolbar pixels must not invalidate unchanged exact wording")
+    let moved = lines.map { PassageLine(text: $0.text, bounds: $0.bounds.offsetBy(dx: 0, dy: 10)) }
+    precondition(!PassageGeometry.unchanged(lines, in: moved), "Scrolling must still invalidate the old position")
+    precondition(!PassageGeometry.unchanged(lines, in: []), "Covered text must be rejected")
+    let changedText = try TextRecognition.lines(in: makeTextImage("Notice is thirty days."), region: region)
+    precondition(!PassageGeometry.unchanged(lines, in: changedText), "Edited wording must be rejected")
     print("Passed presentation checks: display transforms, stale-result rejection, real Vision OCR and changed-frame detection.")
 }
 
-private func makeTextImage(_ text: String) -> CGImage {
+private func makeTextImage(_ text: String, chromeChanged: Bool = false) -> CGImage {
     let context = CGContext(data: nil, width: 1200, height: 240, bitsPerComponent: 8, bytesPerRow: 0,
         space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
     context.setFillColor(NSColor.white.cgColor)
     context.fill(CGRect(x: 0, y: 0, width: 1200, height: 240))
+    if chromeChanged {
+        context.setFillColor(NSColor.gray.cgColor)
+        context.fill(CGRect(x: 1050, y: 210, width: 140, height: 20))
+    }
     NSGraphicsContext.saveGraphicsState()
     NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
     (text as NSString).draw(at: CGPoint(x: 50, y: 90), withAttributes: [

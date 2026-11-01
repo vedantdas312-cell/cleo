@@ -61,14 +61,16 @@ final class ScreenCompanion {
             guard let self else { return ["error": "Cleo closed"] }
             return await self.voiceScreen.perform(action, args: args, epoch: epoch)
         }
-        monitor = NSEvent.addGlobalMonitorForEvents(matching: [.scrollWheel, .leftMouseDown, .rightMouseDown, .leftMouseDragged]) { [weak self] _ in
-            Task { @MainActor in self?.viewChanged() }
+        monitor = NSEvent.addGlobalMonitorForEvents(matching: [.scrollWheel, .leftMouseDown, .rightMouseDown, .leftMouseDragged]) { [weak self] event in
+            let point = NSEvent.mouseLocation
+            let reason = event.type == .scrollWheel ? "target_scroll" : event.type == .leftMouseDragged ? "target_drag" : "target_click"
+            Task { @MainActor in self?.viewChanged(at: point, reason: reason) }
         }
         activationObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] event in
                 guard let app = event.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
                       app.processIdentifier != ProcessInfo.processInfo.processIdentifier else { return }
-                Task { @MainActor in self?.viewChanged() }
+                Task { @MainActor in self?.voiceScreen.externalAppActivated() }
             }
         displayObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
@@ -78,6 +80,7 @@ final class ScreenCompanion {
 
     // Only an explicit hotkey/menu action starts microphone access.
     func converse() {
+        if voice.isActive { stop(); return }
         stop()
         active = true
         bot.show()
@@ -96,6 +99,34 @@ final class ScreenCompanion {
             return await self.voiceScreen.perform(action, args: args, epoch: epoch)
         }
         voice.start(acceptanceCheck: true)
+    }
+
+    // Explicit live model/native marking exercise. No microphone or document edits.
+    func checkHighlights() {
+        stop(); bot.show(); active = true
+        voiceScreen.isCurrent = { [weak self] epoch in self?.voice.isCurrent(epoch) == true }
+        voice.onAction = { [weak self] action, args, epoch in
+            guard let self else { return ["error": "Cleo closed"] }
+            if action == "highlight_check_status" {
+                return ["displayed": self.voiceScreen.didDisplayMark(epoch: epoch)]
+            }
+            if action == "refresh_screen" {
+                // Never capture an authentication page or an unrelated app in
+                // this explicit document-only diagnostic.
+                let point = NSEvent.mouseLocation
+                guard let surface = HoverSurface.under(point),
+                      let raw = BrowserDocumentIdentity.url(for: surface, at: point),
+                      let url = URL(string: raw), url.host == "docs.google.com",
+                      url.path.hasPrefix("/document/d/") else {
+                    return ["error": "Point at the Google Doc before this check.", "code": "no_document_target"]
+                }
+            }
+            guard ["native_capabilities", "refresh_screen", "mark_passage", "read_notepad", "sketch_notepad"].contains(action) else {
+                return ["error": "Action unavailable in the highlight check"]
+            }
+            return await self.voiceScreen.perform(action, args: args, epoch: epoch)
+        }
+        voice.start(highlightCheck: true)
     }
 
     // Explicit, microphone-free check of the real hovered document. Store only
@@ -211,8 +242,8 @@ final class ScreenCompanion {
         if activity.isIdle { bot.park() }
     }
 
-    private func viewChanged() {
+    private func viewChanged(at point: CGPoint, reason: String) {
         guard active, voice.isActive else { return }
-        voiceScreen.invalidate()
+        voiceScreen.externalViewEvent(at: point, reason: reason)
     }
 }

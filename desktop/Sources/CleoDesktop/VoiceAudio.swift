@@ -9,9 +9,7 @@ final class VoiceAudio {
     private var tapped = false
     private var generation = 0
     private var playbackGeneration = 0
-    private var pending: [String: Int] = [:]
-    private var done = Set<String>()
-    private var begun = Set<String>()
+    private var playbackQueue = ResponsePlaybackQueue()
     private let logger = Logger(subsystem: "dev.vdfrz.cleo.source-preview", category: "voice-audio")
     var onInput: (Data) -> Void = { _ in }
     var onPlayback: (String, Bool) -> Void = { _, _ in }
@@ -76,8 +74,20 @@ final class VoiceAudio {
     }
 
     func enqueue(_ data: Data, id: String) {
-        guard engine.isRunning, data.count > 0, data.count % 2 == 0, data.count <= 256000,
-              let format = AVAudioFormat(standardFormatWithSampleRate: 24000, channels: 1),
+        guard engine.isRunning, data.count > 0, data.count % 2 == 0, data.count <= 256000 else { return }
+        play(playbackQueue.enqueue(data, id: id))
+    }
+    private func play(_ events: [ResponsePlaybackQueue.Event]) {
+        for event in events {
+            switch event {
+            case .started(let id): onPlayback(id, true)
+            case .finished(let id): onPlayback(id, false)
+            case .buffer(let id, let data): schedule(data, id: id)
+            }
+        }
+    }
+    private func schedule(_ data: Data, id: String) {
+        guard let format = AVAudioFormat(standardFormatWithSampleRate: 24000, channels: 1),
               let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(data.count / 2)),
               let samples = buffer.floatChannelData?[0] else { return }
         buffer.frameLength = buffer.frameCapacity
@@ -87,29 +97,21 @@ final class VoiceAudio {
             }
         }
         let token = playbackGeneration
-        pending[id, default: 0] += 1
-        if begun.insert(id).inserted { onPlayback(id, true) }
         player.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { [weak self] _ in
             Task { @MainActor in
                 guard let self, self.playbackGeneration == token else { return }
-                self.pending[id, default: 1] -= 1
-                self.finishIfReady(id)
+                self.play(self.playbackQueue.played(id))
             }
         }
         if !player.isPlaying { player.play() }
     }
 
-    func generationDone(_ id: String) { done.insert(id); finishIfReady(id) }
-    private func finishIfReady(_ id: String) {
-        guard done.contains(id), pending[id, default: 0] == 0 else { return }
-        pending.removeValue(forKey: id); done.remove(id); begun.remove(id)
-        onPlayback(id, false)
-    }
+    func generationDone(_ id: String) { play(playbackQueue.generationDone(id)) }
     func interrupt() {
         // Audio input remains live when output is interrupted.
         playbackGeneration += 1
         player.stop()
-        pending.removeAll(); done.removeAll(); begun.removeAll()
+        playbackQueue.reset()
     }
     func stop() {
         generation += 1

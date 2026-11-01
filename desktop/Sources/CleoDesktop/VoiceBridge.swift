@@ -13,6 +13,7 @@ final class VoiceBridge {
     private var epoch = 0
     private var microphoneEnabled = true
     private var playingResponses = Set<String>()
+    private var playbackSequence = 0
     private let writes = DispatchQueue(label: "dev.vdfrz.cleo.voice-input")
     private let logger = Logger(subsystem: "dev.vdfrz.cleo.source-preview", category: "voice-audio")
     var onState: (String) -> Void = { _ in }
@@ -25,16 +26,16 @@ final class VoiceBridge {
     var isActive: Bool { process != nil }
     func isCurrent(_ value: Int) -> Bool { isActive && epoch == value }
 
-    func start(acceptanceCheck: Bool = false) {
+    func start(acceptanceCheck: Bool = false, highlightCheck: Bool = false) {
         stop()
-        microphoneEnabled = !acceptanceCheck
+        microphoneEnabled = !acceptanceCheck && !highlightCheck
         guard let node = Bundle.main.object(forInfoDictionaryKey: "CleoNodeExecutable") as? String,
               let root = Bundle.main.object(forInfoDictionaryKey: "CleoWorkspace") as? String else {
             onState("Voice needs a development build · mic off"); return
         }
         let child = Process(), stdin = Pipe(), stdout = Pipe()
         child.executableURL = URL(fileURLWithPath: node)
-        child.arguments = [root + (acceptanceCheck ? "/scripts/notepad-live-check.mjs" : "/scripts/voice-sidecar.mjs")]
+        child.arguments = [root + (highlightCheck ? "/scripts/highlight-live-check.mjs" : acceptanceCheck ? "/scripts/notepad-live-check.mjs" : "/scripts/voice-sidecar.mjs")]
         child.currentDirectoryURL = URL(fileURLWithPath: root)
         logger.notice("Voice launch: bundle \(Bundle.main.bundleURL.path, privacy: .public), workspace \(root, privacy: .public), node \(node, privacy: .public)")
         child.environment = ["PATH": "/usr/bin:/bin", "HOME": NSHomeDirectory()]
@@ -86,6 +87,12 @@ final class VoiceBridge {
                     else {
                         self.playingResponses.remove(id)
                         if self.playingResponses.isEmpty { self.onPlaybackEnd(self.epoch) }
+                    }
+                    if started {
+                        self.playbackSequence += 1
+                        self.logger.notice("Speaker segment started; sequence \(self.playbackSequence), concurrent \(self.playingResponses.count)")
+                    } else {
+                        self.logger.notice("Speaker segment ended; concurrent \(self.playingResponses.count)")
                     }
                     self.send(["type": started ? "playback_started" : "playback_finished", "id": id])
                     // Playback can be only a preamble to tools. The sidecar

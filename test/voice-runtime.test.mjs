@@ -104,6 +104,23 @@ test('older native builds receive one line only; modern builds get requested bou
   } finally { voice.close(); }
 });
 
+test('highlight diagnostics preserve precise native reasons without recording private text', async () => {
+  const events=[], reports=[];
+  const voice=new CleoVoice({apiKey:'test-only',emit:e=>events.push(e),diagnose:e=>reports.push(e),Session});
+  try {
+    for(const code of ['mark_snapshot_mismatch','mark_invalid_line_count','mark_no_snapshot',
+      'mark_invalid_line_ids','mark_invalid_quote','mark_geometry_rejected','mark_unknown_style',
+      'mark_window_changed','mark_page_changed','mark_interrupted','mark_wording_moved',
+      'mark_quote_unresolved','mark_pending_limit','mark_capture_failed','private arbitrary code']) {
+      const request=voice.request('mark_passage',{quote:'private contract wording'});
+      voice.input({type:'result',id:events.at(-1).id,result:{error:'private contract wording',code}});
+      await request;
+      assert.equal(reports.at(-1).outcome,code.startsWith('mark_')?code:'error');
+    }
+    assert.ok(!JSON.stringify(reports).includes('private'));
+  } finally {voice.close();}
+});
+
 test('voice can retrieve the real shared legal library with voice-specific capability boundaries', async () => {
   const voice = new CleoVoice({ apiKey: 'test-only', emit: () => {}, Session });
   try {

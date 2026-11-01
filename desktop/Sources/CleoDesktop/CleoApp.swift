@@ -40,7 +40,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         let mainMenu = NSMenu(), applicationItem = NSMenuItem(), applicationMenu = NSMenu()
-        let talk = applicationMenu.addItem(withTitle: "Talk to Cleo", action: #selector(showCleo), keyEquivalent: "")
+        let talk = applicationMenu.addItem(withTitle: "Start / pause Cleo", action: #selector(showCleo), keyEquivalent: "")
         talk.target = self
         applicationMenu.addItem(withTitle: "Quit Cleo", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         applicationItem.submenu = applicationMenu
@@ -49,7 +49,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         statusItem.button?.image = NSImage(systemSymbolName: "sparkle", accessibilityDescription: "Cleo")
         let menu = NSMenu()
-        let show = menu.addItem(withTitle: "Show Cleo  ⌃C", action: #selector(showCleo), keyEquivalent: "")
+        let show = menu.addItem(withTitle: "Start / pause Cleo  ⌃C", action: #selector(showCleo), keyEquivalent: "")
         show.target = self
         menu.addItem(.separator())
         menu.addItem(withTitle: "Quit Cleo", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
@@ -57,6 +57,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.statusItem = statusItem
         let companion = ScreenCompanion()
         self.companion = companion
+        if CommandLine.arguments.contains("--highlight-live-check") {
+            companion.checkHighlights()
+            return
+        }
         if CommandLine.arguments.contains("--screen-context-check") {
             companion.checkContext()
             return
@@ -74,7 +78,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if hotkey?.start() != true {
             let alert = NSAlert()
             alert.messageText = "Control-C is unavailable"
-            alert.informativeText = "Use Show Cleo in the menu bar. Another app may already use this shortcut."
+            alert.informativeText = "Use Start / pause Cleo in the menu bar. Another app may already use this shortcut."
             alert.runModal()
         }
         companion.show()

@@ -10,6 +10,17 @@ public struct PassageLine: Equatable, Sendable {
 }
 
 public enum PassageGeometry {
+    /// A toolbar, scrollbar or unrelated page region may change while the target
+    /// is still valid. Fresh OCR must confirm the same wording and geometry.
+    public static func unchanged(_ selected: [PassageLine], in fresh: [PassageLine]) -> Bool {
+        !selected.isEmpty && selected.allSatisfy { old in fresh.contains { new in
+            old.text == new.text && abs(old.bounds.midX - new.bounds.midX) < 3
+                && abs(old.bounds.midY - new.bounds.midY) < 3
+                && abs(old.bounds.width - new.bounds.width) < 3
+                && abs(old.bounds.height - new.bounds.height) < 3
+        } }
+    }
+
     /// Mark a compact run of text, not the empty rectangle between unrelated lines.
     /// Bounds stay in AppKit screen points, including displays with negative origins.
     public static func markRects(_ lines: [PassageLine], in region: CGRect) -> [CGRect]? {

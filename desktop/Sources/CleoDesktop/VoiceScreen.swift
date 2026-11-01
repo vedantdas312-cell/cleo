@@ -15,7 +15,8 @@ final class VoiceScreen {
     private var anchor: CGPoint?
     private var signature: FrameSignature?
     private var watch: Task<Void, Never>?
-    private var pendingMarks: [[String: Any]] = []
+    private var pendingMarks: [(args: [String: Any], afterPlayback: Int)] = []
+    private var playbackSerial = 0
     private var speakingEpoch: Int?
     private var displayedEpoch: Int?
     func didDisplayMark(epoch: Int) -> Bool { displayedEpoch == epoch }
@@ -28,7 +29,10 @@ final class VoiceScreen {
     init(bot: BotPanel, ink: ScreenInk, notepad: NotepadPanel) {
         self.bot = bot; self.ink = ink; self.notepad = notepad
     }
-    func invalidate() { watch?.cancel(); watch = nil; marking?.cancel(); marking = nil; pendingMarks = []; displayedEpoch = nil; id = UUID(); lines = []; signature = nil; ink.clear(); bot.cancelMotion() }
+    func invalidate(reason: String = "reset") {
+        logger.notice("Screen snapshot invalidated; reason \(reason, privacy: .public), lines \(self.lines.count), pending \(self.pendingMarks.count)")
+        watch?.cancel(); watch = nil; marking?.cancel(); marking = nil; pendingMarks = []; displayedEpoch = nil; id = UUID(); lines = []; signature = nil; ink.clear(); bot.cancelMotion()
+    }
     func interrupt() {
         speakingEpoch = nil; pendingMarks = []; marking?.cancel(); marking = nil
         watch?.cancel(); watch = nil
@@ -36,9 +40,22 @@ final class VoiceScreen {
         Task { await notepad.sketch.call("pause") }
     }
     func clear() { interrupt(); invalidate(); surface = nil; region = nil; anchor = nil }
+    func externalViewEvent(at point: CGPoint, reason: String) {
+        guard let surface, let region, region.contains(point),
+              HoverSurface.under(point)?.id == surface.id else { return }
+        invalidate(reason: reason)
+    }
+    func externalAppActivated() {
+        guard let surface, let anchor else { return }
+        let current = HoverSurface.under(anchor)
+        if current?.id != surface.id || current?.bounds != surface.bounds {
+            invalidate(reason: "target_covered_or_moved")
+        }
+    }
     func playbackStarted(epoch: Int) {
         guard isCurrent(epoch) else { return }
         speakingEpoch = epoch
+        playbackSerial += 1
         logger.notice("Speaker playback started; epoch \(epoch)")
         revealPendingMarks(epoch: epoch)
         Task { await notepad.sketch.call("begin", payload: ["epoch": epoch]) }
@@ -51,9 +68,10 @@ final class VoiceScreen {
         let token = id
         marking = Task {
             defer { if id == token, isCurrent(epoch) { marking = nil } }
-            while speakingEpoch == epoch, isCurrent(epoch), id == token, !pendingMarks.isEmpty, !Task.isCancelled {
-                let args = pendingMarks.removeFirst()
-                let receipt = await mark(args, epoch: epoch, reveal: true)
+            while speakingEpoch == epoch, isCurrent(epoch), id == token,
+                  let pending = pendingMarks.first, pending.afterPlayback < playbackSerial, !Task.isCancelled {
+                pendingMarks.removeFirst()
+                let receipt = await mark(pending.args, epoch: epoch, reveal: true)
                 if receipt["status"] as? String == "ready_for_speech" { break }
             }
         }
@@ -123,7 +141,7 @@ final class VoiceScreen {
         guard let candidate else { return ["error": "No visible document under the pointer. Ask the user to hover over the clause.", "code": "no_document_target"] }
         let point = overCleo ? (anchor ?? mouse) : mouse
         let area = candidate.bounds.intersection(candidate.screen.frame)
-        invalidate()
+        invalidate(reason: "refresh")
         let token = id
         do {
             let image = try await ScreenPassageCapture.image(region: area, screen: candidate.screen)
@@ -157,53 +175,66 @@ final class VoiceScreen {
     }
 
     private func mark(_ args: [String: Any], epoch: Int, reveal: Bool = false, fixture: Bool = false) async -> [String: Any] {
-        guard let snapshotID = args["snapshotID"] as? String, snapshotID == id.uuidString,
-              let ids = args["lineIDs"] as? [String], !ids.isEmpty, ids.count <= 6,
-              let surface, let region, let anchor, let signature else { return ["error": "Stale target; refresh_screen first"] }
+        let started = Date()
+        func reject(_ code: String, _ message: String) -> [String: Any] {
+            logger.notice("Highlight rejected; code \(code, privacy: .public), epoch \(epoch), reveal \(reveal), elapsedMs \(Int(Date().timeIntervalSince(started) * 1000)), lines \(self.lines.count), requested \((args["lineIDs"] as? [String])?.count ?? -1), quoteLength \((args["quote"] as? String)?.count ?? -1)")
+            return ["error": message, "code": code]
+        }
+        guard let snapshotID = args["snapshotID"] as? String, snapshotID == id.uuidString else {
+            return reject("mark_snapshot_mismatch", "Stale target; refresh_screen first")
+        }
+        guard let ids = args["lineIDs"] as? [String], !ids.isEmpty, ids.count <= 6 else {
+            return reject("mark_invalid_line_count", "Select one to six current line IDs.")
+        }
+        guard let surface, let region, let anchor, let signature else {
+            return reject("mark_no_snapshot", "Stale target; refresh_screen first")
+        }
         let indices = ids.compactMap(Int.init)
         guard indices.count == ids.count, Set(indices).count == indices.count,
-              indices.allSatisfy({ lines.indices.contains($0) }) else { return ["error": "Unknown or repeated line ID"] }
+              indices.allSatisfy({ lines.indices.contains($0) }) else { return reject("mark_invalid_line_ids", "Unknown or repeated line ID") }
         guard let quote = args["quote"] as? String, !quote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              quote.count <= 1000 else { return ["error": "Provide the exact phrase or sentence to mark from the visible text."] }
+              quote.count <= 1000 else { return reject("mark_invalid_quote", "Provide the exact phrase or sentence to mark from the visible text.") }
         let selected = indices.map { lines[$0] }
         guard PassageGeometry.markRects(selected, in: region) != nil else {
-            return ["error": "Select neighboring lines from one sentence or clause, not separate text blocks."]
+            return reject("mark_geometry_rejected", "Select neighboring lines from one sentence or clause, not separate text blocks.")
         }
         let style = args["style"] as? String ?? "circle"
-        guard ["selection", "highlight", "circle", "underline"].contains(style) else { return ["error": "Unknown drawing style"] }
+        guard ["selection", "highlight", "circle", "underline"].contains(style) else { return reject("mark_unknown_style", "Unknown drawing style") }
         let token = id
         guard let current = HoverSurface.under(anchor), current.id == surface.id, current.bounds == surface.bounds else {
-            invalidate(); return ["error": "Window moved or was covered; refresh_screen first"]
+            invalidate(reason: "window_changed"); return reject("mark_window_changed", "Window moved or was covered; refresh_screen first")
         }
         do {
             let image = try await ScreenPassageCapture.image(region: region, screen: surface.screen)
-            guard let check = FrameSignature(image: image), !check.differs(from: signature) else {
-                invalidate(); return ["error": "Page changed; refresh_screen first"]
+            guard let check = FrameSignature(image: image) else {
+                return reject("mark_capture_failed", "Could not verify screen target")
             }
+            let frameChanged = check.differs(from: signature)
             // Re-read target text as a second check; a coarse image signature alone
             // can miss a small scroll or an edit in a large document window.
             let observation = try await Task.detached {
                 try TextRecognition.passage(in: image, region: region, quote: quote, selectedLines: selected)
             }.value
             let fresh = observation.lines
-            guard id == token, isCurrent(epoch) else { return ["error": "Turn interrupted"] }
-            guard indices.allSatisfy({ index in fresh.contains { line in
-                line.text == lines[index].text && abs(line.bounds.midX - lines[index].bounds.midX) < 3
-                    && abs(line.bounds.midY - lines[index].bounds.midY) < 3
-            } }) else { invalidate(); return ["error": "Wording moved; refresh_screen first"] }
+            guard id == token, isCurrent(epoch) else { return reject("mark_interrupted", "Turn interrupted") }
+            guard PassageGeometry.unchanged(selected, in: fresh) else {
+                invalidate(reason: "wording_moved"); return reject("mark_wording_moved", "Wording moved; refresh_screen first")
+            }
             guard observation.matches.count == 1, let targets = observation.matches.first,
                   !targets.isEmpty, targets.count <= 6, targets.allSatisfy({
                     PassageGeometry.valid($0) && region.contains($0) && $0.height <= 44
                   }) else {
-                return ["error": "Wording missing, ambiguous or too large. Copy the exact sentence and its visible line IDs; no mark was drawn."]
+                return reject("mark_quote_unresolved", "Wording missing, ambiguous or too large. Copy the exact sentence and its visible line IDs; no mark was drawn.")
+            }
+            if frameChanged {
+                logger.notice("Highlight target verified despite unrelated frame changes")
             }
             // Keep a validated mark invisible until actual speaker playback.
             // Playback re-enters this validation so an old page cannot be marked.
             if !fixture && (!reveal || speakingEpoch != epoch) {
-                guard pendingMarks.count < 8 else { return ["error": "Too many pending marks; explain the selected wording first."] }
-                pendingMarks.append(args)
+                guard pendingMarks.count < 8 else { return reject("mark_pending_limit", "Too many pending marks; explain the selected wording first.") }
+                pendingMarks.append((args: args, afterPlayback: playbackSerial))
                 logger.notice("Exact mark ready for speech; epoch \(epoch)")
-                if !reveal && speakingEpoch == epoch { revealPendingMarks(epoch: epoch) }
                 return ["ok": true, "status": "ready_for_speech", "quote": quote, "style": style,
                         "lineIDs": ids, "instruction": "Explain this wording aloud now. The native app reveals the mark during speaker playback; it is not visible yet."]
             }
@@ -217,28 +248,40 @@ final class VoiceScreen {
                 self.logger.notice("Exact mark displayed during playback; epoch \(epoch), fixture \(fixture)")
             }
             try await Task.sleep(for: .milliseconds(400))
-            guard id == token, isCurrent(epoch) else { return ["error": "Turn interrupted"] }
+            guard id == token, isCurrent(epoch) else { return reject("mark_interrupted", "Turn interrupted") }
             watch?.cancel()
             watch = Task { [weak self] in
+                var lastFrame = check
                 while !Task.isCancelled {
                     do {
                         try await Task.sleep(for: .milliseconds(750))
                         guard let self, self.id == token, self.isCurrent(epoch) else { return }
                         guard let current = HoverSurface.under(anchor), current.id == surface.id, current.bounds == surface.bounds else {
-                            self.invalidate(); return
+                            self.invalidate(reason: "watch_window_changed"); return
                         }
                         let frame = try await ScreenPassageCapture.image(region: region, screen: surface.screen)
                         guard !Task.isCancelled, self.id == token else { return }
-                        guard let next = FrameSignature(image: frame), !next.differs(from: signature) else {
-                            self.invalidate(); return
+                        guard let next = FrameSignature(image: frame) else {
+                            self.invalidate(reason: "watch_capture_failed"); return
                         }
+                        if next.differs(from: lastFrame) {
+                            let observation = try await Task.detached {
+                                try TextRecognition.passage(in: frame, region: region, quote: quote, selectedLines: selected)
+                            }.value
+                            guard !Task.isCancelled, self.id == token else { return }
+                            guard PassageGeometry.unchanged(selected, in: observation.lines),
+                                  observation.matches.count == 1, observation.matches.first?.count == targets.count else {
+                                self.invalidate(reason: "watch_target_changed"); return
+                            }
+                        }
+                        lastFrame = next
                     } catch {
                         guard !Task.isCancelled, let self, self.id == token else { return }
-                        self.invalidate(); return
+                        self.invalidate(reason: "watch_capture_failed"); return
                     }
                 }
             }
             return ["ok": true, "markedLineIDs": ids, "quote": quote, "style": style]
-        } catch { return ["error": "Could not verify screen target"] }
+        } catch { return reject("mark_capture_failed", "Could not verify screen target") }
     }
 }

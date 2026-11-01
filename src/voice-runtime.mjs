@@ -7,6 +7,10 @@ import { LegalSkillLibrary } from './legal-skills.ts';
 import { sketchProperties, diagramProperties, compileDiagram } from './notepad-tool.mjs';
 
 const string = { type: 'string' };
+// Explicit allowlist: diagnostics retain reasons, never quotes or arbitrary native error text.
+const markFailureCodes = new Set(['mark_snapshot_mismatch','mark_invalid_line_count','mark_no_snapshot',
+  'mark_invalid_line_ids','mark_invalid_quote','mark_geometry_rejected','mark_unknown_style','mark_window_changed',
+  'mark_page_changed','mark_interrupted','mark_wording_moved','mark_quote_unresolved','mark_pending_limit','mark_capture_failed']);
 const schema = properties => ({ type: 'object', properties, required: Object.keys(properties), additionalProperties: false });
 
 export class CleoVoice {
@@ -118,7 +122,6 @@ export class CleoVoice {
           'Use read_notepad to check the current drawing result before describing its availability. A startup failure does not disable screen tools.');
     }
     this.deadline = setTimeout(() => this.fail('Voice connection timed out.'), 20000);
-    this.limit = setTimeout(() => this.fail('Voice session ended after 10 minutes. Press Control-C to resume.'), 600000);
     try { await this.session.connect({ apiKey: this.apiKey }); }
     catch { this.fail('Could not connect to OpenAI. Check the local key and account access.'); }
   }
@@ -127,13 +130,14 @@ export class CleoVoice {
     const id = randomUUID();
     return new Promise(resolve => {
       const timer = setTimeout(() => { this.pending.delete(id); this.diagnose({ event: 'native_result', action, outcome: 'timeout' }); resolve({ error: 'Native action timed out.' }); }, 7000);
-      this.pending.set(id, { resolve, timer, action });
+      this.pending.set(id, { resolve, timer, action, startedAt: performance.now() });
       this.diagnose({ event: 'native_request', action });
       this.emit({ type: 'action', id, action, args, epoch: this.epoch });
     });
   }
   async mark(args) {
     if (args.snapshotID !== this.snapshot?.snapshotID || args.lineIDs.some(id => !this.snapshot.lines?.some(line => line.id === id))) {
+      this.diagnose({event:'mark_rejected',outcome:'runtime_target_mismatch'});
       return { error: 'Choose exact line IDs from refresh_screen first.' };
     }
     // Keep the permission-granted development binary useful while native upgrades
@@ -174,7 +178,8 @@ export class CleoVoice {
           ['Screen access unavailable. Do not claim to see the clause.', 'screen_unavailable']
         ]);
         this.diagnose({ event: 'native_result', action: pending.action,
-          outcome: message.result?.error ? (['stale_revision','drawing_busy','layout_full','invalid_connector','crossing_stroke','invalid_plan','screen_permission_denied','screen_capture_failed','no_document_target','no_readable_text','interrupted'].includes(message.result.code) ? message.result.code : errors.get(message.result.error) ?? 'error') : 'ok',
+          durationMs: Math.round(performance.now() - pending.startedAt),
+          outcome: message.result?.error ? ((pending.action==='mark_passage' && markFailureCodes.has(message.result.code)) || ['stale_revision','drawing_busy','layout_full','invalid_connector','crossing_stroke','invalid_plan','screen_permission_denied','screen_capture_failed','no_document_target','no_readable_text','interrupted'].includes(message.result.code) ? message.result.code : errors.get(message.result.error) ?? 'error') : 'ok',
           ...(pending.action==='refresh_screen' && Array.isArray(message.result?.lines) ? {lineCount:message.result.lines.length,browserIdentity:message.result.browserDocument?.kind==='native_browser_document'} : {}),
           ...(Array.isArray(message.result?.elements) ? { elements: message.result.elements.length, revision: message.result.revision } : {}),
           ...(Number.isInteger(message.result?.queuedCount) ? { queuedCount: message.result.queuedCount } : {}) });
