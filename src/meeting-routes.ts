@@ -115,7 +115,7 @@ export class MeetingRoutes {
         (input.output_id !== undefined && typeof input.output_id !== 'string')) throw new DocumentError('Choose an imported contract, Google Meet link and stable request ID.');
       const channel = body.context.channel as Record<string, unknown> | undefined;
       const requestId = typeof channel === 'object' && typeof channel.messageId === 'string' ? channel.messageId : input.request_id;
-      this.transport.sessions.requireJoinIntent(owner, input.meeting_url, requestId);
+      await this.transport.requireJoinIntent(owner, input.meeting_url, requestId);
       const document = await this.workflow.meetingDocument(owner, input.source_id, input.output_id as string | undefined);
       const session = this.transport.sessions.create({ owner, sourceId: input.source_id, meetingUrl: input.meeting_url,
         requestId, publicDocument: document });
