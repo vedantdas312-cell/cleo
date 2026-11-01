@@ -7,6 +7,7 @@ import { MeetingSessions, type MeetingBinding, type MeetingLease, type OwnerMeet
 import { MeetingRealtime } from './meeting-realtime.ts';
 import type { MeetingIntelligence } from './meeting-intelligence.ts';
 import type {MeetingPresenter} from './meeting-computer.ts';
+import {readableDiff} from './docx.ts';
 
 const hash = (token: string) => createHash('sha256').update(token).digest('hex');
 const freshToken = () => randomBytes(32).toString('base64url');
@@ -42,6 +43,7 @@ export class MeetingTransport {
   private walkthroughs=new Map<string,{revision:number;running:boolean}>();
   private reminders=new Map<string,AbortController>();
   private presentationErrors=new Set<string>();
+  private presentationDiffs=new Map<string,ReturnType<typeof readableDiff>>();
   constructor(sessions: MeetingSessions, options: TransportOptions) {
     this.sessions = sessions; this.options = options;
     const url = new URL(options.publicUrl);
@@ -216,7 +218,11 @@ export class MeetingTransport {
       const lease = this.sessions.lease(entry.binding, 'share');
       if (lease.revision !== entry.revision || !this.valid(lease)) return undefined;
       const view = this.sessions.publicView(entry.binding);
+      const selected=view.redlines.find(r=>r.id===view.selectedRedlineId);
+      const diffKey=entry.binding.sessionId+':'+selected?.id;
+      if(selected&&!this.presentationDiffs.has(diffKey))this.presentationDiffs.set(diffKey,readableDiff(selected.original,selected.replacement));
       return { active: true, selectedRedlineId: view.selectedRedlineId, mode:this.sessions.get(entry.binding).googleDocumentId&&this.options.presenter?'google_doc':'contract',
+        selectedDiff:selected?this.presentationDiffs.get(diffKey):null,
         document: { title: view.title, paragraphs:view.paragraphs,redlines:view.redlines } };
     } catch { return undefined; }
   }
@@ -369,6 +375,7 @@ export class MeetingTransport {
   }
   async close() {
     this.closed = true; this.removeListener(); this.shares.clear();
+    this.presentationDiffs.clear();
     this.walkthroughs.clear();for(const controller of this.reminders.values())controller.abort();
     for (const timer of this.expirations.values()) clearTimeout(timer);
     for (const timer of this.replyTimers.values()) clearTimeout(timer);
