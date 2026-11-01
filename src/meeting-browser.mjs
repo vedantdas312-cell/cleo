@@ -32,8 +32,15 @@ export async function runPresentationBrowser(input) {
    const html=await readFile('/data/cleo-review-'+input.session+'.html','utf8');
    if(html.length>3000000||createHash('sha256').update(html).digest('hex')!==input.snapshotSha256)throw new Error('Public snapshot changed');
    // Destroy any old live page and its network activity before inserting the fixed public document.
-   await call('Page.navigate',{url:'about:blank'});await call('Page.stopLoading');
-   const {frameTree}=await call('Page.getFrameTree');
+   await call('Page.navigate',{url:'about:blank'});
+   // Navigation can acknowledge before the replacement page is active. Wait for its frame,
+   // rather than stopping a still-committing navigation and retaining the old live document.
+   let frameTree;
+   for(let attempt=0;attempt<10;attempt++) {
+    await pause(100);
+    try{const result=await call('Page.getFrameTree');if(result.frameTree?.frame?.url==='about:blank'){frameTree=result.frameTree;break;}}catch{}
+   }
+   if(!frameTree)throw new Error('Blank snapshot page did not become ready');
    await call('Page.setDocumentContent',{frameId:frameTree.frame.id,html});
    state={session:input.session,snapshotSha256:input.snapshotSha256,documentSha256:input.documentSha256};
    await writeFile(stateFile,JSON.stringify(state),{mode:0o600});
