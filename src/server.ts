@@ -6,20 +6,21 @@ import { createServer, type IncomingMessage } from 'node:http';
 import { DocumentError } from './docx.ts';
 import { Workflow, equalSecret, type ToolRequest } from './workflow.ts';
 import { LegalSkillLibrary } from './legal-skills.ts';
+import type { MeetingRoutes } from './meeting-routes.ts';
 
-async function readJson(request: IncomingMessage): Promise<ToolRequest> {
+async function readJson(request: IncomingMessage): Promise<{body: ToolRequest; raw: string}> {
   const chunks: Buffer[] = []; let bytes = 0;
   for await (const chunk of request) {
     bytes += chunk.length;
     if (bytes > 1024 * 1024) throw new DocumentError('Tool request is too large.');
     chunks.push(chunk);
   }
-  try { return JSON.parse(Buffer.concat(chunks).toString()); }
+  try { const raw = Buffer.concat(chunks).toString(); return {body: JSON.parse(raw), raw}; }
   catch { throw new DocumentError('Send valid JSON.'); }
 }
 
-export function createApp(workflow: Workflow, skills = new LegalSkillLibrary()) {
-  return createServer(async (request, response) => {
+export function createApp(workflow: Workflow, skills = new LegalSkillLibrary(), meetings?: MeetingRoutes) {
+  const server = createServer(async (request, response) => {
     response.setHeader('Cache-Control', 'no-store');
     response.setHeader('X-Content-Type-Options', 'nosniff');
     const json = (status: number, value: unknown) => {
@@ -28,6 +29,7 @@ export function createApp(workflow: Workflow, skills = new LegalSkillLibrary()) 
     try {
       const url = new URL(request.url ?? '/', workflow.config.publicUrl);
       if (request.method === 'GET' && url.pathname === '/health') return json(200, { ok: true, service: 'cleo-redlines', revision: process.env.CLEO_BUILD_SHA ?? 'development' });
+      if (meetings && await meetings.handle(request, response, url)) return;
       if (request.method === 'GET' && (url.pathname.startsWith('/files/') || url.pathname.startsWith('/drafts/') || url.pathname.startsWith('/previews/'))) {
         const file = await workflow.download(url);
         const filename = ['Cleo-draft.docx', 'Cleo-redlined.docx', 'Cleo-converted-redline.docx', 'Cleo-redline-review.pdf'].includes(file.filename) ? file.filename : 'Cleo-document.docx';
@@ -38,12 +40,14 @@ export function createApp(workflow: Workflow, skills = new LegalSkillLibrary()) 
         const supplied = request.headers['x-cleo-desktop-key'];
         if (!workflow.config.desktopToken || typeof supplied !== 'string' || !equalSecret(supplied,workflow.config.desktopToken)) return json(401,{error:'Unauthorized.'});
         if (!request.headers['content-type']?.startsWith('application/json')) return json(415,{error:'Use application/json.'});
-        const body = await readJson(request);
+        const {body} = await readJson(request);
         return json(200,await workflow.desktopContext(url.pathname.slice('/desktop/'.length),body.input));
       }
-      if (request.method !== 'POST' || !['/tools/create_meeting_link', '/tools/remember_contract_context', '/tools/recall_contract_context', '/tools/read_contract', '/tools/read_contract_page', '/tools/redline_contract', '/tools/create_legal_draft', '/tools/list_review_skills', '/tools/get_review_skill'].includes(url.pathname)) return json(404, { error: 'Not found.' });
+      if (request.method !== 'POST' || !['/tools/join_meeting','/tools/meeting_status','/tools/meeting_control','/tools/create_meeting_link', '/tools/remember_contract_context', '/tools/recall_contract_context', '/tools/read_contract', '/tools/read_contract_page', '/tools/redline_contract', '/tools/create_legal_draft', '/tools/list_review_skills', '/tools/get_review_skill'].includes(url.pathname)) return json(404, { error: 'Not found.' });
       const supplied = request.headers['x-orchid-api-key'];
-      if (typeof supplied !== 'string' || !equalSecret(supplied, workflow.config.webhookKey)) {
+      const legacyAuthenticated = typeof supplied === 'string' && equalSecret(supplied, workflow.config.webhookKey);
+      const signedCandidate = supplied === undefined && meetings && typeof request.headers['x-keiki-signature'] === 'string' && typeof request.headers['x-keiki-timestamp'] === 'string';
+      const denied = () => {
         // Keyed fingerprint allows an operator to diagnose a mismatched credential without recording it.
         const diagnostic = JSON.stringify({ event: 'webhook_auth_denied', time: new Date().toISOString(), headerPresent: typeof supplied === 'string', credentialLength: typeof supplied === 'string' ? supplied.length : 0,
           fingerprint: typeof supplied === 'string' ? createHmac('sha256', workflow.config.downloadSecret).update(supplied).digest('hex') : null });
@@ -51,9 +55,11 @@ export function createApp(workflow: Workflow, skills = new LegalSkillLibrary()) 
         // Maritime's event log does not retain application stderr. Keep only the last safe diagnostic.
         try { writeFileSync(join(tmpdir(), 'cleo-last-webhook-auth.json'), diagnostic, { mode: 0o600 }); } catch { /* Authentication must still fail closed. */ }
         return json(401, { error: 'Unauthorized.' });
-      }
+      };
+      if (!legacyAuthenticated && !signedCandidate) return denied();
       if (!request.headers['content-type']?.startsWith('application/json')) return json(415, { error: 'Use application/json.' });
-      const body = await readJson(request);
+      const {body,raw} = await readJson(request);
+      if (!legacyAuthenticated && !meetings?.authenticateTool(raw,request,body)) return denied();
       try { workflow.owner(body); }
       catch (error) {
         const context = body?.context;
@@ -70,6 +76,7 @@ export function createApp(workflow: Workflow, skills = new LegalSkillLibrary()) 
         throw error;
       }
       if (url.pathname === '/tools/create_meeting_link') return json(200,await workflow.meeting(body));
+      if (['/tools/join_meeting','/tools/meeting_status','/tools/meeting_control'].includes(url.pathname)) return json(200, meetings ? await meetings.tool(url.pathname, body) : {status:'not_configured',instruction:'Meeting attendance is not configured.'});
       if (url.pathname === '/tools/remember_contract_context' || url.pathname === '/tools/recall_contract_context') {
         return json(200, await workflow.contractContext(body, url.pathname === '/tools/remember_contract_context'));
       }
@@ -101,4 +108,6 @@ export function createApp(workflow: Workflow, skills = new LegalSkillLibrary()) 
       return json(503, { error: 'Operation not confirmed. Retry reading the source before requesting another redline.' });
     }
   });
+  meetings?.transport.attach(server);
+  return server;
 }

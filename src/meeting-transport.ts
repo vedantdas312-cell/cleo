@@ -1,0 +1,321 @@
+import { createHash, randomBytes } from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
+import type { Server } from 'node:http';
+import { WebSocketServer, WebSocket } from 'ws';
+import { Attendee, verifyAttendeeWebhook } from './attendee.ts';
+import { MeetingSessions, type MeetingBinding, type MeetingLease, type OwnerMeetingEvent } from './meeting-session.ts';
+import { MeetingRealtime } from './meeting-realtime.ts';
+import type { MeetingIntelligence } from './meeting-intelligence.ts';
+
+const hash = (token: string) => createHash('sha256').update(token).digest('hex');
+const freshToken = () => randomBytes(32).toString('base64url');
+type Row = { session: string; binding: string; bot: string | null; state: string; audio_hash: string; events_hash: string };
+type Transcript = { id: string; text: string; at: string };
+type TransportOptions = {
+  path: string; publicUrl: string; attendee: Attendee; openaiKey: string; webhookSecret?: string;
+  onTranscript?: (binding: MeetingBinding, event: Transcript) => Promise<unknown>;
+  applyControl?: (binding: MeetingBinding, event: OwnerMeetingEvent) => Promise<ReturnType<MeetingSessions['control']>>;
+  Voice?: typeof MeetingRealtime; now?: () => number;
+  intelligence?: Pick<MeetingIntelligence, 'reply'>;
+};
+
+export class MeetingTransport {
+  readonly sessions: MeetingSessions;
+  private options: TransportOptions;
+  private db: DatabaseSync;
+  private sockets = new Map<string, WebSocket>();
+  private voices = new Map<string, MeetingRealtime<MeetingLease>>();
+  private shares = new Map<string, { binding: MeetingBinding; revision: number }>();
+  private queues = new Map<string, Promise<void>>();
+  private lastAudio = new Map<string, number>();
+  private pendingVoice = new Set<string>();
+  private waitingSpeech = new Map<string, MeetingLease>();
+  private negotiations = new Map<string, AbortController>();
+  private replyTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private spokenAt = new Map<string, number>();
+  private expirations = new Map<string, ReturnType<typeof setTimeout>>();
+  private wss = new WebSocketServer({ noServer: true, maxPayload: 150_000, perMessageDeflate: false });
+  private removeListener: () => void;
+  private closed = false;
+  constructor(sessions: MeetingSessions, options: TransportOptions) {
+    this.sessions = sessions; this.options = options;
+    const url = new URL(options.publicUrl);
+    if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash || url.pathname !== '/') throw new Error('Meeting transport needs a public HTTPS origin.');
+    this.db = new DatabaseSync(options.path);
+    this.db.exec(`PRAGMA busy_timeout=5000;
+      CREATE TABLE IF NOT EXISTS meeting_transport(session TEXT PRIMARY KEY,binding TEXT NOT NULL,bot TEXT,state TEXT NOT NULL,audio_hash TEXT NOT NULL UNIQUE,events_hash TEXT NOT NULL UNIQUE);
+      CREATE TABLE IF NOT EXISTS meeting_provider_events(id TEXT PRIMARY KEY,session TEXT NOT NULL,fingerprint TEXT NOT NULL);`);
+    this.removeListener = sessions.onRevoke(binding => {
+      this.cancel(binding);
+      void this.reconcile(binding).catch(() => { /* Public gate is closed; provider state remains unconfirmed. */ });
+    });
+  }
+  private row(session: string) { return this.db.prepare('SELECT * FROM meeting_transport WHERE session=?').get(session) as Row | undefined; }
+  private active(binding: MeetingBinding) {
+    const session = this.sessions.get(binding);
+    if (this.closed || session.status !== 'active' || session.expiresAt <= (this.options.now?.() ?? Date.now())) throw new Error('Meeting is closed.');
+    return session;
+  }
+  private valid(lease: MeetingLease) { try { return !this.closed && this.sessions.assertLease(lease); } catch { return false; } }
+  private callback(path: string, token: string) { return new URL(path + token, this.options.publicUrl).href; }
+  private expireAtEnd(binding: MeetingBinding) {
+    clearTimeout(this.expirations.get(binding.sessionId));
+    const session = this.sessions.get(binding);
+    const timer = setTimeout(() => {
+      this.expirations.delete(binding.sessionId);
+      if (!this.closed) this.sessions.end(binding);
+    }, Math.max(0, session.expiresAt - (this.options.now?.() ?? Date.now())));
+    timer.unref(); this.expirations.set(binding.sessionId,timer);
+  }
+  async join(binding: MeetingBinding) {
+    const s = this.active(binding);
+    const old = this.row(s.sessionId);
+    if (old) return { status: old.state, session_id: s.sessionId, attendance_confirmed: ['joined_recording','joined_not_recording'].includes(old.state) };
+    const audio = freshToken(), events = freshToken();
+    // Claim before the external POST: lost responses never cause duplicate attendance.
+    this.db.prepare('INSERT INTO meeting_transport VALUES(?,?,NULL,?,?,?)').run(s.sessionId, JSON.stringify(binding), 'join_pending', hash(audio), hash(events));
+    try {
+      const bot = await this.options.attendee.join({ meetingUrl: s.meetingUrl,
+        audioUrl: this.callback('/meeting/audio/', audio).replace(/^https:/, 'wss:'),
+        webhookUrl: this.callback('/meeting/events/', events), deduplicationKey: 'cleo-' + s.sessionId });
+      this.db.prepare('UPDATE meeting_transport SET bot=?,state=? WHERE session=?').run(bot.id, bot.state, s.sessionId);
+      try { this.active(binding); this.sessions.bindProvider(binding, bot.id); }
+      catch { await this.options.attendee.leave(bot.id); return { status: 'leave_requested', session_id: s.sessionId, attendance_confirmed: false }; }
+      this.expireAtEnd(binding);
+      return { status: bot.state, session_id: s.sessionId, attendance_confirmed: false, speaking: false, sharing: false };
+    } catch {
+      this.db.prepare("UPDATE meeting_transport SET state='needs_inspection' WHERE session=?").run(s.sessionId);
+      return { status: 'needs_inspection', session_id: s.sessionId, attendance_confirmed: false,
+        instruction: 'Attendance is uncertain. Reuse this session; do not create another bot automatically.' };
+    }
+  }
+  status(binding: MeetingBinding) {
+    const s = this.sessions.get(binding), row = this.row(s.sessionId);
+    return { session_id: s.sessionId, status: s.status, provider_status: row?.state ?? 'not_started',
+      speaking_permitted: s.speak, sharing_permitted: s.share, audio_connected: this.sockets.has(s.sessionId),
+      screen_share: this.sharesHas(s.sessionId) ? 'requested' : 'off_or_unconfirmed' };
+  }
+  private sharesHas(id: string) { return [...this.shares.values()].some(v => v.binding.sessionId === id); }
+  async control(binding: MeetingBinding, event: OwnerMeetingEvent) {
+    const result = this.options.applyControl ? await this.options.applyControl(binding, event) : this.sessions.control(binding, event);
+    if (result.status === 'duplicate') return { ...this.status(binding), control_status: 'duplicate' };
+    // Revocation above is synchronous. Provider operations continue without delaying
+    // the identity callback (which may be retried by the messaging provider).
+    if (result.action === 'speak' || (result.action === 'select' && result.session.speak)) {
+      if (result.action === 'speak' && this.options.intelligence && this.sessions.recentTranscript(binding).length) {
+        void this.respond(binding).catch(() => {});
+      } else void this.speak(binding).catch(() => { /* No output on voice failure. */ });
+    }
+    return { action: result.action, ...this.status(binding) };
+  }
+  private cancel(binding: MeetingBinding) {
+    this.negotiations.get(binding.sessionId)?.abort();
+    clearTimeout(this.replyTimers.get(binding.sessionId)); this.replyTimers.delete(binding.sessionId);
+    this.waitingSpeech.delete(binding.sessionId);
+    this.voices.get(binding.sessionId)?.cancel();
+    for (const [token, share] of this.shares) if (share.binding.sessionId === binding.sessionId) this.shares.delete(token);
+  }
+  private reconcile(binding: MeetingBinding): Promise<void> {
+    const previous = this.queues.get(binding.sessionId) ?? Promise.resolve();
+    const current = previous.catch(() => {}).then(async () => {
+      const row = this.row(binding.sessionId); if (!row?.bot || this.closed) return;
+      const s = this.sessions.get(binding);
+      if (s.status === 'ended' || s.expiresAt <= (this.options.now?.() ?? Date.now())) {
+        this.voices.get(s.sessionId)?.close(); this.voices.delete(s.sessionId);
+        this.sockets.get(s.sessionId)?.close();
+        await Promise.allSettled([this.options.attendee.share(row.bot, '')]);
+        await this.options.attendee.leave(row.bot);
+        this.db.prepare("UPDATE meeting_transport SET state='leave_requested' WHERE session=?").run(s.sessionId); return;
+      }
+      // Always remove the old provider surface before opening a new revision.
+      await this.options.attendee.share(row.bot, '');
+      if (this.closed) return;
+      if (!s.share) return;
+      const lease = this.sessions.lease(binding, 'share');
+      if (lease.revision !== s.revision) return;
+      const token = freshToken();
+      this.shares.set(hash(token), { binding, revision: lease.revision });
+      try {
+        await this.options.attendee.share(row.bot, new URL('/meeting/presentation#' + token, this.options.publicUrl).href);
+        if (!this.valid(lease)) { this.shares.delete(hash(token)); await this.options.attendee.share(row.bot, ''); }
+      } catch (error) { this.shares.delete(hash(token)); throw error; }
+    });
+    this.queues.set(binding.sessionId, current);
+    void current.finally(() => { if (this.queues.get(binding.sessionId) === current) this.queues.delete(binding.sessionId); }).catch(() => {});
+    return current;
+  }
+  presentation(token: string) {
+    const entry = this.shares.get(hash(token));
+    if (!entry) return undefined;
+    try {
+      const lease = this.sessions.lease(entry.binding, 'share');
+      if (lease.revision !== entry.revision || !this.valid(lease)) return undefined;
+      const view = this.sessions.publicView(entry.binding);
+      const selected = view.redlines.find(redline => redline.id === view.selectedRedlineId);
+      return { active: true, selectedRedlineId: view.selectedRedlineId,
+        document: { title: view.title, paragraphs: selected ? view.paragraphs.filter(p => p.id === selected.paragraphId) : view.paragraphs.slice(0,3),
+          redlines: selected ? [selected] : [] } };
+    } catch { return undefined; }
+  }
+  async speak(binding: MeetingBinding, prepared?: {text:string;lease:MeetingLease}) {
+    const id = binding.sessionId;
+    if (this.pendingVoice.has(id)) return false;
+    const speech = prepared ?? (this.sessions.publicView(binding).selectedRedlineId ? this.sessions.publicSpeech(binding) :
+      {text:'I can help explain this contract and discuss possible wording. Any alternatives are proposals for discussion and remain subject to approval.',lease:this.sessions.lease(binding,'speak')});
+    if (!this.sockets.has(id)) { this.waitingSpeech.set(id, speech.lease); return false; }
+    this.pendingVoice.add(id);
+    try {
+      let voice = this.voices.get(id);
+      if (!voice) {
+        const Voice = this.options.Voice ?? MeetingRealtime;
+        voice = new Voice<MeetingLease>({ apiKey: this.options.openaiKey, valid: lease => {
+          if (!this.valid(lease)) return false;
+          // Renew only a still-valid lease for the SAME grant, while processing
+          // a live audio batch. Expired or revoked work can never be resurrected.
+          if (lease.expiresAt - (this.options.now?.() ?? Date.now()) < 10000) {
+            const next = this.sessions.lease(lease, 'speak');
+            if (next.revision !== lease.revision) return false;
+            lease.expiresAt = next.expiresAt;
+          }
+          return true;
+        },
+          onClose: () => { if (this.voices.get(id) === voice) this.voices.delete(id); },
+          send: packet => {
+            const socket = this.sockets.get(id);
+            if (!socket || socket.readyState !== WebSocket.OPEN || socket.bufferedAmount > 1920) return false;
+            socket.send(JSON.stringify(packet)); return true;
+          } });
+        this.voices.set(id, voice);
+        try { await voice.connect(); } catch { voice.close(); this.voices.delete(id); return false; }
+      }
+      const played = await voice.speak(speech.text, speech.lease);
+      this.spokenAt.set(id, this.options.now?.() ?? Date.now());
+      if (played) this.sessions.recordPublicSpeech(binding, speech.text);
+      return played;
+    } finally { this.pendingVoice.delete(id); }
+  }
+  private scheduleReply(binding: MeetingBinding) {
+    if (!this.options.intelligence || !this.sessions.get(binding).speak) return;
+    clearTimeout(this.replyTimers.get(binding.sessionId));
+    this.negotiations.get(binding.sessionId)?.abort();
+    const timer = setTimeout(() => {
+      this.replyTimers.delete(binding.sessionId);
+      void this.respond(binding).catch(() => {});
+    }, 1200);
+    timer.unref(); this.replyTimers.set(binding.sessionId,timer);
+  }
+  async respond(binding: MeetingBinding) {
+    if (!this.options.intelligence || this.closed || !this.sockets.has(binding.sessionId) || !this.sessions.get(binding).speak) return false;
+    if (this.pendingVoice.has(binding.sessionId)) { this.scheduleReply(binding); return false; }
+    const controller = new AbortController();
+    this.negotiations.get(binding.sessionId)?.abort(); this.negotiations.set(binding.sessionId,controller);
+    try {
+      const speech = await this.options.intelligence.reply(binding,controller.signal);
+      if (!speech || controller.signal.aborted || !this.valid(speech.lease)) return false;
+      return await this.speak(binding,speech);
+    } finally { if(this.negotiations.get(binding.sessionId)===controller)this.negotiations.delete(binding.sessionId); }
+  }
+  attach(server: Server) {
+    server.on('upgrade', (request, socket, head) => {
+      let row: Row | undefined;
+      try {
+        const url = new URL(request.url ?? '/', this.options.publicUrl);
+        const token = /^\/meeting\/audio\/([\w-]{43})$/.exec(url.pathname)?.[1];
+        if (!token || request.headers.origin || url.search || this.closed) throw new Error('Unauthorized');
+        row = this.db.prepare('SELECT * FROM meeting_transport WHERE audio_hash=?').get(hash(token)) as Row | undefined;
+        if (!row?.bot) throw new Error('Not bound');
+        this.active(JSON.parse(row.binding));
+      } catch { socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n'); socket.destroy(); return; }
+      const bound = row!;
+      this.wss.handleUpgrade(request, socket, head, ws => {
+        this.sockets.get(bound.session)?.close(); this.voices.get(bound.session)?.cancel();
+        this.sockets.set(bound.session, ws);
+        const waiting = this.waitingSpeech.get(bound.session);
+        this.waitingSpeech.delete(bound.session);
+        if (waiting && this.valid(waiting)) void this.speak(waiting).catch(() => {});
+        ws.on('error', () => { /* Do not log provider payloads or access URLs. */ });
+        ws.on('close', () => {
+          if (this.sockets.get(bound.session) !== ws) return;
+          this.sockets.delete(bound.session); this.voices.get(bound.session)?.close(); this.voices.delete(bound.session);
+        });
+        ws.on('message', (raw, binary) => {
+          try {
+            if (binary || this.sockets.get(bound.session) !== ws) throw new Error('Invalid audio');
+            this.active(JSON.parse(bound.binding));
+            const event = JSON.parse(raw.toString());
+            if (event.bot_id !== bound.bot || event.trigger !== 'realtime_audio.mixed' || event.data?.sample_rate !== 24000 ||
+              typeof event.data.chunk !== 'string' || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(event.data.chunk)) throw new Error('Invalid audio');
+            const timestamp = event.data.timestamp_ms;
+            if (!Number.isFinite(timestamp) || timestamp <= (this.lastAudio.get(bound.session) ?? -1)) return;
+            const bytes = Buffer.from(event.data.chunk, 'base64');
+            if (!bytes.length || bytes.length > 96000 || bytes.length % 2) throw new Error('Invalid audio');
+            this.lastAudio.set(bound.session, timestamp);
+            this.voices.get(bound.session)?.receiveAudio(bytes);
+          } catch { ws.close(1008, 'Invalid meeting stream'); }
+        });
+      });
+    });
+  }
+  async webhook(token: string, payload: Record<string, any>, signature?: unknown) {
+    const row = this.db.prepare('SELECT * FROM meeting_transport WHERE events_hash=?').get(hash(token)) as Row | undefined;
+    if (!row?.bot || payload.bot_id !== row.bot || (this.options.webhookSecret && !verifyAttendeeWebhook(payload, signature, this.options.webhookSecret))) return false;
+    const binding: MeetingBinding = JSON.parse(row.binding);
+    if (typeof payload.idempotency_key !== 'string' || !/^[\w-]{1,200}$/.test(payload.idempotency_key)) return false;
+    const fingerprint = hash(JSON.stringify(payload));
+    const old = this.db.prepare('SELECT session,fingerprint FROM meeting_provider_events WHERE id=?').get(payload.idempotency_key);
+    if (old) return old.session === row.session && old.fingerprint === fingerprint;
+    if (!['bot.state_change','transcript.update'].includes(payload.trigger)) return false;
+    this.db.prepare('INSERT INTO meeting_provider_events VALUES(?,?,?)').run(payload.idempotency_key, row.session, fingerprint);
+    if (payload.trigger === 'bot.state_change') {
+      const state = payload.data?.new_state;
+      if (typeof state !== 'string' || !/^[a-z_]{1,60}$/.test(state)) return false;
+      this.db.prepare('UPDATE meeting_transport SET state=? WHERE session=?').run(state, row.session);
+      if (['ended','fatal_error','post_processing'].includes(state)) this.sessions.end(binding);
+      else if (['joined_recording','joined_not_recording'].includes(state) && this.sessions.get(binding).share) {
+        void this.reconcile(binding).catch(() => {});
+      }
+    } else {
+      const text = payload.data?.transcription?.transcript;
+      if (typeof text !== 'string' || !text.trim() || text.length > 6000) return false;
+      try { this.active(binding); } catch { return true; }
+      // Captions may contain our own voice. Never let those start a feedback loop.
+      const speaker = payload.data?.participant;
+      if (speaker?.is_bot === true || /^cleo$/i.test(String(payload.data?.speaker_name ?? speaker?.full_name ?? speaker?.name ?? ''))) return true;
+      const normalize = (value:string) => value.toLowerCase().replace(/[^\p{L}\p{N}]/gu,'');
+      const normalized = normalize(text);
+      if (normalized && this.sessions.publicUtterances(binding).some(speech=>normalize(speech).includes(normalized))) return true;
+      if (this.pendingVoice.has(binding.sessionId) || (this.options.now?.() ?? Date.now()) - (this.spokenAt.get(binding.sessionId) ?? 0) < 1500) return true;
+      const event = { id: payload.idempotency_key, text, at: new Date(this.options.now?.() ?? Date.now()).toISOString() };
+      // Persist before scheduling public reasoning. Coaching uses the same event
+      // and owns notice dedupe, independent of the public permission.
+      this.sessions.transcript(binding,event);
+      this.scheduleReply(binding);
+      // Acknowledge provider promptly; coaching owns durable delivery deduplication.
+      void this.options.onTranscript?.(binding, event).catch(() => {});
+    }
+    return true;
+  }
+  async recover() {
+    // Restart invalidates public permissions. Remove any remote presentation left over.
+    for (const row of this.db.prepare('SELECT * FROM meeting_transport WHERE bot IS NOT NULL').all() as Row[]) {
+      if (['ended','fatal_error','leave_requested'].includes(row.state)) continue;
+      try { const binding = JSON.parse(row.binding); this.expireAtEnd(binding); await this.reconcile(binding); } catch { /* Status remains unconfirmed; no grants restored. */ }
+    }
+  }
+  async close() {
+    this.closed = true; this.removeListener(); this.shares.clear();
+    for (const timer of this.expirations.values()) clearTimeout(timer);
+    for (const timer of this.replyTimers.values()) clearTimeout(timer);
+    for (const controller of this.negotiations.values()) controller.abort();
+    for (const voice of this.voices.values()) voice.close();
+    for (const socket of this.sockets.values()) socket.close();
+    this.wss.close();
+    await Promise.allSettled([...this.queues.values()]);
+    await Promise.allSettled((this.db.prepare('SELECT * FROM meeting_transport WHERE bot IS NOT NULL').all() as Row[])
+      .filter(row => !['ended','fatal_error','leave_requested'].includes(row.state)).map(async row => {
+        await this.options.attendee.share(row.bot!, '');
+        await this.options.attendee.leave(row.bot!);
+      }));
+    this.db.close();
+  }
+}

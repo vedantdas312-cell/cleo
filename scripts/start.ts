@@ -8,6 +8,13 @@ import { GoogleMeet } from '../src/google-meet.ts';
 import { GoogleRedline } from '../src/google-redline.ts';
 import { googleToken } from '../src/google-auth.mjs';
 import { existsSync } from 'node:fs';
+import { Attendee } from '../src/attendee.ts';
+import { MeetingSessions } from '../src/meeting-session.ts';
+import { MeetingTransport } from '../src/meeting-transport.ts';
+import { MeetingRoutes } from '../src/meeting-routes.ts';
+import { MeetingCoaching } from '../src/meeting-coaching.ts';
+import { KeikiPrivateMessenger } from '../src/keiki.mjs';
+import { MeetingIntelligence, openAIMeetingReasoner } from '../src/meeting-intelligence.ts';
 
 const required = (key: string) => { const value = process.env[key]; if (!value) throw new Error(`Set ${key} before starting Cleo.`); return value; };
 const config = {
@@ -26,6 +33,38 @@ const google = matter && (process.env.GOOGLE_ACCESS_TOKEN || (process.env.CLEO_G
 const meet = process.env.CLEO_CONTEXT_DB && (process.env.GOOGLE_ACCESS_TOKEN || (process.env.CLEO_GOOGLE_OAUTH_JSON && process.env.CLEO_GOOGLE_CLIENT_JSON) || existsSync('.local/google-oauth.json')) ? new GoogleMeet(process.env.CLEO_CONTEXT_DB,googleToken()) : undefined;
 const workflow = new Workflow(store, config, fetch, matter, google, meet);
 if (store instanceof PostgresStore) await store.migrate();
-const server = createApp(workflow);
+let meetings: MeetingRoutes | undefined, sessions: MeetingSessions | undefined, coaching: MeetingCoaching | undefined;
+if (process.env.CLEO_MEETINGS_ENABLED === 'true') {
+  const path = required('CLEO_MEETING_DB');
+  const attendeeKey = required('ATTENDEE_API_KEY'), openaiKey = required('OPENAI_API_KEY');
+  const identity = { secret: required('KEIKI_IDENTITY_SECRET'), agentId: required('KEIKI_AGENT_ID'), line: required('KEIKI_IMESSAGE_LINE') };
+  if (identity.secret.length < 32) throw new Error('KEIKI_IDENTITY_SECRET must contain at least 32 characters.');
+  sessions = new MeetingSessions(path); workflow.meetings = sessions;
+  const recipients = new Map(config.allowedSenders.map(phone => [workflow.owner({input:{},context:{phone,channel:'imessage'}}),phone]));
+  const planner = new MeetingIntelligence(sessions, openAIMeetingReasoner(openaiKey), matter);
+  const messenger = process.env.KEIKI_NOTICE_API_KEY ? new KeikiPrivateMessenger({ apiKey: process.env.KEIKI_NOTICE_API_KEY, agentId: identity.agentId,
+    resolveRecipient: owner => recipients.get(owner) }) : undefined;
+  coaching = new MeetingCoaching(sessions, { matter, planner, messenger });
+  const transport = new MeetingTransport(sessions, { path, publicUrl: config.publicUrl, attendee: new Attendee(attendeeKey), openaiKey,
+    webhookSecret: process.env.ATTENDEE_WEBHOOK_SECRET, intelligence: planner,
+    onTranscript: (binding, event) => coaching!.onTranscript(binding,event),
+    applyControl: async (binding,event) => {
+      const result = await workflow.meetingControl(binding.owner,binding.sourceId,binding.sessionId,event);
+      if (!('session' in result)) throw new Error('Meeting control is not configured.');
+      return result;
+    },
+  });
+  meetings = new MeetingRoutes(transport,workflow,identity);
+  await transport.recover();
+}
+const server = createApp(workflow,undefined,meetings);
 server.listen(port, process.env.CLEO_LOCAL_DB ? '127.0.0.1' : '0.0.0.0', () => console.log(`Cleo backend listening on port ${port}.`));
-process.on('SIGTERM', () => server.close(() => { meet?.close(); matter?.close(); if (store instanceof PostgresStore) void store.pool.end(); else store.db.close(); }));
+let stopping = false;
+async function shutdown() {
+  if (stopping) return; stopping = true;
+  coaching?.close();
+  await meetings?.transport.close();
+  server.close(() => { sessions?.close(); meet?.close(); matter?.close(); if (store instanceof PostgresStore) void store.pool.end(); else store.db.close(); });
+}
+process.on('SIGTERM', () => { void shutdown(); });
+process.on('SIGINT', () => { void shutdown(); });
