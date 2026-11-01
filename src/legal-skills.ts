@@ -85,7 +85,7 @@ export class LegalSkillLibrary {
     return {
       id: skill.id, name: skill.name, boundaries: channel === 'voice' ? SKILL_BOUNDARIES.map((boundary, index) => {
         if (index === 2) return 'Keep spoken replies brief. Put useful explanation in the notepad through available native tools; do not read long reports aloud.';
-        if (index === 3) return 'Use only the read-only screen and notepad tools actually present in this voice session. Document editing, file generation, scrolling and delivery are not connected here.';
+        if (index === 3) return 'Screen and document access is read-only. The separate native sketchbook supports drawing through read_notepad and sketch_notepad; check their actual results. Document editing, file generation, scrolling and delivery are not connected here.';
         if (index === 10) return 'Skill retrieval is not proof of a complete review, legal accuracy, document changes or delivery. The visible excerpt may be incomplete.';
         return boundary;
       }) : SKILL_BOUNDARIES,

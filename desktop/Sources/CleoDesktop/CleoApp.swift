@@ -19,6 +19,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var fixture: NSWindow?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if CommandLine.arguments.contains("--permission-check") {
+            Task { await DesktopPermissionCheck.run(); NSApp.terminate(nil) }
+            return
+        }
         if CommandLine.arguments.contains("--document-fixture") {
             let window = NSWindow(contentRect: CGRect(x: 100, y: 180, width: 950, height: 550),
                                   styleMask: [.titled, .closable], backing: .buffered, defer: false)

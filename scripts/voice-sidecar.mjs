@@ -36,7 +36,7 @@ try {
   process.stdin.on('end', () => voice.close());
   process.on('SIGTERM', () => { voice.close(); process.exit(0); });
   process.on('uncaughtException', () => { voice.fail('Voice session stopped unexpectedly.'); process.exit(1); });
-  await voice.connect();
+  await voice.connect({ nativeHandshake: true });
 } catch {
   emit({ type: 'error', message: 'Add an OpenAI key to the local voice credentials file.' });
   process.exitCode = 1;

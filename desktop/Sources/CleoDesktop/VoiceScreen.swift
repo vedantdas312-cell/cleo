@@ -34,6 +34,15 @@ final class VoiceScreen {
     func perform(_ action: String, args: [String: Any], epoch: Int) async -> [String: Any] {
         guard isCurrent(epoch) else { return ["error": "Turn interrupted"] }
         switch action {
+        case "native_capabilities":
+            // Probe the actual loaded renderer without opening an unsolicited
+            // sketchbook or confusing screen permission with drawing support.
+            let canvas = await notepad.sketch.call("read")
+            return ["protocolVersion": 1,
+                    "buildID": Bundle.main.object(forInfoDictionaryKey: "CleoBuildID") as? String ?? "legacy",
+                    "sketch": canvas["error"] == nil && canvas["revision"] is Int ? "ready" : "unavailable",
+                    "sketchError": canvas["error"] as? String ?? "",
+                    "actions": ["refresh_screen", "mark_passage", "read_notepad", "sketch_notepad"]]
         case "refresh_screen": return await read(epoch: epoch)
         case "mark_passage": return await mark(args, epoch: epoch)
         case "read_notepad":

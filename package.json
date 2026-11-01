@@ -7,6 +7,9 @@
   },
   "scripts": {
     "desktop:build": "node scripts/build-desktop.mjs",
+    "desktop:dev": "node scripts/build-desktop.mjs --launch",
+    "desktop:launch": "node scripts/launch-desktop.mjs",
+    "desktop:permissions": "node scripts/check-desktop-permissions.mjs",
     "desktop:test": "swift run --package-path desktop CleoPresentationChecks",
     "test": "node --test test/*.test.ts test/*.test.mjs",
     "typecheck": "tsc --noEmit",

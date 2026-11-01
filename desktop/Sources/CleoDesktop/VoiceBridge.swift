@@ -34,6 +34,7 @@ final class VoiceBridge {
         child.executableURL = URL(fileURLWithPath: node)
         child.arguments = [root + (acceptanceCheck ? "/scripts/notepad-live-check.mjs" : "/scripts/voice-sidecar.mjs")]
         child.currentDirectoryURL = URL(fileURLWithPath: root)
+        logger.notice("Voice launch: bundle \(Bundle.main.bundleURL.path, privacy: .public), workspace \(root, privacy: .public), node \(node, privacy: .public)")
         child.environment = ["PATH": "/usr/bin:/bin", "HOME": NSHomeDirectory()]
         child.standardInput = stdin; child.standardOutput = stdout
         child.standardError = FileHandle.nullDevice // Never log credentials or contract text.

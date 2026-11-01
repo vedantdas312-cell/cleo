@@ -64,4 +64,4 @@ process.stdin.on('data',chunk=>{
 });
 process.on('SIGTERM',()=>{voice.close();process.exit(0);});
 process.stdin.on('end',()=>{voice.close();process.exit(0);});
-await voice.connect();
+await voice.connect({ nativeHandshake: true });

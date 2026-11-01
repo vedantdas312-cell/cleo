@@ -13,6 +13,44 @@ class Session extends EventEmitter {
 }
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
+test('native startup probes the actual renderer before connecting, without inventing availability on older apps', async () => {
+  for (const [receipt, status] of [[{ protocolVersion: 1, sketch: 'ready', buildID: '0123456789abcdef' }, 'ready'],
+    [{ protocolVersion: 1, sketch: 'unavailable' }, 'unavailable'], [{ error: 'Unknown action' }, 'unknown']]) {
+    const events = [], reports = [];
+    const voice = new CleoVoice({ apiKey: 'test-only', emit: e => events.push(e), diagnose: e => reports.push(e), Session });
+    let connected = false;
+    voice.session.connect = async () => { connected = true; };
+    try {
+      const connecting = voice.connect({ nativeHandshake: true });
+      assert.equal(connected, false);
+      assert.equal(events[0].action, 'native_capabilities');
+      voice.input({ type: 'result', id: events[0].id, result: receipt });
+      await connecting;
+      assert.equal(connected, true);
+      assert.match(voice.agent.instructions, new RegExp(`renderer is ${status}`));
+      assert.equal(reports.at(-1).sketch, status);
+      assert.ok(voice.agent.tools.some(t => t.name === 'sketch_notepad'));
+    } finally { voice.close(); }
+  }
+});
+
+test('native diagnostics distinguish drawing failures without retaining screen or sketch text', async () => {
+  const events = [], reports = [];
+  const voice = new CleoVoice({ apiKey: 'test-only', emit: e => events.push(e), diagnose: e => reports.push(e), Session });
+  try {
+    const request = voice.request('sketch_notepad', { title: 'private contract' });
+    voice.input({ type: 'result', id: events.at(-1).id, result: { error: 'Invalid or duplicate sketch element.', text: 'private contract' } });
+    await request;
+    assert.equal(reports.at(-1).outcome, 'invalid_element');
+    assert.equal(JSON.stringify(reports).includes('private contract'), false);
+    const second = voice.request('read_notepad', {});
+    voice.input({ type: 'result', id: events.at(-1).id, result: { revision: 2, elements: [{ text: 'private contract' }] } });
+    await second;
+    assert.equal(reports.at(-1).elements, 1);
+    assert.equal(JSON.stringify(reports).includes('private contract'), false);
+  } finally { voice.close(); }
+});
+
 test('older native builds receive one line only; modern builds get requested bounded drawing style', async () => {
   const events = [], voice = new CleoVoice({ apiKey: 'test-only', emit: e => events.push(e), Session });
   try {
@@ -54,6 +92,9 @@ test('voice can retrieve the real shared legal library with voice-specific capab
     assert.equal(result.id, 'cleo-clause-explainer');
     assert.ok(result.references[0].content.length > 100);
     assert.ok(result.boundaries.some(text => text.includes('scrolling and delivery are not connected')));
+    assert.ok(result.boundaries.some(text => text.includes('sketchbook supports drawing')));
+    assert.match(result.references[0].content, /read_notepad then sketch_notepad/);
+    assert.doesNotMatch(result.references[0].content, /visual-capable future client/);
     assert.ok(!result.boundaries.some(text => text.startsWith('Return a checked copy')));
     const rejected = await tool.invoke({}, JSON.stringify({ skill_id: '../../.env' }), { toolCall: { callId: 'skill' } });
     assert.ok(rejected.error);

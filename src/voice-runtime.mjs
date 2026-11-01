@@ -59,7 +59,9 @@ export class CleoVoice {
         this.turns.pending.delete(args.id); return this.reviews.cancel(args.id);
       })
     ];
-    this.session = new Session(new RealtimeAgent({ name: 'Cleo', instructions: cleoVoiceInstructions, tools }), {
+    this.toolNames = new Set(tools.map(t => t.name));
+    this.agent = new RealtimeAgent({ name: 'Cleo', instructions: cleoVoiceInstructions, tools });
+    this.session = new Session(this.agent, {
       transport: 'websocket', model: 'gpt-realtime-2.1', tracingDisabled: true, historyStoreAudio: false,
       config: { outputModalities: ['audio'], audio: {
         input: { format: { type: 'audio/pcm', rate: 24000 }, noiseReduction: { type: 'near_field' },
@@ -81,7 +83,17 @@ export class CleoVoice {
     this.session.on('error', () => this.fail('Voice connection failed. Press Control-C to retry.'));
     this.apiKey = apiKey;
   }
-  async connect() {
+  async connect({ nativeHandshake = false } = {}) {
+    if (nativeHandshake) {
+      const native = await this.request('native_capabilities', {});
+      if (this.closed) return;
+      const sketch = native.protocolVersion === 1 && ['ready', 'unavailable'].includes(native.sketch) ? native.sketch : 'unknown';
+      this.diagnose({ event: 'native_capabilities', sketch,
+        buildID: /^[a-f0-9]{16}$/.test(native.buildID ?? '') ? native.buildID : 'legacy' });
+      this.agent.instructions = `${cleoVoiceInstructions}\n\nNative startup probe: sketch renderer is ${sketch}. ` +
+        (sketch === 'ready' ? 'The running app has successfully read its real canvas. Use read_notepad and sketch_notepad for sketch requests.' :
+          'Use read_notepad to check the current drawing result before describing its availability. A startup failure does not disable screen tools.');
+    }
     this.deadline = setTimeout(() => this.fail('Voice connection timed out.'), 20000);
     this.limit = setTimeout(() => this.fail('Voice session ended after 10 minutes. Press Control-C to resume.'), 600000);
     try { await this.session.connect({ apiKey: this.apiKey }); }
@@ -91,8 +103,10 @@ export class CleoVoice {
     if (this.closed || this.pending.size >= 8) return Promise.resolve({ error: 'Native action unavailable.' });
     const id = randomUUID();
     return new Promise(resolve => {
-      const timer = setTimeout(() => { this.pending.delete(id); resolve({ error: 'Native action timed out.' }); }, 7000);
-      this.pending.set(id, { resolve, timer }); this.emit({ type: 'action', id, action, args, epoch: this.epoch });
+      const timer = setTimeout(() => { this.pending.delete(id); this.diagnose({ event: 'native_result', action, outcome: 'timeout' }); resolve({ error: 'Native action timed out.' }); }, 7000);
+      this.pending.set(id, { resolve, timer, action });
+      this.diagnose({ event: 'native_request', action });
+      this.emit({ type: 'action', id, action, args, epoch: this.epoch });
     });
   }
   async mark(args) {
@@ -124,7 +138,24 @@ export class CleoVoice {
       }
     } else if (message.type === 'result') {
       const pending = this.pending.get(message.id);
-      if (pending) { clearTimeout(pending.timer); this.pending.delete(message.id); pending.resolve(message.result); }
+      if (pending) {
+        clearTimeout(pending.timer); this.pending.delete(message.id);
+        const errors = new Map([
+          ['Notepad renderer unavailable', 'renderer_unavailable'], ['Notepad is still loading', 'renderer_loading'],
+          ['Unknown action', 'unsupported_action'], ['Turn interrupted', 'interrupted'],
+          ['Notepad did not return a drawing receipt', 'invalid_receipt'],
+          ['Notepad changed; read it again before updating.', 'stale_revision'],
+          ['A sketch is already queued or drawing. Read the notepad before updating.', 'drawing_busy'],
+          ['Invalid sketch update.', 'invalid_plan'], ['Invalid or duplicate sketch element.', 'invalid_element'],
+          ['No clear space for this diagram. Use fewer, shorter labels or ask to start a new sketch.', 'layout_full'],
+          ['Screen access unavailable. Do not claim to see the clause.', 'screen_unavailable']
+        ]);
+        this.diagnose({ event: 'native_result', action: pending.action,
+          outcome: message.result?.error ? errors.get(message.result.error) ?? 'error' : 'ok',
+          ...(Array.isArray(message.result?.elements) ? { elements: message.result.elements.length, revision: message.result.revision } : {}),
+          ...(Number.isInteger(message.result?.queuedCount) ? { queuedCount: message.result.queuedCount } : {}) });
+        pending.resolve(message.result);
+      }
     } else if (message.type === 'playback_started') this.turns.playbackStarted(message.id);
     else if (message.type === 'playback_finished') { this.turns.playbackFinished(message.id); this.deliver(); }
     else if (message.type === 'stop') this.close();
@@ -136,6 +167,7 @@ export class CleoVoice {
       this.diagnose({ event: event.type, ...(event.type === 'response.done' ? { status: event.response?.status, audio: this.audio.has(event.response.id) } : {}) });
     }
     if (event.type === 'session.updated' && !this.ready) {
+      this.diagnose({ event: 'session_tools', tools: (event.session?.tools ?? []).map(t => t.name).filter(name => this.toolNames.has(name)) });
       this.ready = true; clearTimeout(this.deadline); this.emit({ type: 'ready' });
     } else if (event.type === 'input_audio_buffer.speech_started') {
       this.epoch++; this.calls.clear(); this.audio.clear(); this.audioSeconds.clear(); this.turns.speechStarted(event.item_id);
@@ -154,6 +186,7 @@ export class CleoVoice {
       }).catch(() => this.fail('Could not read the current clause.'));
     } else if (event.type === 'response.created') this.turns.responseStarted(event.response.id);
     else if (event.type === 'response.output_item.added' && event.item?.type === 'function_call') {
+      this.diagnose({ event: 'tool_called', tool: this.toolNames.has(event.item.name) ? event.item.name : 'unknown' });
       if (this.turns.responses.has(event.response_id)) this.calls.set(event.item.call_id, this.epoch);
     } else if (event.type === 'response.done') {
       const id = event.response.id, hasAudio = this.audio.delete(id);

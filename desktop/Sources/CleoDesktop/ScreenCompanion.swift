@@ -78,7 +78,7 @@ final class ScreenCompanion {
         stop(); bot.show()
         voiceScreen.isCurrent = { [weak self] epoch in self?.voice.isCurrent(epoch) == true }
         voice.onAction = { [weak self] action, args, epoch in
-            guard let self, ["read_notepad", "sketch_notepad"].contains(action) else {
+            guard let self, ["native_capabilities", "read_notepad", "sketch_notepad"].contains(action) else {
                 return ["error": "This fixture-only acceptance run does not read the screen or mark documents."]
             }
             return await self.voiceScreen.perform(action, args: args, epoch: epoch)
