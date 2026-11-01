@@ -4,12 +4,14 @@ import { VoiceTurns } from './voice-turns.mjs';
 import { VoiceReviews, reviewWithOpenAI } from './voice-review.mjs';
 import { cleoVoiceInstructions } from './voice-policy.mjs';
 import { LegalSkillLibrary } from './legal-skills.ts';
+import { sketchProperties } from './notepad-tool.mjs';
 
 const string = { type: 'string' };
 const schema = properties => ({ type: 'object', properties, required: Object.keys(properties), additionalProperties: false });
 
 export class CleoVoice {
   turns = new VoiceTurns(); pending = new Map(); calls = new Map(); audio = new Set();
+  audioSeconds = new Map();
   epoch = 0; ready = false; closed = false; snapshot = null; reading = Promise.resolve(null);
   constructor({ apiKey, emit, diagnose = () => {}, Session = RealtimeSession, review = reviewWithOpenAI, skills = new LegalSkillLibrary() }) {
     setSensitiveDataLoggingEnabled(false);
@@ -37,11 +39,14 @@ export class CleoVoice {
       make('refresh_screen', 'Read the current visible clause. No document edits.', {}, async () => {
         this.snapshot = await this.request('refresh_screen', {}); return this.snapshot;
       }),
-      make('mark_passage', 'Glide to and circle or underline a compact passage, normally 1-3 exact visible lines. Older installed builds support one circled line only; the receipt reports any fallback.',
+      make('mark_passage', 'Glide to exact visible wording. Use highlight for short phrases or selection for a screenshot-style box around a whole sentence, including wrapped lines. Copy quote verbatim, joining OCR line breaks with spaces. Supply all its line IDs; missing or ambiguous wording is rejected.',
         { snapshotID: string, lineIDs: { type: 'array', items: string, minItems: 1, maxItems: 6 },
-          style: { type: 'string', enum: ['circle', 'underline'] } }, args => this.mark(args)),
-      make('show_notepad', 'Display a concise explanation with up to four linked diagram labels. Text only; no code or HTML.',
-        { title: string, body: string, steps: { type: 'array', items: string, maxItems: 4 } }, args => this.request('show_notepad', args)),
+          quote: { type: 'string', minLength: 1, maxLength: 1000 },
+          style: { type: 'string', enum: ['selection', 'highlight', 'circle', 'underline'] } }, args => this.mark(args)),
+      make('read_notepad', 'Read the real sketchbook revision and completed objects before editing it. Queued is not yet drawn.',
+        {}, () => this.request('read_notepad', {})),
+      make('sketch_notepad', 'Queue an actual animated sketch in the floating notepad. Drawing starts with your next spoken reply. Append preserves the conversation drawing; replace only for a fresh topic or requested reset. Supply only bounded geometry and text.',
+        sketchProperties, args => this.request('sketch_notepad', args)),
       make('review_clause', 'Start a deeper read-only review of selected clause lines using the shared risk workflow and up to two applicable specialist skill IDs. Include known party/objective in question. Returns an accepted task ID.',
         { question: string, lineIDs: { type: 'array', items: string, minItems: 1, maxItems: 12 },
           skillIDs: { type: 'array', items: string, maxItems: 2 } }, args => {
@@ -69,6 +74,7 @@ export class CleoVoice {
     this.session.on('audio', event => {
       if (!this.turns.audioQueued(event.responseId)) return;
       this.audio.add(event.responseId);
+      this.audioSeconds.set(event.responseId, (this.audioSeconds.get(event.responseId) ?? 0) + event.data.byteLength / 48000);
       this.emit({ type: 'audio', id: event.responseId, data: Buffer.from(event.data).toString('base64') });
     });
     this.session.on('audio_interrupted', () => this.emit({ type: 'interrupt' }));
@@ -96,6 +102,8 @@ export class CleoVoice {
     // Keep the permission-granted development binary useful while native upgrades
     // are staged. It unions rectangles, so never pass it multiple lines.
     const modern = this.snapshot.markStyles?.includes(args.style);
+    if (args.quote && !this.snapshot.exactPhraseMarks) return { error: 'This installed build cannot mark exact words yet. Do not substitute a large line box.' };
+    if (args.quote && !modern) return { error: 'The installed build does not support that marking style. Do not claim it was highlighted.' };
     const forwarded = modern ? args : { ...args, lineIDs: args.lineIDs.slice(0, 1), style: 'circle' };
     const result = await this.request('mark_passage', forwarded);
     return result.ok && !modern ? { ...result, markedLineIDs: forwarded.lineIDs, style: 'circle',
@@ -130,7 +138,7 @@ export class CleoVoice {
     if (event.type === 'session.updated' && !this.ready) {
       this.ready = true; clearTimeout(this.deadline); this.emit({ type: 'ready' });
     } else if (event.type === 'input_audio_buffer.speech_started') {
-      this.epoch++; this.calls.clear(); this.audio.clear(); this.turns.speechStarted(event.item_id);
+      this.epoch++; this.calls.clear(); this.audio.clear(); this.audioSeconds.clear(); this.turns.speechStarted(event.item_id);
       this.emit({ type: 'speech_started', epoch: this.epoch });
       this.reading = this.request('refresh_screen', {});
     } else if (event.type === 'input_audio_buffer.speech_stopped') {
@@ -151,7 +159,8 @@ export class CleoVoice {
       const id = event.response.id, hasAudio = this.audio.delete(id);
       const followUp = event.response.output?.some(item => item.type === 'function_call') ?? false;
       this.turns.responseDone(id, hasAudio, followUp);
-      if (hasAudio) this.emit({ type: 'audio_done', id, awaitsToolFollowUp: followUp });
+      if (hasAudio) this.emit({ type: 'audio_done', id, durationSeconds: this.audioSeconds.get(id) ?? 0, awaitsToolFollowUp: followUp });
+      this.audioSeconds.delete(id);
       this.deliver();
     }
   }

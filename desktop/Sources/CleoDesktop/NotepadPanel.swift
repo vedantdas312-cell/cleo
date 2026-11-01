@@ -1,35 +1,40 @@
 import AppKit
 import SwiftUI
+import WebKit
 import CleoPresentation
 
 @MainActor
 final class NotepadState: ObservableObject {
+    // Screen observations are internal grounding; they are not another UI tab.
     @Published var lines: [PassageLine] = []
     @Published var isCurrent = false
-    @Published var notice = "Summon Cleo and hover over text."
-    @Published var explanationTitle = ""
-    @Published var explanation = ""
-    @Published var steps: [String] = []
+    @Published var notice = ""
     @Published var voiceActive = false
 }
 
 @MainActor
 final class NotepadPanel {
     let state = NotepadState()
+    let sketch = SketchCanvas(root: Bundle.main.object(forInfoDictionaryKey: "CleoWorkspace") as? String ?? FileManager.default.currentDirectoryPath)
     private let window: NSPanel
-    var onPoint: (Int) -> Void = { _ in }
 
     init() {
-        window = NSPanel(contentRect: CGRect(x: 0, y: 0, width: 390, height: 430),
-                         styleMask: [.titled, .closable, .resizable, .utilityWindow], backing: .buffered, defer: false)
-        window.title = "Cleo · Notepad"
-        window.minSize = CGSize(width: 350, height: 330)
+        window = NSPanel(contentRect: CGRect(x: 0, y: 0, width: 470, height: 620),
+                         styleMask: [.titled, .closable, .resizable, .fullSizeContentView, .nonactivatingPanel], backing: .buffered, defer: false)
+        window.title = "Cleo · Sketchbook"
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        for button in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
+            window.standardWindowButton(button)?.isHidden = true
+        }
+        window.minSize = CGSize(width: 390, height: 470)
         window.isFloatingPanel = true
+        window.isMovableByWindowBackground = true
         window.level = .floating
         window.hidesOnDeactivate = false
         window.isReleasedWhenClosed = false
         window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-        window.contentView = NSHostingView(rootView: NotepadView(state: state, point: { [weak self] in self?.onPoint($0) })
+        window.contentView = NSHostingView(rootView: NotepadView(sketch: sketch, close: { [weak self] in self?.hide() })
             .preferredColorScheme(.light))
     }
 
@@ -43,74 +48,33 @@ final class NotepadPanel {
         else { window.orderFrontRegardless() }
     }
 
-    func hide() { window.orderOut(nil) }
+    func hide() {
+        window.orderOut(nil)
+        Task { await sketch.call("pause") }
+    }
     var frame: CGRect? { window.isVisible ? window.frame : nil }
 }
 
-private struct NotepadView: View {
-    @ObservedObject var state: NotepadState
-    let point: (Int) -> Void
-    @State private var tab = 0
+private struct SketchCanvasView: NSViewRepresentable {
+    let sketch: SketchCanvas
+    func makeNSView(context: Context) -> WKWebView { sketch.view }
+    func updateNSView(_ view: WKWebView, context: Context) {}
+}
 
+private struct NotepadView: View {
+    let sketch: SketchCanvas
+    let close: () -> Void
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Picker("Notepad content", selection: $tab) {
-                Text("Passage").tag(0)
-                Text("Drawing demo").tag(1)
-                if !state.explanation.isEmpty { Text("Explanation").tag(2) }
-            }.pickerStyle(.segmented)
-            if tab == 0 {
-                Text(state.notice).font(.callout).foregroundStyle(.secondary)
-                if state.lines.isEmpty {
-                    Spacer()
-                    Image(systemName: "cursorarrow").font(.largeTitle).foregroundStyle(.secondary)
-                    Text("Words under your cursor appear here.").font(.headline)
-                    Text(state.voiceActive ? "Visible text is shared with OpenAI while you talk." : "Read locally from the screen. Nothing is uploaded or edited.")
-                        .font(.callout).foregroundStyle(.secondary)
-                    Spacer()
-                } else {
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 12) {
-                            ForEach(Array(state.lines.enumerated()), id: \.offset) { index, line in
-                                HStack(alignment: .top, spacing: 10) {
-                                    Text(line.text).font(.system(size: 14)).textSelection(.enabled)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                    Button { point(index) } label: { Image(systemName: "scope") }
-                                        .help("Point to line \(index + 1)")
-                                        .accessibilityLabel("Point to line \(index + 1)")
-                                        .disabled(!state.isCurrent)
-                                }
-                                Divider()
-                            }
-                        }
-                    }
-                }
-            } else if tab == 1 {
-                Text("A small space for visual explanations").font(.headline)
-                SketchDemo()
-                Text("Local drawing demo · sample geometry, not an AI review. Drag the diagram to rotate it.")
-                    .font(.caption).foregroundStyle(.secondary)
-            } else {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 18) {
-                        Text(state.explanationTitle).font(.title2.bold())
-                        Text(state.explanation).font(.system(size: 15)).textSelection(.enabled)
-                        ForEach(Array(state.steps.enumerated()), id: \.offset) { index, step in
-                            if index > 0 { Image(systemName: "arrow.down").foregroundStyle(.secondary).padding(.leading, 18) }
-                            Text(step).font(.system(size: 14, weight: .medium))
-                                .padding(14).frame(maxWidth: .infinity, alignment: .leading)
-                                .background(Color.mint.opacity(0.14), in: RoundedRectangle(cornerRadius: 12))
-                        }
-                    }.frame(maxWidth: .infinity, alignment: .leading)
-                }
-            }
-            Divider()
-            Text(state.voiceActive ? "AI voice · OpenAI · No document changes" : "Mic off · No document changes")
-                .font(.caption).foregroundStyle(.secondary)
+        VStack(spacing: 0) {
+            HStack {
+                Text("Cleo").font(.system(size: 13, weight: .medium)).foregroundStyle(.secondary)
+                Spacer()
+                Button(action: close) { Image(systemName: "xmark").font(.system(size: 14, weight: .semibold)).frame(width: 30, height: 30) }
+                    .buttonStyle(.plain).accessibilityLabel("Close sketchbook").help("Close sketchbook")
+            }.padding(.horizontal, 18).padding(.top, 12)
+            SketchCanvasView(sketch: sketch)
         }
-        .padding(18)
+        .background(Color(red: 0.988, green: 0.98, blue: 0.957))
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color(red: 0.98, green: 0.97, blue: 0.94))
-        .onChange(of: state.explanation) { _ in tab = 2 }
     }
 }

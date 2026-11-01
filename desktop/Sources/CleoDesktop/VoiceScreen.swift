@@ -13,34 +13,70 @@ final class VoiceScreen {
     private var region: CGRect?
     private var anchor: CGPoint?
     private var signature: FrameSignature?
+    private var watch: Task<Void, Never>?
     var isCurrent: (Int) -> Bool = { _ in false }
 
     init(bot: BotPanel, ink: ScreenInk, notepad: NotepadPanel) {
         self.bot = bot; self.ink = ink; self.notepad = notepad
     }
-    func invalidate() { id = UUID(); lines = []; signature = nil; ink.clear(); bot.cancelMotion() }
-    func interrupt() { ink.clear(); bot.cancelMotion() }
-    func clear() { invalidate(); surface = nil; region = nil; anchor = nil }
+    func invalidate() { watch?.cancel(); watch = nil; id = UUID(); lines = []; signature = nil; ink.clear(); bot.cancelMotion() }
+    func interrupt() {
+        watch?.cancel(); watch = nil
+        ink.clear(); bot.cancelMotion()
+        Task { await notepad.sketch.call("pause") }
+    }
+    func clear() { interrupt(); invalidate(); surface = nil; region = nil; anchor = nil }
+    func playbackStarted(epoch: Int) {
+        guard isCurrent(epoch) else { return }
+        Task { await notepad.sketch.call("begin", payload: ["epoch": epoch]) }
+    }
 
     func perform(_ action: String, args: [String: Any], epoch: Int) async -> [String: Any] {
         guard isCurrent(epoch) else { return ["error": "Turn interrupted"] }
         switch action {
         case "refresh_screen": return await read(epoch: epoch)
         case "mark_passage": return await mark(args, epoch: epoch)
-        case "show_notepad":
-            guard let title = args["title"] as? String, !title.isEmpty, title.count <= 120,
-                  let body = args["body"] as? String, !body.isEmpty, body.count <= 4000,
-                  let steps = args["steps"] as? [String], steps.count <= 4,
-                  steps.allSatisfy({ !$0.isEmpty && $0.count <= 180 }) else { return ["error": "Invalid note"] }
-            notepad.state.explanationTitle = title; notepad.state.explanation = body; notepad.state.steps = steps
+        case "read_notepad":
             notepad.show(on: surface?.screen ?? NSScreen.main, activate: false)
-            return ["ok": true, "displayed": true]
+            var receipt = await notepad.sketch.call("read")
+            receipt["windowVisible"] = notepad.frame != nil
+            return receipt
+        case "sketch_notepad":
+            _ = await notepad.sketch.call("read")
+            guard isCurrent(epoch) else { return ["error": "Turn interrupted"] }
+            var receipt = await notepad.sketch.call("stage", payload: ["patch": args, "epoch": epoch])
+            if receipt["ok"] as? Bool == true {
+                notepad.show(on: surface?.screen ?? NSScreen.main, activate: false)
+            }
+            receipt["windowVisible"] = notepad.frame != nil
+            return receipt
         default: return ["error": "Unknown action"]
         }
     }
 
-    private func read(epoch: Int) async -> [String: Any] {
-        let mouse = NSEvent.mouseLocation
+    // Device acceptance uses an actual separate document window at a known point.
+    // The capture, OCR, freshness checks, glide and ink are the production path.
+    func checkPointing(at point: CGPoint, sentence: Bool = false) async -> [String: Any] {
+        let snapshot = await read(epoch: 0, at: point)
+        guard snapshot["error"] == nil,
+              let index = lines.firstIndex(where: { $0.text.contains("thirty days") }) else {
+            return ["error": snapshot["error"] ?? "Fixture words were not visible"]
+        }
+        if sentence {
+            guard let start = lines.firstIndex(where: { $0.text.contains("Either party") }),
+                  let end = lines.indices.first(where: { $0 >= start && lines[$0].text.hasSuffix("period.") }) else {
+                return ["error": "Wrapped fixture sentence was not visible"]
+            }
+            return await mark(["snapshotID": id.uuidString, "lineIDs": (start...end).map(String.init),
+                "quote": "Either party may end this agreement with thirty days of written notice, provided that all outstanding payment obligations continue during the notice period.",
+                "style": "selection"], epoch: 0)
+        }
+        return await mark(["snapshotID": id.uuidString, "lineIDs": [String(index)],
+                          "quote": "thirty days", "style": "highlight"], epoch: 0)
+    }
+
+    private func read(epoch: Int, at pointOverride: CGPoint? = nil) async -> [String: Any] {
+        let mouse = pointOverride ?? NSEvent.mouseLocation
         let overCleo = bot.frame.contains(mouse) || notepad.frame?.contains(mouse) == true
         // A follow-up over the bot/notepad continues to refer to the prior clause.
         let candidate = overCleo ? surface : HoverSurface.under(mouse)
@@ -59,7 +95,8 @@ final class VoiceScreen {
             notepad.state.lines = found; notepad.state.isCurrent = false
             notepad.state.notice = "Visible text shared with OpenAI for this conversation. OCR may contain errors."
             return ["snapshotID": id.uuidString,
-                    "markStyles": ["circle", "underline"],
+                    "markStyles": ["selection", "highlight", "circle", "underline"],
+                    "exactPhraseMarks": true,
                     "hoveredLineID": PassageGeometry.line(near: point, in: found).map(String.init) ?? "",
                     "lines": found.enumerated().map { ["id": String($0.offset), "text": String($0.element.text.prefix(1000))] }]
         } catch { return ["error": "Screen access unavailable. Do not claim to see the clause."] }
@@ -72,11 +109,14 @@ final class VoiceScreen {
         let indices = ids.compactMap(Int.init)
         guard indices.count == ids.count, Set(indices).count == indices.count,
               indices.allSatisfy({ lines.indices.contains($0) }) else { return ["error": "Unknown or repeated line ID"] }
-        guard let targets = PassageGeometry.markRects(indices.map { lines[$0] }, in: region) else {
-            return ["error": "Choose 1-3 nearby lines from one clause. The selection is too large or crosses separate text blocks."]
+        guard let quote = args["quote"] as? String, !quote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              quote.count <= 1000 else { return ["error": "Provide the exact phrase or sentence to mark from the visible text."] }
+        let selected = indices.map { lines[$0] }
+        guard PassageGeometry.markRects(selected, in: region) != nil else {
+            return ["error": "Select neighboring lines from one sentence or clause, not separate text blocks."]
         }
         let style = args["style"] as? String ?? "circle"
-        guard ["circle", "underline"].contains(style) else { return ["error": "Unknown drawing style"] }
+        guard ["selection", "highlight", "circle", "underline"].contains(style) else { return ["error": "Unknown drawing style"] }
         let token = id
         guard let current = HoverSurface.under(anchor), current.id == surface.id, current.bounds == surface.bounds else {
             invalidate(); return ["error": "Window moved or was covered; refresh_screen first"]
@@ -88,12 +128,21 @@ final class VoiceScreen {
             }
             // Re-read target text as a second check; a coarse image signature alone
             // can miss a small scroll or an edit in a large document window.
-            let fresh = try await Task.detached { try TextRecognition.lines(in: image, region: region) }.value
+            let observation = try await Task.detached {
+                try TextRecognition.passage(in: image, region: region, quote: quote, selectedLines: selected)
+            }.value
+            let fresh = observation.lines
             guard id == token, isCurrent(epoch) else { return ["error": "Turn interrupted"] }
             guard indices.allSatisfy({ index in fresh.contains { line in
                 line.text == lines[index].text && abs(line.bounds.midX - lines[index].bounds.midX) < 3
                     && abs(line.bounds.midY - lines[index].bounds.midY) < 3
             } }) else { invalidate(); return ["error": "Wording moved; refresh_screen first"] }
+            guard observation.matches.count == 1, let targets = observation.matches.first,
+                  !targets.isEmpty, targets.count <= 6, targets.allSatisfy({
+                    PassageGeometry.valid($0) && region.contains($0) && $0.height <= 44
+                  }) else {
+                return ["error": "Wording missing, ambiguous or too large. Copy the exact sentence and its visible line IDs; no mark was drawn."]
+            }
             let target = targets.reduce(CGRect.null) { $0.union($1) }
             let above = CGPoint(x: target.minX - 8, y: target.maxY + 10)
             let position = above.y + 60 <= surface.screen.visibleFrame.maxY ? above : CGPoint(x: target.minX - 8, y: target.minY - 70)
@@ -103,7 +152,27 @@ final class VoiceScreen {
             }
             try await Task.sleep(for: .milliseconds(400))
             guard id == token, isCurrent(epoch) else { return ["error": "Turn interrupted"] }
-            return ["ok": true, "markedLineIDs": ids, "style": style]
+            watch?.cancel()
+            watch = Task { [weak self] in
+                while !Task.isCancelled {
+                    do {
+                        try await Task.sleep(for: .milliseconds(750))
+                        guard let self, self.id == token, self.isCurrent(epoch) else { return }
+                        guard let current = HoverSurface.under(anchor), current.id == surface.id, current.bounds == surface.bounds else {
+                            self.invalidate(); return
+                        }
+                        let frame = try await ScreenPassageCapture.image(region: region, screen: surface.screen)
+                        guard !Task.isCancelled, self.id == token else { return }
+                        guard let next = FrameSignature(image: frame), !next.differs(from: signature) else {
+                            self.invalidate(); return
+                        }
+                    } catch {
+                        guard !Task.isCancelled, let self, self.id == token else { return }
+                        self.invalidate(); return
+                    }
+                }
+            }
+            return ["ok": true, "markedLineIDs": ids, "quote": quote, "style": style]
         } catch { return ["error": "Could not verify screen target"] }
     }
 }

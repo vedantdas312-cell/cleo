@@ -15,6 +15,19 @@ enum ScreenPassageError: LocalizedError {
 }
 
 enum ScreenPassageCapture {
+    @MainActor static func fixturePoint() async throws -> CGPoint {
+        let windows = try await content().windows
+        guard let primary = NSScreen.screens.first,
+              let window = windows.first(where: { $0.title == "Cleo — synthetic agreement for pointing check" }) else {
+            throw NSError(domain: "CleoFixture", code: 1, userInfo: [NSLocalizedDescriptionKey: "Example agreement is missing from shareable windows"])
+        }
+        let point = CGPoint(x: window.frame.midX, y: primary.frame.maxY-window.frame.midY)
+        let front = HoverSurface.under(point)
+        guard front?.id == window.windowID else {
+            throw NSError(domain: "CleoFixture", code: 2, userInfo: [NSLocalizedDescriptionKey: "Example agreement is covered (expected \(window.windowID), front \(front?.id ?? 0))"])
+        }
+        return point
+    }
     // Like Clicky's capture utility, ask ScreenCaptureKit itself. The older CG
     // preflight flag can disagree with the actual capture API after development rebuilds.
     @MainActor static func checkAccess() async throws {

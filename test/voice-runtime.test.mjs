@@ -24,6 +24,17 @@ test('older native builds receive one line only; modern builds get requested bou
     voice.input({ type: 'result', id: action.id, result: { ok: true } });
     assert.equal((await old).style, 'circle');
     voice.snapshot.markStyles = ['circle', 'underline'];
+    const before=events.length;
+    assert.match((await voice.mark({snapshotID:'s',lineIDs:['0'],quote:'sixty days',style:'circle'})).error,/cannot mark exact words/);
+    assert.equal(events.length,before,'Older native builds must not broaden an exact phrase into a full line');
+    voice.snapshot.exactPhraseMarks = true;
+    assert.match((await voice.mark({snapshotID:'s',lineIDs:['0'],quote:'sixty days',style:'highlight'})).error,/does not support/);
+    voice.snapshot.markStyles.push('highlight');
+    const highlighted=voice.mark({snapshotID:'s',lineIDs:['0'],quote:'sixty days',style:'highlight'});
+    const highlight=events.at(-1);
+    assert.equal(highlight.args.quote,'sixty days');assert.equal(highlight.args.style,'highlight');
+    voice.input({type:'result',id:highlight.id,result:{ok:true,quote:'sixty days',style:'highlight'}});
+    assert.equal((await highlighted).style,'highlight');
     const modern = voice.mark({ snapshotID: 's', lineIDs: ['0', '9'], style: 'underline' });
     const next = events.at(-1);
     assert.deepEqual(next.args.lineIDs, ['0', '9']);

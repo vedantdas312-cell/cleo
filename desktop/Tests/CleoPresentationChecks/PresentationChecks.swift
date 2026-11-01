@@ -71,6 +71,31 @@ func presentationChecks() async throws {
     let lines = try await Task.detached { try TextRecognition.lines(in: image, region: region) }.value
     precondition(lines.contains(where: { $0.text.contains("Notice is sixty days.") }), "Real Vision recognition did not return the fixture")
     precondition(lines.allSatisfy { region.contains($0.bounds) }, "OCR bounds escaped selected region")
+    let quoted = try await Task.detached { try TextRecognition.lines(in: image, region: region, quote: "sixty days") }.value
+    let quotedLine = quoted.first { $0.text.contains("sixty days") }!
+    precondition(quotedLine.quoteBounds.count == 1)
+    let phrase = quotedLine.quoteBounds[0]
+    precondition(phrase.width < quotedLine.bounds.width * 0.7 && phrase.minX > quotedLine.bounds.minX,
+                 "Exact phrase marks must exclude preceding words, not reuse the full OCR line")
+    let missing = try TextRecognition.lines(in: image, region: region, quote: "ninety days")
+    precondition(missing.allSatisfy { $0.quoteBounds.isEmpty }, "Never guess bounds for missing words")
+    let repeated = try TextRecognition.lines(in: makeTextImage("days and days"), region: region, quote: "days")
+    precondition(repeated.flatMap(\.quoteBounds).count == 2, "Repeated phrases must remain ambiguous")
+    let wrappedImage = makeTextImage("Notice is sixty days.\nPayment continues meanwhile.")
+    let wrappedLines = try TextRecognition.lines(in: wrappedImage, region: region)
+    let sentence = try TextRecognition.passage(in: wrappedImage, region: region,
+        quote: "sixty days. Payment continues", selectedLines: wrappedLines)
+    precondition(sentence.matches.count == 1 && sentence.matches[0].count == 2,
+                 "A sentence crossing OCR lines must retain two actual word fragments")
+    precondition(sentence.matches[0][0].width < wrappedLines[0].bounds.width)
+    precondition(sentence.matches[0][1].width < wrappedLines[1].bounds.width)
+    let wrongSentence = try TextRecognition.passage(in: wrappedImage, region: region,
+        quote: "sixty days. Payment ends", selectedLines: wrappedLines)
+    precondition(wrongSentence.matches.isEmpty, "Do not guess a match for altered sentence wording")
+    let duplicateImage = makeTextImage("days and days")
+    let duplicateLines = try TextRecognition.lines(in: duplicateImage, region: region)
+    let duplicate = try TextRecognition.passage(in: duplicateImage, region: region, quote: "days", selectedLines: duplicateLines)
+    precondition(duplicate.matches.count == 2, "Ambiguous sentence matches must be rejected")
     let original = FrameSignature(image: image)!
     precondition(!original.differs(from: FrameSignature(image: image)!))
     precondition(original.differs(from: FrameSignature(image: makeTextImage("Payment is thirty days."))!), "Changed screen text must invalidate its anchor")

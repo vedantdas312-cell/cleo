@@ -11,24 +11,28 @@ final class VoiceBridge {
     private var audio: VoiceAudio?
     private var generation = UUID()
     private var epoch = 0
+    private var microphoneEnabled = true
     private let writes = DispatchQueue(label: "dev.vdfrz.cleo.voice-input")
     private let logger = Logger(subsystem: "dev.vdfrz.cleo.source-preview", category: "voice-audio")
     var onState: (String) -> Void = { _ in }
     var onSpeech: () -> Void = {}
     var onEnded: () -> Void = {}
+    var onPlaybackStart: (Int) -> Void = { _ in }
+    var onSpeechDuration: (Double) -> Void = { _ in }
     var onAction: (String, [String: Any], Int) async -> [String: Any] = { _, _, _ in ["error": "Unavailable"] }
     var isActive: Bool { process != nil }
     func isCurrent(_ value: Int) -> Bool { isActive && epoch == value }
 
-    func start() {
+    func start(acceptanceCheck: Bool = false) {
         stop()
+        microphoneEnabled = !acceptanceCheck
         guard let node = Bundle.main.object(forInfoDictionaryKey: "CleoNodeExecutable") as? String,
               let root = Bundle.main.object(forInfoDictionaryKey: "CleoWorkspace") as? String else {
             onState("Voice needs a development build · mic off"); return
         }
         let child = Process(), stdin = Pipe(), stdout = Pipe()
         child.executableURL = URL(fileURLWithPath: node)
-        child.arguments = [root + "/scripts/voice-sidecar.mjs"]
+        child.arguments = [root + (acceptanceCheck ? "/scripts/notepad-live-check.mjs" : "/scripts/voice-sidecar.mjs")]
         child.currentDirectoryURL = URL(fileURLWithPath: root)
         child.environment = ["PATH": "/usr/bin:/bin", "HOME": NSHomeDirectory()]
         child.standardInput = stdin; child.standardOutput = stdout
@@ -66,19 +70,20 @@ final class VoiceBridge {
         switch message["type"] as? String {
         case "ready":
             let token = generation
-            onState("Allow microphone access…")
+            onState(microphoneEnabled ? "Allow microphone access…" : "Sketch check · mic off")
             Task { [weak self] in
-                let allowed = await AVCaptureDevice.requestAccess(for: .audio)
+                let allowed = self?.microphoneEnabled == false ? true : await AVCaptureDevice.requestAccess(for: .audio)
                 guard let self, self.generation == token else { return }
                 guard allowed else { self.onState("Microphone access needed"); self.stop(); return }
                 let audio = VoiceAudio()
                 audio.onInput = { [weak self] data in self?.send(["type": "audio", "data": data.base64EncodedString()]) }
                 audio.onPlayback = { [weak self] id, started in
+                    if started, let self { self.onPlaybackStart(self.epoch) }
                     self?.send(["type": started ? "playback_started" : "playback_finished", "id": id])
-                    self?.onState(started ? "Cleo speaking · mic on" : "Listening · mic on")
+                    self?.onState(started ? "Cleo speaking" : (self?.microphoneEnabled == true ? "Listening · mic on" : "Sketch check · mic off"))
                 }
                 self.audio = audio
-                do { try audio.start(); self.onState("Listening · mic on") }
+                do { try audio.start(captureInput: self.microphoneEnabled); self.onState(self.microphoneEnabled ? "Listening · mic on" : "Sketch check · mic off") }
                 catch {
                     let failure = error as NSError
                     self.logger.error("Audio startup failed; domain \(failure.domain, privacy: .public), code \(failure.code)")
@@ -89,11 +94,13 @@ final class VoiceBridge {
             epoch = message["epoch"] as? Int ?? epoch + 1
             audio?.interrupt(); onSpeech(); onState("Listening · mic on")
         case "speech_stopped": onState("Thinking · mic on")
-        case "interrupt": audio?.interrupt()
+        case "interrupt": audio?.interrupt(); onSpeech()
         case "audio":
             if let id = message["id"] as? String, let encoded = message["data"] as? String,
                let data = Data(base64Encoded: encoded) { audio?.enqueue(data, id: id) }
-        case "audio_done": if let id = message["id"] as? String { audio?.generationDone(id) }
+        case "audio_done":
+            if let seconds = message["durationSeconds"] as? Double { onSpeechDuration(seconds) }
+            if let id = message["id"] as? String { audio?.generationDone(id) }
         case "action":
             guard let id = message["id"] as? String, let action = message["action"] as? String,
                   let args = message["args"] as? [String: Any], let turn = message["epoch"] as? Int else { return }

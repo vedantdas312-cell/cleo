@@ -3,7 +3,10 @@ import Foundation
 public struct PassageLine: Equatable, Sendable {
     public let text: String
     public let bounds: CGRect
-    public init(text: String, bounds: CGRect) { self.text = text; self.bounds = bounds }
+    public let quoteBounds: [CGRect]
+    public init(text: String, bounds: CGRect, quoteBounds: [CGRect] = []) {
+        self.text = text; self.bounds = bounds; self.quoteBounds = quoteBounds
+    }
 }
 
 public enum PassageGeometry {

@@ -42,6 +42,77 @@ Cross-checked the public MIT Clicky implementation at the existing pinned commit
 
 ## Runtime boundaries
 
+### Persistent spoken sketchbook and exact passages (1 November, installed locally)
+
+The Passage/Explanation panels and canned SketchDemo are retired. The only notepad content is the
+paper canvas, with a visible native close button. Closing pauses unfinished strokes; completed
+objects survive closing, reopening and subsequent spoken turns within the running app.
+
+The renderer is original Cleo code. The supplied HeyClicky REA report's sections 2.3–2.5 inform
+incremental drawing, speech pacing and stable hand-drawn paths. The public MIT Clicky
+`OverlayWindow.swift` at the pinned commit was re-read for navigation/following separation and
+screen coordinate transforms. Its README explicitly distinguishes this old open-source app
+from the newer private HeyClicky implementation. No recovered proprietary code was imported.
+
+The model submits a revision-checked append/replace plan, never executable code. Layout fits
+labels inside boxes, separates overlapping nodes, preserves existing nodes, and connects node
+edges with paths checked against intervening text boxes. Freehand strokes crossing boxes are
+rejected. At most 16 incoming objects and 48 retained objects are allowed. Interruptions discard
+queued/unfinished marks; stale animation callbacks cannot restore them. The local page has no
+network access under its content security policy.
+
+`mark_passage` requires verbatim wording. Fresh Vision recognition uses
+`VNRecognizedText.boundingBox(for:)` to locate each fragment, including sentences wrapping across
+up to six neighboring lines. Whitespace can vary across line breaks; wording and punctuation
+must match. Missing, repeated, disjoint or oversized targets are rejected. Window identity,
+image freshness and line-position checks remain. A running frame check clears marks if the
+screen changes after placement; the independent sketchbook remains. Older native builds cannot
+fulfill exact-phrase requests and no longer substitute a whole-line box.
+
+Short phrases support translucent yellow highlighting, circles and underlines. Whole sentences
+support `selection`: a faint mint tint and dashed frame that grows from the upper-left with a
+small moving drag marker. It does not dim the surrounding desktop or intercept mouse clicks.
+This original native implementation follows the observed `frame` behavior documented around
+line 207 of the supplied `decompiled/javascript/clicky-draw-pieces.js`; `spotlight` at line 636
+is a separate effect and is not used. No recovered implementation code was copied.
+
+Device evidence: the staged app ran real OpenAI replies through the native speaker and actual
+WKWebView, drew a notice timeline, then added a red payment annotation while preserving the
+original objects. The latest inspected run retained seven original objects and ended with ten.
+The screenshot at `output/notepad-proof/live-followup.png` shows labels inside their boxes and
+connectors routed around the labels. This fixture run uses neither microphone nor screen capture;
+it does not prove the complete live hover/speak flow. A final native sketch run also confirmed
+automatic window visibility on both turns, retaining six objects and ending with eight. The user
+accepted the sketch design. Separate phrase tests use real Vision OCR, including missing,
+repeated and cross-line matches. The native `--pointing-live-check` uses a separate
+`--document-fixture` window, real ScreenCaptureKit and the production marking path, without any
+API call. The user confirmed a tight yellow mark around “thirty days,” then confirmed the
+selection frame around the complete three-line sentence with the heading/footer excluded.
+The latter run used `--sentence-selection-check`; its native receipt names line IDs 3, 4 and 5.
+The test waits for its example window to be in front; an occluded fixture is not treated as a
+target. Computer Use cannot operate Codex itself, so the user minimized the covering chat.
+
+All 75 Node tests, TypeScript, JavaScript syntax checks, Swift compilation, real Vision matching
+and native audio conversion checks passed. Separate live model/tool tests selected the correct
+exact-phrase highlight and full-sentence selection, loaded legal guidance and queued a sketch.
+Their spoken responses were 36 and 49 words respectively. Those provider tests simulate native
+receipts; the native device tests above establish the actual rendering separately.
+
+`node scripts/build-notepad.mjs` regenerates the local renderer bundle. Renderer/prompt edits
+need a reload or new session, not a new native signature. Native builds optionally read the
+ignored `.local/desktop-signing.json` containing an installed identity hash; once configured,
+missing identities or an attempted ad-hoc override stop the build before replacing Cleo.
+Xcode 26.6 and a free Personal Team Apple Development identity are configured. The original
+certificate lacked its private key; a separate user-password-protected Cleo keychain and Xcode
+automatic signing produced a valid identity. The original default login keychain was restored
+after setup; existing keychains were not reset. No paid membership was purchased.
+The final app at `output/Cleo.app` is certificate-signed. Verification compared different
+code hashes with an identical designated requirement, then successfully captured and marked
+the real three-line sentence after further signed updates without refreshing Screen Recording.
+This verifies this Mac's update path, not a guarantee against expiry, key loss or OS privacy
+changes. Local signing configuration and all credentials stay ignored. GitHub synchronization
+and publication remain blocked by expired CLI authentication and connector repository access.
+
 ### Concise legal explanations and precise marks (1 November)
 
 The user confirmed working voice and screen outlines, while reporting verbose speech, missing notepad use and occasional oversized circles. The voice policy now leads with a short answer, calls for a notepad on initial clause explanations, avoids spoken preambles for quick tools, and distinguishes wording, practical effects and proposed changes. It targets 20–40 spoken words unless more depth is requested.
@@ -60,6 +131,6 @@ Prompt/runtime/reference changes require a new voice session, not a native rebui
 - The official OpenAI SDK owns the Realtime connection, tool invocation and audio protocol. Current voice is Marin. Qwen's imported modules own turn correlation and the announcement window; Cleo adds a bounded result queue and native playback receipts.
 - The microphone starts only after an explicit Control-C/menu action and a configured connection. Stop, dismiss, process failure and the ten-minute session limit end it. Speech interruption stops output while the microphone remains available for the next turn.
 - At speech start, Cleo reads the visible window under the pointer, excluding its own windows and cursor. At most 80 OCR lines (each truncated to 1,000 characters) are sent as text to OpenAI. Images stay in local memory. Native marking rechecks window identity, image signature and target text/bounds; the model never chooses raw coordinates.
-- The notepad renders bounded text and up to four connected explanation steps. It does not execute generated HTML, JavaScript or drawing code. Freehand illustrations, generated 3D animation and word-by-word speech-synchronized drawing are not implemented.
+- The notepad is a persistent SVG sketchbook in a local WKWebView. `read_notepad` opens it automatically; `sketch_notepad` queues bounded labels, boxes, ellipses, arrows and strokes. Native speaker start releases the sketch and actual generated audio duration paces remaining objects. This is response-level pacing, not phoneme/word alignment. 3D animation is not implemented. No model-generated HTML or JavaScript is executed.
 - Longer reviews use OpenAI Responses (`gpt-4.1`, `store:false`) on the existing excerpt, with a 60-second timeout. Up to eight session-local jobs can be accepted. They are not persistent Maritime jobs: ending the voice session cancels outstanding work. Keiki/iMessage and document editing remain separate.
 - Credentials come from ignored, owner-readable `.local/voice.env`, or `CLEO_VOICE_ENV` for standalone scripts. They are never embedded in the app or Git. Sensitive SDK logging and provider error details are suppressed. This development app requires its checkout, dependencies and configured Node executable to remain in place.

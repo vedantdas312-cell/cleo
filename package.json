@@ -17,7 +17,8 @@
     "docs:apply": "node scripts/docs-apply.mjs",
     "athena:ask": "node scripts/athena-ask.mjs",
     "docx:draft": "node scripts/draft.ts",
-    "lint": "node scripts/ci-lint.mjs"
+    "lint": "node scripts/ci-lint.mjs",
+    "notepad:build": "node scripts/build-notepad.mjs"
   },
   "dependencies": {
     "@openai/agents": "0.21.0",

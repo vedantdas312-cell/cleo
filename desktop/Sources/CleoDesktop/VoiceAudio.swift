@@ -16,7 +16,18 @@ final class VoiceAudio {
     var onInput: (Data) -> Void = { _ in }
     var onPlayback: (String, Bool) -> Void = { _, _ in }
 
-    func start() throws {
+    func start(captureInput: Bool = true) throws {
+        // Device acceptance can exercise the real speaker/renderer without opening
+        // the microphone or reading whatever happens to be under the pointer.
+        if !captureInput {
+            guard let format = AVAudioFormat(standardFormatWithSampleRate: 24000, channels: 1) else {
+                throw NSError(domain: "CleoAudio", code: 1)
+            }
+            engine.attach(player)
+            engine.connect(player, to: engine.mainMixerNode, format: format)
+            engine.prepare(); try engine.start(); player.play()
+            return
+        }
         let input = engine.inputNode
         try input.setVoiceProcessingEnabled(true)
         let hardware = input.outputFormat(forBus: 0)

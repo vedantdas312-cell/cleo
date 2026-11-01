@@ -31,6 +31,10 @@ final class ScreenCompanion {
     init() {
         voice.onState = { [weak self] status in self?.bot.state.status = status }
         voice.onSpeech = { [weak self] in self?.voiceScreen.interrupt() }
+        voice.onPlaybackStart = { [weak self] epoch in self?.voiceScreen.playbackStarted(epoch: epoch) }
+        voice.onSpeechDuration = { [weak self] seconds in
+            Task { await self?.notepad.sketch.call("pace", payload: ["seconds": seconds]) }
+        }
         voice.onEnded = { [weak self] in
             self?.notepad.state.voiceActive = false
             self?.voiceScreen.clear()
@@ -45,7 +49,6 @@ final class ScreenCompanion {
         }
         bot.onStop = { [weak self] in self?.stop() }
         bot.onDismiss = { [weak self] in self?.dismiss() }
-        notepad.onPoint = { [weak self] in self?.point(to: $0) }
         monitor = NSEvent.addGlobalMonitorForEvents(matching: [.scrollWheel, .leftMouseDown, .rightMouseDown, .leftMouseDragged]) { [weak self] _ in
             Task { @MainActor in self?.viewChanged() }
         }
@@ -69,6 +72,48 @@ final class ScreenCompanion {
         voiceScreen.isCurrent = { [weak self] epoch in self?.voice.isCurrent(epoch) == true }
         voice.start()
         notepad.state.voiceActive = voice.isActive
+    }
+
+    func checkNotepad() {
+        stop(); bot.show()
+        voiceScreen.isCurrent = { [weak self] epoch in self?.voice.isCurrent(epoch) == true }
+        voice.onAction = { [weak self] action, args, epoch in
+            guard let self, ["read_notepad", "sketch_notepad"].contains(action) else {
+                return ["error": "This fixture-only acceptance run does not read the screen or mark documents."]
+            }
+            return await self.voiceScreen.perform(action, args: args, epoch: epoch)
+        }
+        voice.start(acceptanceCheck: true)
+    }
+
+    func checkPointing(sentence: Bool = false) {
+        stop(); bot.show()
+        let token = activation
+        voiceScreen.isCurrent = { [weak self] in $0 == 0 && self?.activation == token }
+        work = Task {
+            var result: [String: Any] = ["error": "Example agreement did not become visible"]
+            for _ in 0..<90 {
+                guard !Task.isCancelled else { return }
+                do {
+                    let point = try await ScreenPassageCapture.fixturePoint()
+                    result = await voiceScreen.checkPointing(at: point, sentence: sentence)
+                    break
+                } catch {
+                    let failure = error as NSError
+                    if failure.domain == "CleoFixture" && failure.code == 2 {
+                        bot.state.status = "Bring example agreement forward · mic off"
+                        try? await Task.sleep(for: .milliseconds(400))
+                    } else {
+                        result = ["error": error.localizedDescription, "domain": failure.domain, "code": failure.code]; break
+                    }
+                }
+            }
+            bot.state.status = result["ok"] as? Bool == true ? "Exact words · mic off" : "Pointing check needs screen access"
+            if let workspace = Bundle.main.object(forInfoDictionaryKey: "CleoWorkspace") as? String,
+               let data = try? JSONSerialization.data(withJSONObject: result, options: [.prettyPrinted]) {
+                try? data.write(to: URL(fileURLWithPath: workspace).appendingPathComponent(".local/pointing-live-check.json"))
+            }
+        }
     }
 
     func show() {
@@ -213,8 +258,11 @@ final class ScreenCompanion {
     }
 
     private func point(to index: Int) {
-        guard let screen, session.lines.indices.contains(index), notepad.state.isCurrent else { return }
-        let target = session.lines[index].bounds
+        guard let screen, let surface, session.lines.indices.contains(index), notepad.state.isCurrent else { return }
+        guard let target = PassageGeometry.markRects([session.lines[index]], in: surface.region)?.first else {
+            bot.state.status = "Hover closer to a short line · mic off"
+            return
+        }
         let generation = session.generation
         bot.state.status = "Here · mic off"
         ink.clear()
