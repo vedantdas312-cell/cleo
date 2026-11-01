@@ -1,4 +1,4 @@
-import {createHash} from 'node:crypto';
+import {createHash,randomUUID} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
 import type {MeetingBinding,PublicDocument} from './meeting-session.ts';
 import type {PresentationLocation} from './meeting-presentation-model.ts';
@@ -32,11 +32,19 @@ export class MaritimeMeetingPresenter implements MeetingPresenter {
     this.queues.set(owner,pending);void pending.finally(()=>{if(this.queues.get(owner)===pending)this.queues.delete(owner);}).catch(()=>{});return pending;
   }
   private async run(binding:MeetingBinding,state:BrowserState,action:string,location?:PresentationLocation):Promise<DocumentFrame|undefined> {
-    const payload={action,session:binding.sessionId,snapshotSha256:state.snapshotSha256,documentSha256:state.documentSha256,...(location?{location}: {})};
+    const nonce=randomUUID();
+    const payload={action,nonce,session:binding.sessionId,snapshotSha256:state.snapshotSha256,documentSha256:state.documentSha256,...(location?{location}: {})};
     const r=await this.api('/'+state.computer+'/exec',{command:'node --experimental-websocket /data/cleo-presenter.mjs '+quote(JSON.stringify(payload)),timeoutS:30});
-    if(r.exitCode!==0)throw new PresentationUnavailable('Saved snapshot browser unavailable.');
+    // Maritime currently returns null even for both exit(0) and exit(7). Null is not success:
+    // require a fresh completion receipt emitted only after this exact operation finishes.
+    if(r.exitCode!==0&&r.exitCode!==null)throw new PresentationUnavailable('Saved snapshot browser unavailable.');
     let result;try{result=JSON.parse(r.stdout);}catch{throw new PresentationUnavailable('Saved snapshot browser did not confirm the view.');}
-    if(action==='blank')return;
+    if(!result||result.completed!==true||result.nonce!==nonce||result.action!==action||result.session!==binding.sessionId)
+      throw new PresentationUnavailable('Saved snapshot operation completion was not confirmed.');
+    if(action==='blank'){
+      if(result.blanked!==true)throw new PresentationUnavailable('Presentation clearing was not confirmed.');
+      return;
+    }
     const path='/data/cleo-frame-'+binding.sessionId+'.jpg';
     if(result.ready!==true||result.publicSnapshot!==true||result.snapshotSha256!==state.snapshotSha256||result.mimeType!=='image/jpeg'||result.path!==path
       ||(action==='locate'&&(result.located!==location?.redlineId||result.contextVerified!==true)))throw new PresentationUnavailable();

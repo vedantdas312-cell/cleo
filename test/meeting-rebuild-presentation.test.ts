@@ -166,8 +166,8 @@ test('rapid queued snapshot navigation supersedes stale results; unavailable nav
   if(path.endsWith('/exec')){
    const command=JSON.parse(String(init?.body)).command;const payload=JSON.parse(command.slice(command.indexOf(" '{")+2,-1));calls.push(payload.action+':'+(payload.location?.redlineId??''));
    if(hold&&payload.action==='locate'&&payload.location.redlineId==='r2'){started();await gate;}
-   if(payload.location?.redlineId==='r3')return Response.json({exitCode:0,stdout:JSON.stringify({ready:false,unavailable:'passage_not_uniquely_verified'})});
-   return Response.json({exitCode:0,stdout:JSON.stringify({ready:true,publicSnapshot:true,snapshotSha256:payload.snapshotSha256,path:'/data/cleo-frame-session-a.jpg',mimeType:'image/jpeg',located:payload.location?.redlineId,contextVerified:true})});
+   if(payload.location?.redlineId==='r3')return Response.json({exitCode:0,stdout:JSON.stringify({completed:true,nonce:payload.nonce,action:payload.action,session:payload.session,ready:false,unavailable:'passage_not_uniquely_verified'})});
+   return Response.json({exitCode:0,stdout:JSON.stringify({completed:true,nonce:payload.nonce,action:payload.action,session:payload.session,ready:true,publicSnapshot:true,snapshotSha256:payload.snapshotSha256,path:'/data/cleo-frame-session-a.jpg',mimeType:'image/jpeg',located:payload.location?.redlineId,contextVerified:true})});
   }
   return new Response(new Uint8Array([255,216,255,217]));
  };
@@ -193,7 +193,7 @@ test('superseded navigation cannot leave the browser on another clause when the 
   if(path.endsWith('/exec')){
    const command=JSON.parse(String(init?.body)).command,payload=JSON.parse(command.slice(command.indexOf(" '{")+2,-1));
    if(payload.action==='locate'){selected.push(payload.location.redlineId);if(payload.location.redlineId==='r2'){started();await gate;}}
-   return Response.json({exitCode:0,stdout:JSON.stringify({ready:true,publicSnapshot:true,snapshotSha256:payload.snapshotSha256,path:'/data/cleo-frame-session-a.jpg',mimeType:'image/jpeg',located:payload.location?.redlineId,contextVerified:true})});
+   return Response.json({exitCode:0,stdout:JSON.stringify({completed:true,nonce:payload.nonce,action:payload.action,session:payload.session,ready:true,publicSnapshot:true,snapshotSha256:payload.snapshotSha256,path:'/data/cleo-frame-session-a.jpg',mimeType:'image/jpeg',located:payload.location?.redlineId,contextVerified:true})});
   }
   return new Response(new Uint8Array([255,216,255,217]));
  });
