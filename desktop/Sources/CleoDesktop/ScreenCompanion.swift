@@ -110,7 +110,8 @@ final class ScreenCompanion {
                 "hoveredLineAvailable":!(snapshot["hoveredLineID"] as? String ?? "").isEmpty,
                 "browserDocument":snapshot["browserDocument"] ?? NSNull(),
                 "code":snapshot["code"] ?? "ok", "microphoneUsed":false,
-                "accessibilityTrusted":AXIsProcessTrusted()]
+                "accessibilityTrusted":AXIsProcessTrusted(),
+                "browserIdentityDiagnostic":BrowserDocumentIdentity.diagnostic]
             if let root=Bundle.main.object(forInfoDictionaryKey:"CleoWorkspace") as? String,
                let data=try? JSONSerialization.data(withJSONObject:report,options:[.prettyPrinted]) {
                 let path=URL(fileURLWithPath:root).appendingPathComponent(".local/screen-context-check.json")
