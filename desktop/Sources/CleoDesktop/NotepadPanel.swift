@@ -19,7 +19,7 @@ final class NotepadPanel {
     private let window: NSPanel
 
     init() {
-        window = NSPanel(contentRect: CGRect(x: 0, y: 0, width: 470, height: 620),
+        window = NSPanel(contentRect: CGRect(x: 0, y: 0, width: 470, height: 680),
                          styleMask: [.titled, .closable, .resizable, .fullSizeContentView, .nonactivatingPanel], backing: .buffered, defer: false)
         window.title = "Cleo · Sketchbook"
         window.titleVisibility = .hidden
@@ -67,14 +67,16 @@ private struct NotepadView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Text("Cleo").font(.system(size: 13, weight: .medium)).foregroundStyle(.secondary)
+                Text("Cleo").font(.system(size: 13))
                 Spacer()
                 Button(action: close) { Image(systemName: "xmark").font(.system(size: 14, weight: .semibold)).frame(width: 30, height: 30) }
                     .buttonStyle(.plain).accessibilityLabel("Close sketchbook").help("Close sketchbook")
-            }.padding(.horizontal, 18).padding(.top, 12)
+            }
+            .foregroundStyle(Color(red: 0.384, green: 0.435, blue: 0.380))
+            .padding(.horizontal, 22).padding(.top, 20).padding(.bottom, 4)
             SketchCanvasView(sketch: sketch)
         }
-        .background(Color(red: 0.988, green: 0.98, blue: 0.957))
+        .background(Color(red: 0.988, green: 0.984, blue: 0.965))
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }

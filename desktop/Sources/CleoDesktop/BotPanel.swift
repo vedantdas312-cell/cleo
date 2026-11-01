@@ -27,9 +27,7 @@ final class BotPanel {
         window.hidesOnDeactivate = false
         window.isReleasedWhenClosed = false
         window.isMovableByWindowBackground = true
-        window.contentView = NSHostingView(rootView: BotView(state: state,
-            notepad: { [weak self] in self?.onNotepad() },
-            stop: { [weak self] in self?.onStop() }, close: { [weak self] in self?.onDismiss() }))
+        window.contentView = NSHostingView(rootView: BotView(state: state))
     }
 
     var frame: CGRect { window.frame }
