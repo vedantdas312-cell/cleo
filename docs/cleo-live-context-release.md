@@ -25,3 +25,9 @@ The existing backend was updated to `8db7cfe9b5d15a5b9e29282b59fddf1d7672d8a6`, 
 The existing OpenAI credential is an encrypted backend runtime secret. Both local and hosted Realtime calls produced a 9.95-second WAV with a matching output transcript. Hosted checks verified the checksum, retry reuse and rejection of a tampered signed link. All 103 tests, TypeScript and syntax checks passed. No GitHub push or merge occurred. See [voice-note implementation](cleo-voice-notes.md).
 
 The user-led test completed with a transport failure: generation and sandbox download succeeded, but Keiki rejected send_file with voice=true on the shared line. Cleo sent an honest text fallback and separately answered the domain question, establishing use of both inputs. No voice bubble was delivered. The live prompt now avoids repeated generation on this unsupported line. See the delivery trace and channel-price evidence in [voice-note implementation](cleo-voice-notes.md).
+
+## Playable audio links on the existing number
+
+At the user's request, delivery now uses a signed web player link followed by separate complementary text. No dedicated line was purchased. Backend revision `97e2427e26e70fb5f598d55bf0fecf7d05dbd842`, deployment `c639893a-e716-4a3d-b79a-c593376ba7e6`, was verified healthy. Keiki's prompt and create_voice_note definition were updated and read back; other tools/settings were preserved. The earlier generation-suppression rule was replaced with link delivery, while native uploads remain disabled by instruction.
+
+All 103 tests and TypeScript passed. Hosted generation/checksum/retry/signature checks passed. The browser loaded the signed player and played the 9.95-second sample to completion with no media error. This verifies actual web playback; a fresh user-led iMessage link-then-text run has not yet been observed.
