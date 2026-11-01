@@ -365,3 +365,100 @@ test('meeting captions trigger freeform speech only after owner grant and stop c
     assert.equal(await pending,false);assert.equal(spoken.length,1);ws.close();
   } finally {await f.transport.close();await new Promise<void>(resolve=>server.close(()=>resolve()));f.sessions.close();}
 });
+
+test('any room participant can address Cleo naturally and interrupt her before caption interpretation finishes',async()=>{
+ let handoff!:(v:any)=>void,cancelled=0;const spoken:string[]=[],inputs:any[]=[];
+ class Voice {async connect(){}cancel(){cancelled++;finish?.(false);}close(){this.cancel();}receiveAudio(){}async speak(text:string){spoken.push(text);return new Promise<boolean>(r=>finish=r);}}
+ let finish!:(v:boolean)=>void;
+ const f=fixture({Voice,intent:{resolve:async(input:any)=>{
+   inputs.push(input);if(input.channel==='imessage')return {addressed:true,command:{action:'note'}};
+   if(input.text.includes('from here'))return new Promise(r=>handoff=r);
+   return {addressed:true,command:{action:'combined',actions:[{action:'share'},{action:'explain'}]}};
+ }},intelligence:{reply:async(b:any)=>f.sessions.publicSpeech(b)}});
+ const server=createServer();f.transport.attach(server);server.listen(0,'127.0.0.1');await once(server,'listening');
+ try {
+  await f.transport.join(f.session);await f.transport.control(f.session,f.event('PRIVATE_SENTINEL keep our limit hidden.'));
+  const body=f.calls[0].body,token=new URL(body.webhooks[0].url).pathname.split('/').at(-1)!;
+  const ws=new WebSocket(`ws://127.0.0.1:${(server.address() as {port:number}).port}${new URL(body.websocket_settings.audio.url).pathname}`);await once(ws,'open');
+  const stamp=()=>Date.parse(f.event('clock').at);
+  await f.transport.webhook(token,{bot_id:'bot_fixture',idempotency_key:'room-open',trigger:'transcript.update',data:{speaker_uuid:'other-attendee',speaker_name:'Another attendee',timestamp_ms:stamp(),transcription:{transcript:'Could you put that wording up and unpack the change for us?'}}});await tick();
+  assert.equal(f.sessions.get(f.session).share,true);assert.equal(spoken.length,1);
+  assert.doesNotMatch(JSON.stringify(inputs.filter(i=>i.channel==='meeting')),/PRIVATE_SENTINEL/);
+  await f.transport.webhook(token,{bot_id:'bot_fixture',idempotency_key:'room-start',trigger:'participant_events.speech_start_stop',data:{participant_uuid:'other-attendee',event_type:'speech_start',timestamp_ms:stamp()}});
+  assert.ok(cancelled>0);assert.equal(f.transport.status(f.session).walkthrough,'off');
+  await f.transport.webhook(token,{bot_id:'bot_fixture',idempotency_key:'room-handoff',trigger:'transcript.update',data:{speaker_uuid:'other-attendee',timestamp_ms:stamp(),transcription:{transcript:"Okay Cleo, I'll take it from here."}}});await tick();
+  handoff({addressed:true,command:{action:'quiet'}});await tick();
+  assert.equal(f.sessions.get(f.session).speak,false);assert.equal(f.sessions.get(f.session).share,true);assert.equal(spoken.length,1);
+  assert.doesNotMatch(JSON.stringify(f.sessions.privateNotes(f.session)),/take it from here|wording up/);
+ }finally{await f.transport.close();await new Promise<void>(r=>server.close(()=>r()));f.sessions.close();}
+});
+
+test('a new private message defeats a delayed room grant and a later handoff defeats delayed private interpretation',async()=>{
+ let room!:(v:any)=>void,privateTurn!:(v:any)=>void;
+ const f=fixture({intent:{resolve:async(input:any)=>{
+   if(input.channel==='meeting')return new Promise(r=>room=r);
+   if(input.text==='Long private request')return new Promise(r=>privateTurn=r);
+   return {addressed:true,command:{action:'note'}};
+ }}});
+ try{
+  await f.transport.join(f.session);const token=new URL(f.calls[0].body.webhooks[0].url).pathname.split('/').at(-1)!;
+  const payload={bot_id:'bot_fixture',idempotency_key:'late-room',trigger:'transcript.update',data:{speaker_uuid:'participant',timestamp_ms:Date.parse(f.event('clock').at),transcription:{transcript:'Please present that to us.'}}};
+  await f.transport.webhook(token,payload);await tick();
+  await f.transport.control(f.session,f.event('Keep the fallback private.'));
+  room({addressed:true,command:{action:'combined',actions:[{action:'share'},{action:'speak'}]}});await tick();
+  assert.equal(f.sessions.get(f.session).speak,false);assert.equal(f.sessions.get(f.session).share,false);
+  const pending=f.transport.control(f.session,f.event('Long private request'));await tick();
+  await f.transport.control(f.session,f.event('stop speaking'));
+  privateTurn({addressed:true,command:{action:'speak'}});await pending;
+  assert.equal(f.sessions.get(f.session).speak,false);
+  // Provider retries, stale timestamps and missing speaker evidence cannot start new grants.
+  await f.transport.webhook(token,payload);
+  await f.transport.webhook(token,{...payload,idempotency_key:'stale',data:{...payload.data,timestamp_ms:Date.now()-60000}});
+  assert.equal(f.sessions.get(f.session).share,false);
+ }finally{await f.transport.close();f.sessions.close();}
+});
+
+test('a room request for a private reminder delivers only to the owner and never grants speech',async()=>{
+ const sent:any[]=[];
+ const f=fixture({intent:{resolve:async()=>({addressed:true,command:{action:'combined',actions:[{action:'remind'},{action:'share'}]}})},
+  intelligence:{reply:async()=>{throw new Error('Must remain quiet');},remind:async()=> 'PRIVATE_SENTINEL reminder'},messenger:{send:async(value:any)=>{sent.push(value);return {status:'queued'};}}});
+ try{
+  await f.transport.join(f.session);const token=new URL(f.calls[0].body.webhooks[0].url).pathname.split('/').at(-1)!;
+  const payload={bot_id:'bot_fixture',idempotency_key:'private-room-reminder',trigger:'transcript.update',data:{speaker_uuid:'participant',timestamp_ms:Date.parse(f.event('clock').at),transcription:{transcript:'Cleo, remind me what we changed, and show the document.'}}};
+  await f.transport.webhook(token,payload);await tick();await f.transport.webhook(token,payload);await tick();
+  assert.equal(sent.length,1);assert.equal(sent[0].owner,f.session.owner);assert.match(sent[0].text,/PRIVATE_SENTINEL/);assert.equal(f.sessions.get(f.session).speak,false);assert.equal(f.sessions.get(f.session).share,true);
+  assert.doesNotMatch(JSON.stringify(f.calls),/PRIVATE_SENTINEL/);
+ }finally{await f.transport.close();f.sessions.close();}
+});
+
+test('room speech during a private reminder does not cancel it, and understanding failures cannot grant output',async()=>{
+ let finishReminder!:(text:string)=>void;const sent:any[]=[];let fail=false;
+ const f=fixture({intent:{resolve:async()=>{if(fail)throw new Error('offline');return {addressed:true,command:{action:'remind'}};}},
+  intelligence:{reply:async()=>undefined,remind:async()=>new Promise<string>(r=>finishReminder=r)},messenger:{send:async(value:any)=>{sent.push(value);return {status:'queued'};}}});
+ try{
+  await f.transport.join(f.session);const token=new URL(f.calls[0].body.webhooks[0].url).pathname.split('/').at(-1)!;
+  const stamp=()=>Date.parse(f.event('clock').at);
+  await f.transport.webhook(token,{bot_id:'bot_fixture',idempotency_key:'reminder-slow',trigger:'transcript.update',data:{speaker_uuid:'participant',timestamp_ms:stamp(),transcription:{transcript:'Could you text me a reminder?'}}});await tick();
+  await f.transport.webhook(token,{bot_id:'bot_fixture',idempotency_key:'background-start',trigger:'participant_events.speech_start_stop',data:{participant_uuid:'another',timestamp_ms:stamp(),event_type:'speech_start'}});
+  finishReminder('PRIVATE_SENTINEL');await tick();assert.equal(sent.length,1);
+  fail=true;await f.transport.webhook(token,{bot_id:'bot_fixture',idempotency_key:'understanding-failed',trigger:'transcript.update',data:{speaker_uuid:'participant',timestamp_ms:stamp(),transcription:{transcript:'Can you join in?'}}});await tick();
+  assert.equal(f.sessions.get(f.session).speak,false);assert.equal(f.transport.status(f.session).request_understanding,'unavailable');
+  const result=await f.transport.control(f.session,f.event('be quiet'));assert.equal(result.speaking_permitted,false);
+ }finally{await f.transport.close();f.sessions.close();}
+});
+
+test('Cleo waits for the room to finish speaking before answering a natural request',async()=>{
+ let spoken=0;
+ class Voice {async connect(){}cancel(){}close(){}receiveAudio(){}async speak(){spoken++;return true;}}
+ const f=fixture({Voice,intent:{resolve:async()=>({addressed:true,command:{action:'explain'}})},intelligence:{reply:async(b:any)=>f.sessions.publicSpeech(b)}});
+ const server=createServer();f.transport.attach(server);server.listen(0,'127.0.0.1');await once(server,'listening');
+ try{
+  await f.transport.join(f.session);const body=f.calls[0].body,token=new URL(body.webhooks[0].url).pathname.split('/').at(-1)!;
+  const ws=new WebSocket(`ws://127.0.0.1:${(server.address() as {port:number}).port}${new URL(body.websocket_settings.audio.url).pathname}`);await once(ws,'open');
+  const start=Date.parse(f.event('clock').at);
+  await f.transport.webhook(token,{bot_id:'bot_fixture',idempotency_key:'person-start',trigger:'participant_events.speech_start_stop',data:{participant_uuid:'attendee',event_type:'speech_start',timestamp_ms:start+1}});
+  // Caption and activity streams can have slightly different start timestamps.
+  await f.transport.webhook(token,{bot_id:'bot_fixture',idempotency_key:'person-request',trigger:'transcript.update',data:{speaker_uuid:'attendee',timestamp_ms:start,transcription:{transcript:'Could you unpack the change here for us?'}}});await tick();assert.equal(spoken,0);
+  await f.transport.webhook(token,{bot_id:'bot_fixture',idempotency_key:'person-stop',trigger:'participant_events.speech_start_stop',data:{participant_uuid:'attendee',event_type:'speech_stop',timestamp_ms:start+2}});await tick();assert.equal(spoken,1);
+ }finally{await f.transport.close();await new Promise<void>(r=>server.close(()=>r()));f.sessions.close();}
+});

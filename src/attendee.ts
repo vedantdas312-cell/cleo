@@ -33,7 +33,7 @@ export class Attendee {
       websocket_settings: { audio: { url: audioUrl, sample_rate: 24000 } },
       // Reserve the live browser, but publish neither webcam nor screenshare on join.
       voice_agent_settings: { reserve_resources: true },
-      webhooks: [{ url: webhookUrl, triggers: ['bot.state_change', 'transcript.update'] }],
+      webhooks: [{ url: webhookUrl, triggers: ['bot.state_change', 'transcript.update','participant_events.speech_start_stop','participant_events.join_leave'] }],
     });
     if (!botPattern.test(bot.id ?? '')) throw new Error('Meeting provider returned an invalid bot.');
     return { id: bot.id, state: typeof bot.state === 'string' ? bot.state : 'joining' };
