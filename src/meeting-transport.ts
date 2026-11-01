@@ -3,11 +3,13 @@ import { DatabaseSync } from 'node:sqlite';
 import type { Server } from 'node:http';
 import { WebSocketServer, WebSocket } from 'ws';
 import { Attendee, verifyAttendeeWebhook } from './attendee.ts';
-import { MeetingSessions, type MeetingBinding, type MeetingLease, type OwnerMeetingEvent } from './meeting-session.ts';
+import { MeetingSessions, type MeetingBinding, type MeetingLease, type OwnerMeetingEvent, type MeetingCommand, parseMeetingCommand } from './meeting-session.ts';
 import { MeetingRealtime } from './meeting-realtime.ts';
 import type { MeetingIntelligence } from './meeting-intelligence.ts';
 import type {MeetingPresenter} from './meeting-computer.ts';
 import {readableDiff} from './docx.ts';
+import type {MeetingIntent,MeetingIntentInput} from './meeting-intent.ts';
+import type {PrivateMessenger} from './meeting-coaching.ts';
 
 const hash = (token: string) => createHash('sha256').update(token).digest('hex');
 const freshToken = () => randomBytes(32).toString('base64url');
@@ -16,10 +18,12 @@ type Transcript = { id: string; text: string; at: string };
 type TransportOptions = {
   path: string; publicUrl: string; attendee: Attendee; openaiKey: string; webhookSecret?: string;
   onTranscript?: (binding: MeetingBinding, event: Transcript) => Promise<unknown>;
-  applyControl?: (binding: MeetingBinding, event: OwnerMeetingEvent) => Promise<ReturnType<MeetingSessions['control']>>;
+  applyControl?: (binding: MeetingBinding, event: OwnerMeetingEvent, interpreted?:MeetingCommand) => Promise<ReturnType<MeetingSessions['control']>>;
   Voice?: typeof MeetingRealtime; now?: () => number;
   intelligence?: Pick<MeetingIntelligence, 'reply'> & Partial<Pick<MeetingIntelligence,'remind'>>;
   presenter?:MeetingPresenter;
+  intent?:MeetingIntent;
+  messenger?:PrivateMessenger;
 };
 
 export class MeetingTransport {
@@ -40,6 +44,13 @@ export class MeetingTransport {
   private wss = new WebSocketServer({ noServer: true, maxPayload: 150_000, perMessageDeflate: false });
   private removeListener: () => void;
   private closed = false;
+  private intents=new Map<string,{controller:AbortController;channel:'meeting'|'imessage'}>();
+  private intentErrors=new Set<string>();
+  private queuedRoom=new Map<string,Transcript>();
+  private roomClock=new Map<string,number>();
+  private roomSpeakers=new Map<string,Set<string>>();
+  private roomActivityClock=new Map<string,number>();
+  private roomWaiting=new Map<string,{revision:number;work:()=>Promise<unknown>}>();
   private walkthroughs=new Map<string,{revision:number;running:boolean}>();
   private reminders=new Map<string,AbortController>();
   private presentationErrors=new Set<string>();
@@ -103,12 +114,35 @@ export class MeetingTransport {
       screen_share: this.sharesHas(s.sessionId) ? 'requested' : 'off_or_unconfirmed',
       presentation:s.googleDocumentId&&this.options.presenter?'google_doc':'saved_contract_view',
       presentation_status:this.presentationErrors.has(s.sessionId)?'unavailable':this.sharesHas(s.sessionId)?'ready_for_provider':'off_or_preparing',
+      natural_language_controls:!!this.options.intent,room_voice_controls:!!this.options.intent,
+      request_understanding:this.intentErrors.has(s.sessionId)?'unavailable':this.intents.has(s.sessionId)?'processing':'ready',
       walkthrough:this.walkthroughs.has(s.sessionId)?'running_or_waiting_for_audio':'off' };
   }
   private sharesHas(id: string) { return [...this.shares.values()].some(v => v.binding.sessionId === id); }
   async control(binding: MeetingBinding, event: OwnerMeetingEvent) {
-    const result = this.options.applyControl ? await this.options.applyControl(binding, event) : this.sessions.control(binding, event);
+    const parsed=parseMeetingCommand(event.text),atoms=parsed.actions??[parsed];
+    // Explicit stop requests have a deterministic fast path; arbitrary wording
+    // uses the Realtime interpreter. Every new private message cancels old work.
+    const immediate=this.options.intent?(atoms.every(a=>['quiet','stop_share','stop'].includes(a.action))?parsed:{action:'note' as const}):undefined;
+    let result = this.options.applyControl ? await this.options.applyControl(binding, event,immediate) : this.sessions.control(binding, event,immediate);
     if (result.status === 'duplicate') return { ...this.status(binding), control_status: 'duplicate' };
+    if(this.options.intent&&immediate?.action==='note') {
+      const revision=result.session.revision,controller=new AbortController();this.intents.set(binding.sessionId,{controller,channel:'imessage'});
+      try {
+        const intent=await this.options.intent.resolve(this.intentInput(binding,event.text,'imessage'),controller.signal);
+        if(controller.signal.aborted||this.sessions.get(binding).revision!==revision)return {...this.status(binding),control_status:'superseded'};
+        result=this.sessions.resolveControl(binding,revision,intent.command);
+        this.intentErrors.delete(binding.sessionId);
+      }catch{if(controller.signal.aborted)return {...this.status(binding),control_status:'superseded'};this.intentErrors.add(binding.sessionId);return {...this.status(binding),action:'note' as const,understanding:'unavailable',instruction:'The message remains private. Its requested actions were not confirmed.'};}
+      finally{if(this.intents.get(binding.sessionId)?.controller===controller){this.intents.delete(binding.sessionId);const queued=this.queuedRoom.get(binding.sessionId);this.queuedRoom.delete(binding.sessionId);if(queued&&this.freshRoomEvent(binding,Date.parse(queued.at)))void this.roomRequest(binding,queued).catch(()=>{});}}
+    }
+    return this.finishControl(binding,result);
+  }
+  private intentInput(binding:MeetingBinding,text:string,channel:'imessage'|'meeting'):MeetingIntentInput {
+    const session=this.sessions.get(binding),view=this.sessions.publicView(binding);
+    return {text,channel,speaking:session.speak,sharing:session.share,selectedRedlineId:view.selectedRedlineId,redlines:view.redlines,recentPublicTurns:this.sessions.recentTranscript(binding)};
+  }
+  private async finishControl(binding:MeetingBinding,result:Extract<ReturnType<MeetingSessions['control']>,{status:'applied'}>) {
     const actions=result.actions;
     let privateReminder:string|undefined;
     if(actions.includes('remind')&&result.session.status==='active') {
@@ -121,15 +155,15 @@ export class MeetingTransport {
     // the identity callback (which may be retried by the messaging provider).
     if(actions.includes('walkthrough')&&result.session.speak) {
       this.walkthroughs.set(binding.sessionId,{revision:result.session.revision,running:false});
-      void this.walkthrough(binding).catch(()=>{});
+      this.afterRoomTurn(binding,()=>this.walkthrough(binding));
     } else if (result.session.speak && actions.some(a=>['speak','explain','select','next','previous'].includes(a))) {
-      void (async()=>{
+      this.afterRoomTurn(binding,async()=>{
         await this.queues.get(binding.sessionId);
         if(this.sessions.get(binding).revision!==result.session.revision)return;
         if(actions.includes('explain')&&this.options.intelligence)await this.respond(binding,'walkthrough');
         else if(actions.includes('speak')&&this.options.intelligence&&this.sessions.recentTranscript(binding).length)await this.respond(binding);
         else await this.speak(binding);
-      })().catch(() => { /* No output on voice or presentation failure. */ });
+      });
     }
     return { action: result.action, actions, ...(privateReminder?{private_reminder:privateReminder,reminder_audience:'owner_imessage_only'}:{}), ...this.status(binding) };
   }
@@ -154,6 +188,8 @@ export class MeetingTransport {
     } finally {if(this.walkthroughs.get(id)===run)this.walkthroughs.delete(id);}
   }
   private cancel(binding: MeetingBinding) {
+    this.roomWaiting.delete(binding.sessionId);
+    this.intents.get(binding.sessionId)?.controller.abort();
     this.walkthroughs.delete(binding.sessionId);
     this.reminders.get(binding.sessionId)?.abort();
     this.negotiations.get(binding.sessionId)?.abort();
@@ -264,7 +300,7 @@ export class MeetingTransport {
     } finally { this.pendingVoice.delete(id); }
   }
   private scheduleReply(binding: MeetingBinding) {
-    if (!this.options.intelligence || !this.sessions.get(binding).speak || this.walkthroughs.has(binding.sessionId)) return;
+    if (!this.options.intelligence || !this.sessions.get(binding).speak || this.walkthroughs.has(binding.sessionId)||this.intents.has(binding.sessionId)) return;
     clearTimeout(this.replyTimers.get(binding.sessionId));
     this.negotiations.get(binding.sessionId)?.abort();
     const timer = setTimeout(() => {
@@ -273,8 +309,13 @@ export class MeetingTransport {
     }, 1200);
     timer.unref(); this.replyTimers.set(binding.sessionId,timer);
   }
+  private afterRoomTurn(binding:MeetingBinding,work:()=>Promise<unknown>) {
+    if(this.roomSpeakers.get(binding.sessionId)?.size){this.roomWaiting.set(binding.sessionId,{revision:this.sessions.get(binding).revision,work});return;}
+    void work().catch(()=>{});
+  }
   async respond(binding: MeetingBinding, mode:'conversation'|'walkthrough'='conversation') {
     if (!this.options.intelligence || this.closed || !this.sessions.get(binding).speak) return false;
+    if(this.roomSpeakers.get(binding.sessionId)?.size){this.afterRoomTurn(binding,()=>this.respond(binding,mode));return false;}
     if(!this.sockets.has(binding.sessionId)){this.waitingSpeech.set(binding.sessionId,{lease:this.sessions.lease(binding,'speak'),mode});return false;}
     if (this.pendingVoice.has(binding.sessionId)) { this.scheduleReply(binding); return false; }
     const controller = new AbortController();
@@ -302,8 +343,8 @@ export class MeetingTransport {
         this.sockets.set(bound.session, ws);
         const waiting = this.waitingSpeech.get(bound.session);
         this.waitingSpeech.delete(bound.session);
-        if (waiting && this.valid(waiting.lease)) void (waiting.mode?this.respond(waiting.lease,waiting.mode):this.speak(waiting.lease)).catch(() => {});
-        if(this.walkthroughs.has(bound.session))void this.walkthrough(JSON.parse(bound.binding)).catch(()=>{});
+        if (waiting && this.valid(waiting.lease)) this.afterRoomTurn(waiting.lease,()=>waiting.mode?this.respond(waiting.lease,waiting.mode):this.speak(waiting.lease));
+        if(this.walkthroughs.has(bound.session))this.afterRoomTurn(JSON.parse(bound.binding),()=>this.walkthrough(JSON.parse(bound.binding)));
         ws.on('error', () => { /* Do not log provider payloads or access URLs. */ });
         ws.on('close', () => {
           if (this.sockets.get(bound.session) !== ws) return;
@@ -335,7 +376,7 @@ export class MeetingTransport {
     const fingerprint = hash(JSON.stringify(payload));
     const old = this.db.prepare('SELECT session,fingerprint FROM meeting_provider_events WHERE id=?').get(payload.idempotency_key);
     if (old) return old.session === row.session && old.fingerprint === fingerprint;
-    if (!['bot.state_change','transcript.update'].includes(payload.trigger)) return false;
+    if (!['bot.state_change','transcript.update','participant_events.speech_start_stop','participant_events.join_leave'].includes(payload.trigger)) return false;
     this.db.prepare('INSERT INTO meeting_provider_events VALUES(?,?,?)').run(payload.idempotency_key, row.session, fingerprint);
     if (payload.trigger === 'bot.state_change') {
       const state = payload.data?.new_state;
@@ -344,6 +385,17 @@ export class MeetingTransport {
       if (['ended','fatal_error','post_processing'].includes(state)) this.sessions.end(binding);
       else if (['joined_recording','joined_not_recording'].includes(state) && this.sessions.get(binding).share) {
         void this.reconcile(binding).catch(() => {});
+      }
+    } else if(['participant_events.speech_start_stop','participant_events.join_leave'].includes(payload.trigger)) {
+      const data=payload.data,participant=data?.participant_uuid,key=binding.sessionId+':'+participant;
+      if(this.options.intent&&['speech_start','speech_stop','leave'].includes(data?.event_type)&&typeof participant==='string'&&participant&&this.freshRoomEvent(binding,data.timestamp_ms,false)&&data.timestamp_ms>=(this.roomActivityClock.get(key)??0)) {
+        this.roomActivityClock.set(key,data.timestamp_ms);
+        const speakers=this.roomSpeakers.get(binding.sessionId)??new Set<string>();this.roomSpeakers.set(binding.sessionId,speakers);
+        if(data.event_type==='speech_start'){speakers.add(participant);this.interruptRoom(binding);}
+        else {
+          speakers.delete(participant);
+          if(!speakers.size){const waiting=this.roomWaiting.get(binding.sessionId);this.roomWaiting.delete(binding.sessionId);if(waiting&&this.sessions.get(binding).revision===waiting.revision)this.afterRoomTurn(binding,waiting.work);}
+        }
       }
     } else {
       const text = payload.data?.transcription?.transcript;
@@ -355,6 +407,15 @@ export class MeetingTransport {
       const normalize = (value:string) => value.toLowerCase().replace(/[^\p{L}\p{N}]/gu,'');
       const normalized = normalize(text);
       if (normalized && this.sessions.publicUtterances(binding).some(speech=>normalize(speech).includes(normalized))) return true;
+      if(this.options.intent) {
+        if(!this.freshRoomEvent(binding,payload.data.timestamp_ms)||typeof payload.data.speaker_uuid!=='string'||!payload.data.speaker_uuid)return true;
+        this.roomClock.set(binding.sessionId,payload.data.timestamp_ms);
+        this.interruptRoom(binding);
+        const event={id:payload.idempotency_key,text,at:new Date(payload.data.timestamp_ms).toISOString()};
+        this.sessions.transcript(binding,event);
+        void this.roomRequest(binding,event).catch(()=>{});
+        return true;
+      }
       if (this.pendingVoice.has(binding.sessionId) || (this.options.now?.() ?? Date.now()) - (this.spokenAt.get(binding.sessionId) ?? 0) < 1500) return true;
       const event = { id: payload.idempotency_key, text, at: new Date(this.options.now?.() ?? Date.now()).toISOString() };
       // Persist before scheduling public reasoning. Coaching uses the same event
@@ -366,6 +427,40 @@ export class MeetingTransport {
     }
     return true;
   }
+  private freshRoomEvent(binding:MeetingBinding,at:unknown,caption=true) {
+    try{const s=this.active(binding),now=this.options.now?.()??Date.now();return typeof at==='number'&&Number.isFinite(at)&&at>=s.createdAt&&at>=now-30000&&at<=now+5000&&(!caption||at>=(this.roomClock.get(binding.sessionId)??0))&&(!caption||at>=this.sessions.lastOwnerControlAt(binding));}catch{return false;}
+  }
+  private interruptRoom(binding:MeetingBinding) {
+    if(this.intents.get(binding.sessionId)?.channel==='imessage')return;
+    if(this.pendingVoice.has(binding.sessionId)||this.negotiations.has(binding.sessionId)||this.walkthroughs.has(binding.sessionId)||this.intents.has(binding.sessionId))this.sessions.interruptSpeech(binding);
+  }
+  private async roomRequest(binding:MeetingBinding,event:Transcript) {
+    if(!this.options.intent)return;
+    if(this.intents.get(binding.sessionId)?.channel==='imessage'){this.queuedRoom.set(binding.sessionId,event);return;}
+    const revision=this.sessions.get(binding).revision,controller=new AbortController();
+    this.intents.set(binding.sessionId,{controller,channel:'meeting'});
+    try {
+      const intent=await this.options.intent.resolve(this.intentInput(binding,event.text,'meeting'),controller.signal);
+      if(controller.signal.aborted||this.closed||this.sessions.get(binding).revision!==revision)return;
+      this.intentErrors.delete(binding.sessionId);
+      if(intent.addressed&&intent.command.action!=='note') {
+        if(this.intents.get(binding.sessionId)?.controller===controller)this.intents.delete(binding.sessionId);
+        const result=this.sessions.resolveControl(binding,revision,intent.command);
+        const response=await this.finishControl(binding,result);
+        if(response.private_reminder&&this.options.messenger&&this.sessions.get(binding).revision===result.session.revision&&this.sessions.get(binding).status==='active') {
+          const id='reminder-'+hash(event.id);if(this.sessions.claimDelivery(binding,id)) {
+            const delivery=await this.options.messenger.send({owner:binding.owner,text:'Private meeting reminder: '+response.private_reminder});
+            this.sessions.deliveryStatus(binding,id,delivery.status);
+          }
+        }
+      } else {
+        if(this.intents.get(binding.sessionId)?.controller===controller)this.intents.delete(binding.sessionId);
+        this.scheduleReply(binding);
+        void this.options.onTranscript?.(binding,event).catch(()=>{});
+      }
+    }catch{if(!controller.signal.aborted&&!this.closed)this.intentErrors.add(binding.sessionId);}
+    finally{if(this.intents.get(binding.sessionId)?.controller===controller)this.intents.delete(binding.sessionId);}
+  }
   async recover() {
     // Restart invalidates public permissions. Remove any remote presentation left over.
     for (const row of this.db.prepare('SELECT * FROM meeting_transport WHERE bot IS NOT NULL').all() as Row[]) {
@@ -375,6 +470,7 @@ export class MeetingTransport {
   }
   async close() {
     this.closed = true; this.removeListener(); this.shares.clear();
+    for(const {controller} of this.intents.values())controller.abort();this.intents.clear();this.queuedRoom.clear();this.roomWaiting.clear();this.roomSpeakers.clear();
     this.presentationDiffs.clear();
     this.walkthroughs.clear();for(const controller of this.reminders.values())controller.abort();
     for (const timer of this.expirations.values()) clearTimeout(timer);

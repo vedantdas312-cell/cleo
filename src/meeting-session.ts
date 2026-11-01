@@ -186,22 +186,22 @@ export class MeetingSessions {
     return { ...doc, selectedRedlineId:s.selectedRedlineId,
       annotations:doc.redlines.filter(r=>r.id===s.selectedRedlineId).map(r=>({redlineId:r.id,status:s.approvedRedlineIds.includes(r.id)?'approved_proposal' as const:'proposed' as const})) };
   }
-  control(b: MeetingBinding, event: OwnerMeetingEvent) {
+  control(b: MeetingBinding, event: OwnerMeetingEvent, interpreted?:MeetingCommand) {
     this.db.exec('BEGIN IMMEDIATE');
     let result: ReturnType<MeetingSessions['applyControl']>;
-    try {result=this.applyControl(b,event);this.db.exec('COMMIT');}
+    try {result=this.applyControl(b,event,interpreted);this.db.exec('COMMIT');}
     catch(error){this.db.exec('ROLLBACK');throw error;}
     if(result.status==='applied')this.revoke(result.session);
     return result;
   }
-  private applyControl(b: MeetingBinding, event: OwnerMeetingEvent) {
+  private applyControl(b: MeetingBinding, event: OwnerMeetingEvent, interpreted?:MeetingCommand) {
     const s=this.get(b),at=Date.parse(event.at);
     if (event.owner!==s.owner||event.channel!=='imessage'||event.isDirect!==true||!idOK(event.id)||!bounded(event.text,6000)||!Number.isFinite(at)) throw new DocumentError('Only a verified direct owner message can control this meeting.');
     const fingerprint=digest([event.owner,event.text,event.channel,event.isDirect]);
     const old=this.db.prepare('SELECT session,fingerprint FROM meeting_events WHERE owner=? AND event=?').get(s.owner,event.id);
     if (old) {
       if (old.session!==s.sessionId||old.fingerprint!==fingerprint) throw new DocumentError('Message replay or conflicting event ID.');
-      return {status:'duplicate' as const,session:s,action:'note' as MeetingAction};
+      return {status:'duplicate' as const,session:s,action:'note' as MeetingAction,actions:[] as MeetingAction[]};
     }
     const last=Number(this.db.prepare('SELECT last_control FROM meeting_sessions WHERE id=?').get(s.sessionId)?.last_control);
     if (at<s.createdAt||at<this.now()-300000||at>this.now()+30000||at<=last) throw new DocumentError('Meeting control message is stale or out of order.');
@@ -209,7 +209,13 @@ export class MeetingSessions {
     // Honor previously issued commands without allowing an old code to name a new meeting.
     const suffix=/\s+#([a-f0-9]{12})\s*$/i.exec(event.text);
     if(suffix&&suffix[1].toLowerCase()!==createHash('sha256').update(s.sessionId).digest('hex').slice(0,12))throw new DocumentError('This command names a different meeting.');
-    const command=parseMeetingCommand(suffix?event.text.slice(0,suffix.index):event.text);
+    const command=interpreted??parseMeetingCommand(suffix?event.text.slice(0,suffix.index):event.text);
+    const result=this.applyCommand(b,s,command);
+    this.db.prepare('INSERT INTO meeting_events VALUES(?,?,?,?,?,?)').run(s.owner,event.id,s.sessionId,fingerprint,event.text,at);
+    this.db.prepare('UPDATE meeting_sessions SET last_control=? WHERE id=?').run(at,s.sessionId);
+    return result;
+  }
+  private applyCommand(b:MeetingBinding,s:MeetingSession,command:MeetingCommand) {
     const actions=command.actions??[command],redlines=this.publicView(b).redlines;
     for(const action of actions) {
     if (action.redlineId&&!redlines.some(r=>r.id===action.redlineId)) throw new DocumentError('Choose an existing saved redline ID.');
@@ -233,10 +239,18 @@ export class MeetingSessions {
     if(actions.some(a=>['stop_share','stop'].includes(a.action)))s.share=false;
     // New private guidance invalidates any answer generated under older instructions.
     s.revision++;
-    this.db.prepare('INSERT INTO meeting_events VALUES(?,?,?,?,?,?)').run(s.owner,event.id,s.sessionId,fingerprint,event.text,at);
     this.save(s);
-    this.db.prepare('UPDATE meeting_sessions SET last_control=? WHERE id=?').run(at,s.sessionId);
     return {status:'applied' as const,session:s,action:command.action,actions:actions.map(a=>a.action)};
+  }
+  resolveControl(b:MeetingBinding,revision:number,command:MeetingCommand) {
+    const s=this.requireActive(b);if(s.revision!==revision)throw new DocumentError('Meeting request was superseded.');
+    const result=this.applyCommand(b,s,command);this.revoke(s);return result;
+  }
+  lastOwnerControlAt(b:MeetingBinding) {
+    this.get(b);return Number(this.db.prepare('SELECT last_control FROM meeting_sessions WHERE id=?').get(b.sessionId)?.last_control??0);
+  }
+  interruptSpeech(b:MeetingBinding) {
+    const s=this.requireActive(b);s.revision++;this.save(s);this.revoke(s);return s;
   }
   end(b:MeetingBinding) {const s=this.get(b);s.speak=false;s.share=false;s.status='ended';s.revision++;this.save(s);this.revoke(s);return s;}
   lease(b:MeetingBinding,capability:'speak'|'share'):MeetingLease {
