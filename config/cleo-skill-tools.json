@@ -50,7 +50,7 @@
     {
       "name": "redline_contract",
       "path": "/tools/redline_contract",
-      "description": "Create a separate Word copy with precise tracked changes and explanatory comments using exact source paragraphs, plus a PDF showing visible red/blue changes for phone viewing. Only editable paragraphs; one replacement per paragraph. Returns two verified files and signed download URLs, not delivery. Use both links if this line does not support attachments. When Google is connected, also creates and verifies a separate extracted-text Google Doc with native suggestions and returns its exact link. The generated review copy is made anyone-with-link Viewer after verification. Report sharing only when sharing=anyone_with_link_viewer; originals and private context are not shared.",
+      "description": "Create a separate Word copy with precise tracked changes and explanatory comments using exact source paragraphs, plus a PDF showing visible red/blue changes for phone viewing. Only editable paragraphs; one replacement per paragraph. Returns two verified files and signed transfer URLs, not delivery. Use Keiki download_url then send_file to attach both original files to the requesting conversation; keep transfer URLs internal unless the user asks for links. When Google is connected, also creates and verifies a separate extracted-text Google Doc with native suggestions and returns its exact link. The generated review copy is made anyone-with-link Viewer after verification. Report sharing only when sharing=anyone_with_link_viewer; originals and private context are not shared.",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -147,7 +147,7 @@
     {
       "name": "create_legal_draft",
       "path": "/tools/create_legal_draft",
-      "description": "Create a new Word draft from complete user-authorised text after intake and source selection. Checks text round-trip and persistence, not legal accuracy or visual layout. Returns a signed download link; does not send.",
+      "description": "Create a new Word draft from complete user-authorised text after intake and source selection. Checks text round-trip and persistence, not legal accuracy or visual layout. Returns a signed transfer URL; does not send. Use Keiki download_url then send_file to attach the original Word file to the requesting conversation; keep the transfer URL internal unless the user asks for a link.",
       "input_schema": {
         "type": "object",
         "properties": {
