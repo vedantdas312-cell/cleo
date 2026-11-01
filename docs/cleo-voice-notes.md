@@ -13,3 +13,11 @@ Runtime requirements: existing `CLEO_CONTEXT_DB`, `OPENAI_API_KEY` as an encrypt
 Verification: 103 tests pass, including narration mismatch/incomplete/timeout rejection, persistence, owner separation, retry reuse, HTTP authentication and signed downloads. Real local and hosted Realtime calls each produced a 9.95-second WAV with a matching transcript. Hosted signed download, checksum, retry reuse and signature-tampering checks passed. The live Keiki tool and prompt were read back successfully. The user-confirmed incoming voice note was also observed in Keiki's conversation history. Actual outgoing voice-note delivery and subsequent complementary text must be checked in the live conversation after deployment.
 
 Sources: [Keiki cloud agents](https://onkeiki.com/docs/cloud-agents), [Keiki capabilities](https://onkeiki.com/docs/capabilities), [OpenAI Realtime conversations](https://developers.openai.com/api/docs/guides/realtime-conversations). The older [Speech API](https://developers.openai.com/api/docs/guides/text-to-speech) is deprecated; this connection uses Realtime instead.
+
+## Live delivery result — 1 November 2026
+
+Keiki trace `31c4c71b37448f006e40bc48577da205` confirms the actual user test: the domain/text inputs and voice-note transcript were handled in the same continued conversation. `create_voice_note` succeeded, and `download_url` fetched a 703,244-byte WAV. `send_file` was called with `voice: true` and rejected with: “This line does not support direct file uploads. Host the file at a public URL and send the link instead.” Cleo then sent the voice-answer text fallback and a separate answer about the domain. No outgoing voice bubble was delivered; the no-repetition audio-plus-text success path remains unverified.
+
+The live prompt now records the verified shared-line limitation and avoids generating more paid audio for that line unless the user explicitly asks for an audio download or a new delivery test follows a channel change. The desired voice-first policy remains for a supported channel. Prompt readback and shared-policy checks passed.
+
+The personal Keiki Channels → Add channel → iMessage dialog displayed $300/month, billed in addition to the plan, with a coupon field. No purchase or channel change was made. A dedicated line's delivery must still be tested before claiming success.
