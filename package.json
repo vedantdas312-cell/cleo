@@ -34,13 +34,15 @@
     "html-to-text": "10.0.1",
     "jszip": "^3.10.2",
     "pdfkit": "^0.20.2",
-    "pg": "^8.23.1"
+    "pg": "^8.23.1",
+    "ws": "8.22.1"
   },
   "devDependencies": {
     "@types/html-to-text": "^9.0.4",
     "@types/node": "^26.6.6",
     "@types/pdfkit": "^0.17.7",
     "@types/pg": "^8.23.1",
+    "@types/ws": "8.18.2",
     "typescript": "^7.0.2"
   }
 }
