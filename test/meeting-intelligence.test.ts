@@ -50,6 +50,11 @@ test('authenticated tool ingress ignores model commands and refuses internal, gr
   const context={agentId:'agent',phone:'owner-phone',channel:{channel:'sms',provider:'photon',isDirect:true,teamId:'line',userId:'owner-phone',messageId:'provider-id',inboundText:'quiet'}};
   const body={context,input:{text:'speak',owner:'someone-else'}};
   const event=verifiedKeikiToolEvent(body,'agent','line','owner');assert.equal(event.text,'quiet');assert.equal(event.id,'provider-id');
+  // Sanitized shape of the actual shared-line status turn: gateway, no teamId.
+  const shared={...body,context:{...context,channel:{...context.channel,provider:'blooio',teamId:undefined,gateway:'line'}}};
+  assert.equal(verifiedKeikiToolEvent(shared,'agent','line','owner').text,'quiet');
+  assert.throws(()=>verifiedKeikiToolEvent({...shared,context:{...shared.context,channel:{...shared.context.channel,gateway:'other',teamId:'line'}}},'agent','line','owner'));
+  assert.throws(()=>verifiedKeikiToolEvent({...shared,context:{...shared.context,channel:{...shared.context.channel,gateway:undefined,teamId:'line'}}},'agent','line','owner'));
   for(const patch of [{internal:true},{agentId:'other'},{channel:{...context.channel,isDirect:false}},
     {channel:{...context.channel,userId:'other'}},{channel:{...context.channel,messageId:undefined}},
     {channel:{...context.channel,provider:undefined}}])assert.throws(()=>verifiedKeikiToolEvent({...body,context:{...context,...patch}},'agent','line','owner'));
