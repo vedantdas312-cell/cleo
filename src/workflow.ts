@@ -74,8 +74,9 @@ export class Workflow {
     const result = await this.voiceNotes.create(owner,request.input);
     if (result.status !== 'generated' || !result.id) return result;
     const expires = Math.floor(Date.now()/1000) + 900;
-    return {...result, download_url: `${this.config.publicUrl}/voice/${result.id}?owner=${owner}&expires=${expires}&signature=${this.sign('voice:'+result.id,owner,expires)}`,
-      instruction:'Audio generated, not sent. Reconcile the latest user messages, download this URL into a relative sandbox file, then use Keiki send_file with voice enabled to this same conversation. Use the tool schema actually provided. After confirmed sending, send only complementary text such as links or new next steps; never repeat the transcript unless asked. If voice-note delivery is explicitly unsupported, do not retry or call a link a voice note. Report the limitation and answer in text. An uncertain send requires inspection before repeating.'};
+    const download_url = `${this.config.publicUrl}/voice/${result.id}?owner=${owner}&expires=${expires}&signature=${this.sign('voice:'+result.id,owner,expires)}`;
+    return {...result, download_url, playback_url: download_url+'&play=1', expires_in_seconds:900,
+      instruction:'Audio generated, not sent. Reconcile the latest user messages, then send the exact playback_url to this same conversation using reply, labelled Listen to my reply. This is a playable web link, not an attached iMessage voice bubble. Do not use send_file on this shared line. After the link message succeeds, send a separate text message only for complementary material such as clickable links or new next steps; never repeat, summarise or transcribe the audio unless asked. The link expires after fifteen minutes; reuse the same request_id and identical text for a refreshed link while the audio is retained. An uncertain message send requires inspection before repeating.'};
   }
   voiceDownload(url: URL) {
     const id = url.pathname.slice('/voice/'.length), owner = url.searchParams.get('owner') ?? '';

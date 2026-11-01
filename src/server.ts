@@ -6,6 +6,7 @@ import { createServer, type IncomingMessage } from 'node:http';
 import { DocumentError } from './docx.ts';
 import { Workflow, equalSecret, type ToolRequest } from './workflow.ts';
 import { LegalSkillLibrary } from './legal-skills.ts';
+import { voicePlayer, audioRange } from './voice-player.ts';
 
 async function readJson(request: IncomingMessage): Promise<ToolRequest> {
   const chunks: Buffer[] = []; let bytes = 0;
@@ -28,10 +29,20 @@ export function createApp(workflow: Workflow, skills = new LegalSkillLibrary()) 
     try {
       const url = new URL(request.url ?? '/', workflow.config.publicUrl);
       if (request.method === 'GET' && url.pathname === '/health') return json(200, { ok: true, service: 'cleo-redlines', revision: process.env.CLEO_BUILD_SHA ?? 'development' });
-      if (request.method === 'GET' && url.pathname.startsWith('/voice/')) {
+      if (['GET','HEAD'].includes(request.method ?? '') && url.pathname.startsWith('/voice/')) {
         const bytes = workflow.voiceDownload(url);
-        response.writeHead(200, {'Content-Type':'audio/wav','Content-Disposition':'attachment; filename="Cleo-voice.wav"'});
-        response.end(bytes); return;
+        response.setHeader('Referrer-Policy','no-referrer');
+        response.setHeader('X-Robots-Tag','noindex, nofollow');
+        if (url.searchParams.get('play') === '1') {
+          response.writeHead(200, {'Content-Type':'text/html; charset=utf-8','Content-Security-Policy':"default-src 'none'; media-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'"});
+          response.end(request.method==='HEAD' ? undefined : voicePlayer(url)); return;
+        }
+        let range;
+        try { range = request.method==='HEAD' ? null : audioRange(request.headers.range,bytes.length); }
+        catch { response.writeHead(416,{'Content-Range':`bytes */${bytes.length}`});response.end();return; }
+        response.writeHead(range ? 206 : 200, {'Content-Type':'audio/wav','Content-Disposition':'inline; filename="Cleo-voice.wav"','Accept-Ranges':'bytes',
+          'Content-Length':range ? range.end-range.start+1 : bytes.length,...(range ? {'Content-Range':`bytes ${range.start}-${range.end}/${bytes.length}`} : {})});
+        response.end(request.method==='HEAD' ? undefined : range ? bytes.subarray(range.start,range.end+1) : bytes); return;
       }
       if (request.method === 'GET' && (url.pathname.startsWith('/files/') || url.pathname.startsWith('/drafts/') || url.pathname.startsWith('/previews/'))) {
         const file = await workflow.download(url);

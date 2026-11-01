@@ -308,7 +308,7 @@
     {
       "name": "create_voice_note",
       "path": "/tools/create_voice_note",
-      "description": "Generate a short AI voice note from your final spoken answer. Does NOT send it. Use on voice-note requests or explicit audio requests; incorporate latest text corrections first. Reuse request_id with identical text on retries. Only generated status returns audio; download into the sandbox and send_file with voice enabled, then send complementary text without repeating the audio. Never claim delivery from this tool alone.",
+      "description": "Generate a short AI audio reply from your final answer. Does NOT send it. Incorporate latest voice and text instructions first. Reuse request_id and identical text on retries or link refreshes. Only generated status returns playback_url: send that exact playable link using reply, then a separate complementary text message without repeating the audio. Never use send_file on this shared line or claim the link is a native voice bubble.",
       "input_schema": {
         "type": "object",
         "properties": {
