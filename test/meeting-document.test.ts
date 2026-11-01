@@ -22,17 +22,17 @@ test('walkthrough reads only exact persisted owner redlines; excludes private ra
  const output=await redlineDocx(bytes,plan);await store.saveOutput({id:'redline-1',owner,sourceId,bytes:output.bytes,filename:'redline.docx',plan,outputSha256:output.outputSha256});
  const view=await workflow.meetingDocument(owner,sourceId,'redline-1');
  assert.deepEqual(view.redlines,[{id:'r1',paragraphId:'p0',original:'sixty days',replacement:'thirty days'}]);assert.doesNotMatch(JSON.stringify(view),/PRIVATE_SENTINEL|reason|filename/);
- assert.equal((await workflow.meetingDocument(owner,sourceId)).redlines.length,0);
+ assert.equal((await workflow.meetingDocument(owner,sourceId)).redlines.length,1);
  const context=new MatterContext(':memory:');context.register(owner,sourceId,'Contract');workflow.matter=context;
- let checks=0;workflow.google={presentationAllowed:async()=>true,publish:async(o:string,s:string,p:string)=>{checks++;assert.equal(o,owner);assert.equal(s,sourceId);assert.equal(p,'redline-1');return {status:'verified_suggestions',sharing:'anyone_with_link_viewer',document_id:'verified-google-doc'};}} as any;
+ let checks=0;workflow.google={publish:async()=>{throw new Error('Presentation must not publish');},token:async()=>{checks++;return 'fixture';},fetchImpl:async()=>Response.json({permissions:[]})} as any;
  assert.equal(await workflow.meetingGoogleDocument(owner,sourceId,'redline-1'),undefined);assert.equal(checks,0);
  context.claimExport(owner,sourceId,'redline-1');context.exportProgress(owner,sourceId,'redline-1','verified','verified-google-doc');
- assert.equal(workflow.meetingOutputId(owner,sourceId),'redline-1');assert.equal(workflow.meetingOutputId('other',sourceId),undefined);assert.equal(workflow.meetingOutputId(owner,sourceId,'explicit-review'),'explicit-review');
- context.claimExport(owner,sourceId,'unfinished');assert.equal(workflow.meetingOutputId(owner,sourceId),'redline-1');
- context.exportProgress(owner,sourceId,'unfinished','verified','second-doc');assert.throws(()=>workflow.meetingOutputId(owner,sourceId),/multiple saved reviews/);
- context.db.prepare('DELETE FROM exports WHERE owner=? AND source=? AND plan=?').run(owner,sourceId,'unfinished');
- assert.equal(await workflow.meetingGoogleDocument(owner,sourceId,'redline-1'),'verified-google-doc');assert.equal(checks,1);
- assert.equal(await workflow.meetingGoogleDocument('other',sourceId,'redline-1'),undefined);context.close();
+ assert.equal(await workflow.meetingOutputId(owner,sourceId),'redline-1');assert.equal(await workflow.meetingOutputId('other',sourceId),undefined);assert.equal(await workflow.meetingOutputId(owner,sourceId,'explicit-review'),'explicit-review');
+ // Export bookkeeping without a persisted output cannot select a different review.
+ context.claimExport(owner,sourceId,'unfinished');context.exportProgress(owner,sourceId,'unfinished','verified','second-doc');
+ assert.equal(await workflow.meetingOutputId(owner,sourceId),'redline-1');
+ assert.equal(await workflow.meetingGoogleDocument(owner,sourceId,'redline-1'),undefined);assert.equal(checks,1);
+ assert.equal(await workflow.meetingGoogleDocument('other',sourceId,'redline-1'),undefined);context.close();workflow.matter=undefined;
  await assert.rejects(workflow.meetingDocument('other',sourceId,'redline-1'));await assert.rejects(workflow.meetingDocument(owner,sourceId,'invented'));
  store.db.prepare("UPDATE files SET data=json_set(data,'$.outputSha256','bad') WHERE kind='output' AND id=?").run('redline-1');
  await assert.rejects(workflow.meetingDocument(owner,sourceId,'redline-1'));store.db.close();rmSync(dir,{recursive:true,force:true});

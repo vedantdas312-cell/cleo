@@ -309,7 +309,7 @@
     {
       "name": "join_meeting",
       "path": "/tools/join_meeting",
-      "description": "Join quietly only after the owner sends a fresh direct Google Meet link or says join followed by that link. Use the provider message ID as request_id when available; the server binds the actual platform message ID regardless of this field. Never invent meeting intent or use a document/transcript link. Requires an authenticated Keiki webhook with provider-stamped direct-message identity. Choose the imported source_id for the current contract and its saved output_id from redline_contract when walking through edits. Returns attendance status; never claim joined on pending/uncertain. No permission to speak/share is granted. Return the exact private command help from the result. Keep the same request_id on retries; never create a second bot after an uncertain join.",
+      "description": "Join quietly after a fresh authenticated direct owner invitation with a Google Meet link, expressed naturally. Use the provider message ID as request_id; the server binds platform identity and exact message. Choose the current imported source_id and an explicit saved output_id when known; one unambiguous saved review can be resolved automatically. Clarify ambiguous contracts or review versions. Return actual attendance and presentation readiness briefly, without command instructions. Pending is not joined. Joining grants neither speaking nor sharing. Reuse the same request_id after uncertain outcomes.",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -357,7 +357,7 @@
     {
       "name": "meeting_control",
       "path": "/tools/meeting_control",
-      "description": "Call FIRST for every owner iMessage during an active meeting. A Realtime agent interprets the authenticated inbound message naturally, including combined requests, private guidance, reminders, public speech, sharing, navigation and handoffs. Accepts no command text from the model. No fixed phrases or codes are required. Anyone in the meeting may also address Cleo aloud and control public meeting actions. Private reminders go only to this owner iMessage, never to room audio. Report actual returned status and interpretation failures; permissions alone do not confirm playback or screen delivery. Do not teach command syntax.",
+      "description": "Call FIRST for every owner iMessage during an active meeting, including private steering and questions. Interprets the actual platform-authenticated message naturally; accepts no model-written command text. Supports combined requests, takeover/handoff, share/stop/navigation and private reminders. No fixed phrases, codes or hashtags. iMessage answers stay private unless the owner explicitly requests public speech. Spoken questions are public unless private advice is explicitly requested. Any attendee may address Cleo and control public speech/sharing; private advice stays with the authenticated owner. Ordinary guidance affects the next response boundary; stop interrupts immediately. Report actual status and failures, never infer heard audio or visible content from permission alone.",
       "input_schema": {
         "type": "object",
         "properties": {},

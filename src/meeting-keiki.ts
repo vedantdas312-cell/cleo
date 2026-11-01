@@ -3,7 +3,7 @@ import { DocumentError } from './docx.ts';
 import { type OwnerMeetingEvent } from './meeting-session.ts';
 
 export function meetingCommandHelp() {
-  return 'Speak or text naturally. Anyone in the meeting can address Cleo, request a document walkthrough, or reclaim the floor. iMessage guidance stays private. Private reminders go to the owner over iMessage, even when requested aloud. Speaking and sharing are separate requests. Nothing is accepted or signed.';
+  return 'Speak or text naturally. Anyone in the meeting can address Cleo, request a document walkthrough, or reclaim the floor. iMessage guidance stays private. The channel and requested audience determine where a reminder is given; private notes are never read aloud. Speaking and sharing are separate requests. Nothing is accepted or signed.';
 }
 // The legacy webhook key authenticates the whole platform envelope, including
 // inboundText. A model may request this tool but cannot supply its command text.

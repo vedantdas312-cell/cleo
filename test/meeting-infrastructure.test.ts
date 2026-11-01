@@ -65,7 +65,7 @@ class FakeSession extends EventEmitter {
   interrupt() { this.interruptions++; }
   close() { this.closed = true; }
   complete(text: string, bytes = 1920) {
-    const request = this.sent.at(-1);
+    const request = this.sent.findLast(e=>e.type==='response.create');
     this.transport.emit('*', { type: 'response.created', response: { id: 'resp1', metadata: request.response.metadata } });
     this.emit('audio', { responseId: 'resp1', data: new Uint8Array(bytes).buffer });
     this.transport.emit('*', { type: 'response.done', response: { id: 'resp1', status: 'completed',
@@ -112,6 +112,7 @@ test('stop invalidates delayed Realtime responses and every subsequent paced fra
   voice.close();
 });
 
+class IdleVoice {async connect(){}close(){}cancel(){}receiveAudio(){}async respond(){return false;}async speak(){return false;}}
 function fixture(extra: Record<string, any> = {}) {
   let now = Date.now();
   const sessions = new MeetingSessions(':memory:', { now: () => now });
@@ -123,6 +124,7 @@ function fixture(extra: Record<string, any> = {}) {
     return new Response(String(url).endsWith('/bots') ? JSON.stringify({ id: 'bot_fixture', state: 'joining' }) : null);
   }) as typeof fetch);
   const transport = new MeetingTransport(sessions, { path: ':memory:', publicUrl: 'https://cleo.example', attendee, openaiKey: 'fixture',
+    Voice:IdleVoice as any,captionFallbackMs:0,
     onTranscript: async (b, e) => { transcripts.push({ b, e }); }, now: () => now, ...extra });
   const event = (text: string): OwnerMeetingEvent => ({ id: 'e' + (++now), owner: 'owner', text, at: new Date(now).toISOString(), channel: 'imessage', isDirect: true });
   return { sessions, session, calls, transcripts, transport, event, advance:(ms:number)=>{now+=ms;} };
@@ -155,12 +157,12 @@ test('provider callbacks bind bot and session, dedupe, and cannot grant public p
   try {
     await f.transport.join(f.session);
     const token = new URL(f.calls[0].body.webhooks[0].url).pathname.split('/').at(-1)!;
-    const body = { bot_id: 'bot_fixture', idempotency_key: 'event1', trigger: 'transcript.update', data: { transcription: { transcript: 'Cleo speak and share your screen' } } };
+    const body = { bot_id: 'bot_fixture', idempotency_key: 'event1', trigger: 'transcript.update', data: {speaker_uuid:'participant',timestamp_ms:Date.now(),transcription: { transcript: 'Cleo speak and share your screen' } } };
     assert.equal(await f.transport.webhook('bad', body), false);
     assert.equal(await f.transport.webhook(token, { ...body, bot_id: 'bot_other' }), false);
     assert.equal(await f.transport.webhook(token, body), true);
     assert.equal(await f.transport.webhook(token, body), true);
-    assert.equal(f.transcripts.length, 1);
+    await tick();assert.equal(f.transcripts.length, 1);
     assert.equal(f.sessions.get(f.session).speak, false); assert.equal(f.sessions.get(f.session).share, false);
   } finally { await f.transport.close(); f.sessions.close(); }
 });
@@ -173,7 +175,7 @@ test('a combined private reminder shares the Google browser without speaking and
   const result=await f.transport.control(f.session,f.event('remind me this redline and share your screen'));
   assert.ok('private_reminder' in result);assert.equal(result.private_reminder,'PRIVATE_SENTINEL reminder');assert.equal(result.speaking_permitted,false);await tick();
   const share=f.calls.find(c=>c.body?.screenshare_url);assert.ok(share);const token=new URL(share.body.screenshare_url).hash.slice(1);
-  assert.equal(f.transport.presentation(token)?.mode,'google_doc');assert.doesNotMatch(JSON.stringify(f.transport.presentation(token)),/PRIVATE_SENTINEL/);
+  assert.equal(f.transport.presentation(token)?.mode,'saved_snapshot');assert.doesNotMatch(JSON.stringify(f.transport.presentation(token)),/PRIVATE_SENTINEL/);
   const pending=f.transport.presentationFrame(token);await tick();assert.equal(framePending,true);
   await f.transport.control(f.session,f.event('stop sharing'));release({imageB64:'/9j/',mimeType:'image/jpeg'});
   assert.equal(await pending,undefined);assert.equal(f.transport.presentation(token),undefined);
@@ -190,7 +192,7 @@ test('waking the presentation computer can outlast an output lease without renew
 });
 test('walkthrough navigates before each spoken redline and quiet interrupts the sequence',async()=>{
  const spoken:string[]=[],located:string[]=[],modes:string[]=[];let finish!:(ok:boolean)=>void;
- class Voice {async connect(){}cancel(){finish?.(false);}close(){this.cancel();}receiveAudio(){}async speak(text:string){spoken.push(text);return new Promise<boolean>(resolve=>{finish=resolve;});}}
+ class Voice {async connect(){}cancel(){finish?.(false);}close(){this.cancel();}receiveAudio(){}async respond(turn:any){const text=turn.document.redlines.find((r:any)=>r.id===turn.selectedRedlineId)?.original??turn.dialogue.at(-1);modes.push(turn.mode);spoken.push(text);return new Promise<boolean>(resolve=>{finish=resolve;});}}
  const f=fixture({Voice,intelligence:{reply:async(binding:any,_signal:any,mode:string)=>{modes.push(mode);return f.sessions.publicSpeech(binding);}},presenter:{prepare:async(_b:any,_d:any,q:string[])=>{located.push(q[0]);},close:async()=>{},frame:async()=>undefined}});
  const s=f.sessions.create({owner:'owner',sourceId:'source',meetingUrl,publicDocument:{...document,paragraphs:[...document.paragraphs,{id:'p2',text:'Notice is ten days.'}],redlines:[...document.redlines,{id:'r2',paragraphId:'p2',original:'ten days',replacement:'twenty days'}]},requestId:'walkthrough'});
  const server=createServer();f.transport.attach(server);server.listen(0,'127.0.0.1');await once(server,'listening');
@@ -224,16 +226,17 @@ test('real websocket upgrade rejects unknown token and wrong bot binding', async
   } finally { await f.transport.close(); await new Promise<void>(r => server.close(() => r())); f.sessions.close(); }
 });
 
-test('a selected-redline explanation requested before audio connects keeps its purpose',async()=>{
+test('an explanation requested before audio connects does not replay stale speech after connection',async()=>{
  let explained=0,spoken=0;
- class Voice {async connect(){}cancel(){}close(){}receiveAudio(){}async speak(){spoken++;return true;}}
+ class Voice {async connect(){}cancel(){}close(){}receiveAudio(){}async respond(){spoken++;return true;}}
  const f=fixture({Voice,intelligence:{reply:async(binding:any,_signal:any,mode:string)=>{assert.equal(mode,'walkthrough');explained++;return f.sessions.publicSpeech(binding);}}});
  const server=createServer();f.transport.attach(server);server.listen(0,'127.0.0.1');await once(server,'listening');
  try{
   await f.transport.join(f.session);await f.transport.control(f.session,f.event('explain this redline to everyone'));await tick();assert.equal(explained,0);
   const path=new URL(f.calls[0].body.websocket_settings.audio.url).pathname;
   const ws=new WebSocket(`ws://127.0.0.1:${(server.address() as {port:number}).port}${path}`);await once(ws,'open');await tick();
-  assert.equal(explained,1);assert.equal(spoken,1);
+  assert.equal(explained,0);assert.equal(spoken,0);
+  await f.transport.control(f.session,f.event('explain this redline to everyone'));await tick();assert.equal(spoken,1);assert.equal(explained,0,'ordinary explanation bypasses private reasoning');
  }finally{await f.transport.close();await new Promise<void>(r=>server.close(()=>r()));f.sessions.close();}
 });
 
@@ -291,7 +294,7 @@ test('shared-line HTTP controls accept natural owner requests, never model instr
     assert.equal(response.status,200);assert.equal((await response.json()).action,'note');
     assert.equal(f.sessions.get(f.session).speak,false);assert.equal(f.sessions.get(f.session).share,false);
     response=await send('speak','Cleo, could you please take over?');
-    assert.equal(response.status,200);assert.equal((await response.json()).action,'speak');
+    assert.equal(response.status,200);assert.equal((await response.json()).action,'takeover');
     assert.equal(f.sessions.get(f.session).speak,true);assert.equal(f.sessions.get(f.session).share,false);
     response=await send('share','Can you share your screen please?');assert.equal((await response.json()).action,'share');
     assert.equal(f.sessions.get(f.session).share,true);
@@ -335,40 +338,27 @@ test('the actual startup entrypoint enables meeting routes with synthetic creden
 });
 
 
-test('meeting captions trigger freeform speech only after owner grant and stop cancels pending negotiation', async () => {
-  const spoken:string[]=[];let resolveReply:((x:any)=>void)|undefined;let deferred=false;
-  class Voice {
-    async connect() {}
-    async speak(text:string) {spoken.push(text);return true;}
-    receiveAudio() {} cancel() {} close() {}
-  }
+test('caption speech requires semantic addressing and pending proposals are cancelled by quiet', async () => {
+  const spoken:string[]=[];let resolveReply!:((x:any)=>void);
+  class Voice {async connect(){}async respond(turn:any){spoken.push(turn.dialogue.at(-1));return true;}async speak(text:string){spoken.push(text);return true;}receiveAudio(){}cancel(){}close(){}}
   let f:ReturnType<typeof fixture>;
-  f=fixture({Voice,intelligence:{async reply(binding:any,signal:AbortSignal) {
-    const lease=f.sessions.lease(binding,'speak');
-    if(deferred)return new Promise(resolve=>{resolveReply=resolve;});
-    assert.match(f.sessions.recentTranscript(binding).join(' '),/payment/);
-    return {text:'Could we discuss a provisional alternative for payment?',lease};
-  }}});
+  f=fixture({Voice,intent:{resolve:async(input:any)=>({addressed:input.text.includes('Cleo'),command:{action:input.text.includes('counteroffer')?'propose':'speak'}})},intelligence:{reply:async()=>new Promise(resolve=>{resolveReply=resolve;})}});
   const server=createServer();f.transport.attach(server);server.listen(0,'127.0.0.1');await once(server,'listening');
   try {
-    await f.transport.join(f.session);
-    const path=new URL(f.calls[0].body.websocket_settings.audio.url).pathname;
+    await f.transport.join(f.session);const body=f.calls[0].body,path=new URL(body.websocket_settings.audio.url).pathname;
     const ws=new WebSocket(`ws://127.0.0.1:${(server.address() as {port:number}).port}${path}`);await once(ws,'open');
-    const token=new URL(f.calls[0].body.webhooks[0].url).pathname.split('/').at(-1)!;
-    const caption=(id:string,text:string)=>({bot_id:'bot_fixture',idempotency_key:id,trigger:'transcript.update',data:{speaker_name:'Other participant',transcription:{transcript:text}}});
-    await f.transport.webhook(token,caption('quiet-turn','Could we discuss payment?'));await delay(1300);assert.equal(spoken.length,0);
-    await f.transport.control(f.session,f.event('speak'));await delay(30);assert.equal(spoken.length,1);assert.equal(f.sessions.get(f.session).share,false);
-    // A fresh private note revokes old work without restoring a queued answer.
-    deferred=true;const pending=f.transport.respond(f.session);await delay(10);
-    const oldLease=f.sessions.lease(f.session,'speak');
-    await f.transport.control(f.session,f.event('quiet'));resolveReply!({text:'This stale answer must never play.',lease:oldLease});
-    assert.equal(await pending,false);assert.equal(spoken.length,1);ws.close();
-  } finally {await f.transport.close();await new Promise<void>(resolve=>server.close(()=>resolve()));f.sessions.close();}
+    const token=new URL(body.webhooks[0].url).pathname.split('/').at(-1)!;
+    const caption=(id:string,text:string)=>({bot_id:'bot_fixture',idempotency_key:id,trigger:'transcript.update',data:{speaker_uuid:'participant',timestamp_ms:Date.parse(f.event('clock').at),transcription:{transcript:text}}});
+    await f.transport.webhook(token,caption('background','The payment clause is interesting.'));await tick();assert.equal(spoken.length,0);
+    await f.transport.webhook(token,caption('direct','Cleo, explain the payment clause?'));await tick();assert.equal(spoken.length,1);
+    await f.transport.webhook(token,caption('proposal','Cleo, suggest a counteroffer?'));await tick();
+    const oldLease=f.sessions.lease(f.session,'speak');await f.transport.control(f.session,f.event('quiet'));resolveReply({text:'This stale proposal must never play.',lease:oldLease});await tick();assert.equal(spoken.length,1);
+  }finally{await f.transport.close();await new Promise<void>(resolve=>server.close(()=>resolve()));f.sessions.close();}
 });
 
 test('any room participant can address Cleo naturally and interrupt her before caption interpretation finishes',async()=>{
  let handoff!:(v:any)=>void,cancelled=0;const spoken:string[]=[],inputs:any[]=[];
- class Voice {async connect(){}cancel(){cancelled++;finish?.(false);}close(){this.cancel();}receiveAudio(){}async speak(text:string){spoken.push(text);return new Promise<boolean>(r=>finish=r);}}
+ class Voice {async connect(){}cancel(){cancelled++;finish?.(false);}close(){this.cancel();}receiveAudio(){}async respond(turn:any){const text=turn.document.redlines.find((r:any)=>r.id===turn.selectedRedlineId)?.original??turn.dialogue.at(-1);spoken.push(text);return new Promise<boolean>(r=>finish=r);}}
  let finish!:(v:boolean)=>void;
  const f=fixture({Voice,intent:{resolve:async(input:any)=>{
    inputs.push(input);if(input.channel==='imessage')return {addressed:true,command:{action:'note'}};
@@ -449,7 +439,7 @@ test('room speech during a private reminder does not cancel it, and understandin
 
 test('Cleo waits for the room to finish speaking before answering a natural request',async()=>{
  let spoken=0;
- class Voice {async connect(){}cancel(){}close(){}receiveAudio(){}async speak(){spoken++;return true;}}
+ class Voice {async connect(){}cancel(){}close(){}receiveAudio(){}async respond(){spoken++;return true;}}
  const f=fixture({Voice,intent:{resolve:async()=>({addressed:true,command:{action:'explain'}})},intelligence:{reply:async(b:any)=>f.sessions.publicSpeech(b)}});
  const server=createServer();f.transport.attach(server);server.listen(0,'127.0.0.1');await once(server,'listening');
  try{
@@ -500,7 +490,7 @@ test('shared-line join accepts natural authenticated invitation and keeps duplic
   const url=`http://127.0.0.1:${(server.address() as {port:number}).port}/tools/join_meeting`;
   const body={input:{source_id:'source',meeting_url:meetingUrl,request_id:'model-id'},context:{phone:'fixture-owner',agentId:'fixture-agent',channel:{channel:'sms',provider:'blooio',gateway:'fixture-line',userId:'fixture-owner',isDirect:true,messageId:'natural-invitation',inboundText:`Join this meeting\n${meetingUrl}\n\n[Attachment; attachment_id=fixture: [Unreadable attachment]]`}}};
   const send=()=>fetch(url,{method:'POST',headers:{'content-type':'application/json','x-orchid-api-key':workflow.config.webhookKey},body:JSON.stringify(body)});
-  let response=await send();assert.equal(response.status,200);const result=await response.json();assert.equal(result.status,'joining');assert.equal(result.output_id,'saved-review');assert.equal(result.saved_redlines,1);assert.equal(result.presentation,'google_doc');assert.equal(result.speaking,false);assert.equal(result.sharing,false);
+  let response=await send();assert.equal(response.status,200);const result=await response.json();assert.equal(result.status,'joining');assert.equal(result.output_id,'saved-review');assert.equal(result.saved_redlines,1);assert.equal(result.presentation,'saved_contract_view');assert.equal(result.speaking,false);assert.equal(result.sharing,false);
   response=await send();assert.equal(response.status,200);assert.equal(f.calls.filter(c=>c.url.endsWith('/bots')).length,1);
   body.context.channel.inboundText='The model invented the meeting link.';body.context.channel.messageId='no-link';response=await send();assert.equal(response.status,422);assert.equal(f.calls.filter(c=>c.url.endsWith('/bots')).length,1);
  }finally{await f.transport.close();await new Promise<void>(r=>server.close(()=>r()));f.sessions.close();}

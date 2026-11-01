@@ -9,7 +9,8 @@ import { MatterContext, type ContextEvent } from './matter-context.ts';
 import type { GoogleMeet } from './google-meet.ts';
 import type { GoogleRedline } from './google-redline.ts';
 import { GoogleEditing, type DocEdit } from './google-editing.ts';
-import { publicDocument, type PublicDocument, type MeetingSessions, type OwnerMeetingEvent } from './meeting-session.ts';
+import { type PublicDocument, type MeetingSessions, type OwnerMeetingEvent } from './meeting-session.ts';
+import { preparePresentation, publicPresentationMetadata, reusablePresentation, verifiedGooglePresentation, type PreparedPresentation } from './meeting-presentation-model.ts';
 
 export type ToolAttachment = { filename?: string | null; url?: string; sha256?: string; mime_type?: string };
 const MIME_EXTENSIONS: Record<string, string> = {
@@ -57,6 +58,7 @@ export class Workflow {
     if(matter&&google&&typeof google.request==='function')this.editing=new GoogleEditing(google.request.bind(google),matter);
     this.store = store; this.config = config; this.fetch = fetchImpl;
   }
+  private presentations = new Map<string,PreparedPresentation>();
   owner(request: ToolRequest) {
     const context = request?.context;
     // Keiki's current ChannelEnvelope nests its channel name; older webhooks used a string.
@@ -70,24 +72,30 @@ export class Workflow {
     const owner = this.owner(request);
     return this.meet ? this.meet.create(owner,request.input) : {status:'not_configured',instruction:'Google Meet is not connected.'};
   }
-  async meetingDocument(owner: string, sourceId: string, outputId?: string): Promise<PublicDocument> {
-    const source = await this.store.getSource(sourceId,owner);
-    if (!source) throw new DocumentError('Contract not found for this meeting owner.');
-    const inspected = await inspectDocx(source.bytes);
-    let redlines: PublicDocument['redlines'] = [];
-    if (outputId) {
-      const output = await this.store.getOutput(outputId,owner);
-      if (!output || output.sourceId !== sourceId || sha256(output.bytes) !== output.outputSha256
-        || output.plan.sourceSha256 !== inspected.sourceSha256) throw new DocumentError('Saved redline does not match this owner and contract.');
-      // Revalidate the persisted plan against the original bytes. No model-supplied replacement is accepted here.
-      await redlineDocx(source.bytes,output.plan);
-      redlines=output.plan.changes.map((r,i)=>({id:`r${i+1}`,paragraphId:r.paragraphId,original:r.original,replacement:r.replacement}));
-    }
-    // File names and comment reasons can contain private strategy; keep both out of the public surface.
-    return publicDocument({title:'Contract review',paragraphs:inspected.paragraphs.map(p=>({id:p.id,text:p.text})),redlines});
+  async meetingPresentation(owner:string,sourceId:string,outputId?:string):Promise<PreparedPresentation> {
+    const source=await this.store.getSource(sourceId,owner);
+    if(!source||source.owner!==owner||source.id!==sourceId)throw new DocumentError('Contract not found for this meeting owner.');
+    const selected=await this.meetingOutputId(owner,sourceId,outputId);
+    const output=selected?await this.store.getOutput(selected,owner):undefined;
+    if(selected&&(!output||output.id!==selected))throw new DocumentError('Saved review not found for this owner and contract.');
+    const key=JSON.stringify([owner,sourceId,selected??null]);
+    const previous=this.matter?.presentation(owner,sourceId,selected)??this.presentations.get(key);
+    if(reusablePresentation(previous,source,output))return structuredClone(previous);
+    const prepared=await preparePresentation(source,output);
+    this.matter?.savePresentation(prepared);this.presentations.set(key,prepared);
+    return structuredClone(prepared);
   }
-  meetingOutputId(owner:string,sourceId:string,outputId?:string) {
-    return outputId??this.matter?.meetingReview(owner,sourceId);
+  async meetingDocument(owner: string, sourceId: string, outputId?: string): Promise<PublicDocument> {
+    return (await this.meetingPresentation(owner,sourceId,outputId)).document;
+  }
+  async meetingOutputId(owner:string,sourceId:string,outputId?:string) {
+    if(outputId!==undefined)return outputId;
+    const ids=this.store.listOutputIds?await this.store.listOutputIds(owner,sourceId):
+      [...new Set([...this.presentations.values()].filter(p=>p.owner===owner&&p.sourceId===sourceId&&p.outputId).map(p=>p.outputId!))];
+    // Older stores without a list operation can still migrate their previously verified export.
+    if(!this.store.listOutputIds){const known=this.matter?.meetingReview(owner,sourceId);if(known&&!ids.includes(known))ids.push(known);}
+    if(ids.length>1)throw new DocumentError('This contract has multiple saved reviews. Choose the review to bring to the meeting.');
+    return ids[0];
   }
   async meetingControl(owner: string, sourceId: string, sessionId: string, event: OwnerMeetingEvent, interpreted?:import('./meeting-session.ts').MeetingCommand) {
     if (!this.meetings) return {status:'not_configured'};
@@ -106,11 +114,8 @@ export class Workflow {
     if(!outputId||!this.google||!this.matter)return undefined;
     const exported=this.matter.exportState(owner,sourceId,outputId);
     if(exported?.status!=='verified'||typeof exported.doc!=='string')return undefined;
-    const source=await this.store.getSource(sourceId,owner),output=await this.store.getOutput(outputId,owner);
-    if(!source||!output||output.sourceId!==sourceId)throw new DocumentError('Saved Google review copy does not match this contract.');
-    // publish re-reads an existing verified export; it never creates another copy here.
-    const verified=await this.google.publish(owner,sourceId,outputId,source.bytes,output.plan);
-    return verified.status==='verified_suggestions'&&verified.sharing==='anyone_with_link_viewer'&&verified.document_id&&await this.google.presentationAllowed(verified.document_id) ? verified.document_id : undefined;
+    const presentation=await this.meetingPresentation(owner,sourceId,outputId);
+    return await verifiedGooglePresentation(this.google,exported.doc,presentation.document)?exported.doc:undefined;
   }
   async read(request: ToolRequest) {
     const owner = this.owner(request);
@@ -189,6 +194,12 @@ export class Workflow {
     if (!output || sha256(output.bytes) !== output.outputSha256) throw new Error('Output persistence verification failed.');
     if (!output.previewBytes || sha256(output.previewBytes) !== output.previewSha256) throw new Error('Preview persistence verification failed.');
     this.matter?.register(owner, source.id, source.filename);
+    // Preparation is local and automatic; it never publishes a copy or changes Drive access.
+    // Its smaller public-view limits must not block delivery of an already verified Word/PDF review.
+    let meeting_presentation:ReturnType<typeof publicPresentationMetadata>|{status:'unavailable';reason:'preparation_unavailable'};
+    try { meeting_presentation=publicPresentationMetadata(await this.meetingPresentation(owner,source.id,id)); }
+    catch { meeting_presentation={status:'unavailable',reason:'preparation_unavailable'}; }
+    // Preserve the review tool's existing Google deliverable. Meeting preparation/join never invokes this export.
     let google_doc: Record<string, unknown> = { status: 'not_configured' };
     if (this.google) {
       try { google_doc = await this.google.publish(owner, source.id, id, source.bytes, plan); }
@@ -196,11 +207,11 @@ export class Workflow {
     }
     const expires = Math.floor(Date.now() / 1000) + 900;
     const signature = this.sign(id, owner, expires);
-    return { output_id: output.id, google_doc, status: 'verified_tracked_changes', verification_scope:'accepted_and_rejected_text_integrity', visual_review:'not_performed', professional_quality:'not_verified', import: source.metadata ?? { format: 'docx', converted: false }, filename: output.filename, output_sha256: output.outputSha256, change_count: output.plan.changes.length, comment_count: output.plan.changes.length,
+    return { output_id: output.id, google_doc, meeting_presentation, status: 'verified_tracked_changes', verification_scope:'accepted_and_rejected_text_integrity', visual_review:'not_performed', professional_quality:'not_verified', import: source.metadata ?? { format: 'docx', converted: false }, filename: output.filename, output_sha256: output.outputSha256, change_count: output.plan.changes.length, comment_count: output.plan.changes.length,
       download_url: `${this.config.publicUrl.replace(/\/$/, '')}/files/${id}?owner=${owner}&expires=${expires}&signature=${signature}`,
       preview_filename: 'Cleo-redline-review.pdf', preview_sha256: output.previewSha256,
       preview_download_url: `${this.config.publicUrl.replace(/\/$/, '')}/previews/${id}?owner=${owner}&expires=${expires}&signature=${this.sign('preview:' + id, owner, expires)}`,
-      delivery_status: 'not_sent', instruction: 'If google_doc.status is verified_suggestions, return its exact URL first as the Google Doc review copy, explaining its text-only layout. Otherwise state Google Docs is not confirmed; never invent a link. Return BOTH files to this same conversation: Word for accepting/rejecting edits and comments; PDF for visibly marked text review on a phone. Use Keiki download_url to fetch each exact signed URL into its own relative sandbox file, then send_file to attach each original file to this conversation. These URLs are internal transfer inputs: do not paste them as the deliverable unless the user explicitly asks for links. Check the two send results separately; report failures or uncertain sends accurately and never blindly resend a successful attachment. Do not infer current upload support from an old failure. The PDF is a text comparison, not a format-preserving copy.' };
+      delivery_status: 'not_sent', instruction: 'If google_doc.status is verified_suggestions, return its exact URL first as the Google Doc review copy, explaining its text-only layout. Otherwise state Google Docs is not confirmed; never invent a link. If meeting_presentation.status is unavailable, report that the meeting view is not ready; the saved review files remain available. Return BOTH files to this same conversation: Word for accepting/rejecting edits and comments; PDF for visibly marked text review on a phone. Use Keiki download_url to fetch each exact signed URL into its own relative sandbox file, then send_file to attach each original file to this conversation. These URLs are internal transfer inputs: do not paste them as the deliverable unless the user explicitly asks for links. Check the two send results separately; report failures or uncertain sends accurately and never blindly resend a successful attachment. Do not infer current upload support from an old failure. The PDF is a text comparison, not a format-preserving copy.' };
   }
   async desktopContext(action: string, input: ToolRequest['input']) {
     const sender = this.config.desktopSender;

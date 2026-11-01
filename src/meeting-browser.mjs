@@ -1,56 +1,72 @@
-// Runs only inside Cleo's dedicated Maritime presentation computer. It never
-// receives private notes, OAuth credentials, arbitrary URLs or model code.
+// Runs in the dedicated presentation computer. Only a frozen, escaped public snapshot is rendered.
+// No Google page, comments, external assets, account UI or live document updates can enter a frame.
 import {spawn} from 'node:child_process';
 import {readFile,writeFile} from 'node:fs/promises';
-const input=JSON.parse(process.argv[2]??'{}');
-if(!['open','locate','frame','blank'].includes(input.action)||!/^[-\w]{1,100}$/.test(input.session??''))throw new Error('Invalid presentation operation');
-const stateFile='/data/cleo-presentation-state.json',endpoint='http://127.0.0.1:9223';
-const pause=ms=>new Promise(r=>setTimeout(r,ms));
-let targets;
-for(let i=0;i<40;i++) {
+import {pathToFileURL} from 'node:url';
+import {createHash} from 'node:crypto';
+
+export async function runPresentationBrowser(input) {
+ if(!['open','locate','frame','blank'].includes(input.action)||!/^[-\w]{1,100}$/.test(input.session??''))throw new Error('Invalid presentation operation');
+ const stateFile='/data/cleo-presentation-state.json',endpoint='http://127.0.0.1:9223';
+ const pause=ms=>new Promise(r=>setTimeout(r,ms));
+ let targets;
+ for(let i=0;i<40;i++) {
   try {targets=await fetch(endpoint+'/json/list').then(r=>r.json());break;}catch{}
   if(i===0) {
-    const child=spawn('/usr/bin/chromium',['--user-data-dir=/data/cleo-public-browser','--incognito','--no-first-run','--no-default-browser-check','--disable-sync','--disable-extensions','--lang=en-US','--remote-debugging-port=9223','--remote-debugging-address=127.0.0.1','--window-size=1280,800','--app=about:blank'],{detached:true,stdio:'ignore'});child.unref();
+   const child=spawn('/usr/bin/chromium',['--user-data-dir=/data/cleo-public-browser','--incognito','--no-first-run','--no-default-browser-check','--disable-sync','--disable-extensions','--lang=en-US','--remote-debugging-port=9223','--remote-debugging-address=127.0.0.1','--window-size=1280,720','--app=about:blank'],{detached:true,stdio:'ignore'});child.unref();
   }
   await pause(200);
-}
-const target=targets?.find(t=>t.type==='page');if(!target)throw new Error('Presentation browser unavailable');
-const ws=new WebSocket(target.webSocketDebuggerUrl);await new Promise((resolve,reject)=>{ws.addEventListener('open',resolve,{once:true});ws.addEventListener('error',reject,{once:true});});
-let seq=0;const pending=new Map();
-ws.addEventListener('message',event=>{const d=JSON.parse(event.data);if(!d.id)return;const p=pending.get(d.id);if(!p)return;pending.delete(d.id);clearTimeout(p.timer);d.error?p.reject(new Error('Browser command failed')):p.resolve(d.result);});
-function call(method,params={}){return new Promise((resolve,reject)=>{const id=++seq;const timer=setTimeout(()=>{pending.delete(id);reject(new Error('Browser command timeout'));},8000);pending.set(id,{resolve,reject,timer});ws.send(JSON.stringify({id,method,params}));});}
-const evaluate=async expression=>(await call('Runtime.evaluate',{expression,returnByValue:true})).result?.value;
-const key=async(key,code,modifiers=0)=>{await call('Input.dispatchKeyEvent',{type:'keyDown',key,code,modifiers});await call('Input.dispatchKeyEvent',{type:'keyUp',key,code,modifiers});};
-try {
+ }
+ const target=targets?.find(t=>t.type==='page');if(!target)throw new Error('Presentation browser unavailable');
+ const ws=new WebSocket(target.webSocketDebuggerUrl);await new Promise((resolve,reject)=>{ws.addEventListener('open',resolve,{once:true});ws.addEventListener('error',reject,{once:true});});
+ let seq=0;const pending=new Map();
+ ws.addEventListener('message',event=>{const d=JSON.parse(event.data);if(!d.id)return;const p=pending.get(d.id);if(!p)return;pending.delete(d.id);clearTimeout(p.timer);d.error?p.reject(new Error('Browser command failed')):p.resolve(d.result);});
+ function call(method,params={}){return new Promise((resolve,reject)=>{const id=++seq;const timer=setTimeout(()=>{pending.delete(id);reject(new Error('Browser command timeout'));},8000);pending.set(id,{resolve,reject,timer});ws.send(JSON.stringify({id,method,params}));});}
+ const evaluate=async expression=>(await call('Runtime.evaluate',{expression,returnByValue:true})).result?.value;
+ try {
   await call('Page.enable');
   let state;try{state=JSON.parse(await readFile(stateFile,'utf8'));}catch{}
+  if(input.action==='blank') {await call('Page.navigate',{url:'about:blank'});await writeFile(stateFile,'{}');return {blanked:true};}
+  if(!/^[a-f0-9]{64}$/.test(input.snapshotSha256??'')||!/^[a-f0-9]{64}$/.test(input.documentSha256??''))throw new Error('Verified public snapshot required');
   if(input.action==='open') {
-    if(!/^[\w-]{10,200}$/.test(input.documentId??''))throw new Error('Invalid review document');
-    state={session:input.session,documentId:input.documentId};
-    await writeFile(stateFile,JSON.stringify(state),{mode:0o600});
-    await call('Page.navigate',{url:'https://docs.google.com/document/d/'+state.documentId+'/edit?hl=en'});
-  } else if(state?.session!==input.session)throw new Error('Presentation session changed');
-  if(input.action==='blank') {await call('Page.navigate',{url:'about:blank'});await writeFile(stateFile,'{}');console.log(JSON.stringify({blanked:true}));}
-  else {
-    let ready=false;
-    for(let i=0;i<50;i++) {
-      ready=await evaluate(`location.origin==='https://docs.google.com' && location.pathname===${JSON.stringify('/document/d/'+state.documentId+'/edit')} && !!document.querySelector('.kix-page-paginated')`);
-      if(ready)break;
-      if(input.action==='frame')break;
-      await pause(200);
-    }
-    if(!ready)throw new Error('Google review document is not ready');
-    if(input.action==='locate') {
-      if(!Array.isArray(input.queries)||!input.queries.length||input.queries.length>4||input.queries.some(q=>typeof q!=='string'||!q.trim()||q.length>240))throw new Error('Invalid public passage');
-      let found=false;
-      for(const query of input.queries) {
-        await key('f','KeyF',2);await key('a','KeyA',2);await call('Input.insertText',{text:query});await pause(400);
-        const matches=await evaluate("document.body.innerText.match(/(?:^|\\n)([0-9]+) of ([0-9]+)(?:\\n|$)/)?.slice(1)");
-        await key('Escape','Escape');await pause(200);
-        if(matches&&Number(matches[0])===1&&Number(matches[1])===1){found=true;break;}
-      }
-      if(!found)throw new Error('Public passage was not uniquely located in Google Docs');
-    }
-    {const image=await call('Page.captureScreenshot',{format:'jpeg',quality:80,captureBeyondViewport:false});const path='/data/cleo-frame-'+input.session+'.jpg';await writeFile(path,Buffer.from(image.data,'base64'),{mode:0o600});console.log(JSON.stringify({ready:true,path,mimeType:'image/jpeg'}));}
+   const html=await readFile('/data/cleo-review-'+input.session+'.html','utf8');
+   if(html.length>3000000||createHash('sha256').update(html).digest('hex')!==input.snapshotSha256)throw new Error('Public snapshot changed');
+   // Destroy any old live page and its network activity before inserting the fixed public document.
+   await call('Page.navigate',{url:'about:blank'});
+   // Navigation can acknowledge before the replacement page is active. Wait for its frame,
+   // rather than stopping a still-committing navigation and retaining the old live document.
+   let frameTree;
+   for(let attempt=0;attempt<10;attempt++) {
+    await pause(100);
+    try{const result=await call('Page.getFrameTree');if(result.frameTree?.frame?.url==='about:blank'){frameTree=result.frameTree;break;}}catch{}
+   }
+   if(!frameTree)throw new Error('Blank snapshot page did not become ready');
+   await call('Page.setDocumentContent',{frameId:frameTree.frame.id,html});
+   state={session:input.session,snapshotSha256:input.snapshotSha256,documentSha256:input.documentSha256};
+   await writeFile(stateFile,JSON.stringify(state),{mode:0o600});
+  } else if(state?.session!==input.session||state?.snapshotSha256!==input.snapshotSha256||state?.documentSha256!==input.documentSha256)throw new Error('Presentation snapshot changed');
+  const ready=await evaluate(`location.href==='about:blank' && document.body?.dataset.publicSnapshot===${JSON.stringify(state.documentSha256)} && !document.querySelector('script,iframe,object,embed,img,video,audio,link')`);
+  if(!ready)throw new Error('Public snapshot is not ready');
+  let located;
+  if(input.action==='locate') {
+   if(!input.location||!/^r[1-9]\d*$/.test(input.location.redlineId??''))throw new Error('Invalid saved passage');
+   const result=await evaluate(`(()=>{
+    const nodes=[...document.querySelectorAll('[data-redline-id]')].filter(el=>el.dataset.redlineId===${JSON.stringify(input.location.redlineId)});
+    if(nodes.length!==1)return false;const node=nodes[0],paragraph=node.closest('p');
+    if(!paragraph||paragraph.id!==${JSON.stringify('paragraph-'+input.location.paragraphId)}||node.querySelector('del')?.textContent!==${JSON.stringify(input.location.original)}||node.querySelector('ins')?.textContent!==${JSON.stringify(input.location.replacement)})return false;
+    for(const old of document.querySelectorAll('.selected'))old.classList.remove('selected');paragraph.classList.add('selected');
+    paragraph.scrollIntoView({behavior:'instant',block:'center'});return true;
+   })()`);
+   if(!result)return {ready:false,unavailable:'saved_passage_not_verified'};
+   located=input.location.redlineId;state.located=located;await writeFile(stateFile,JSON.stringify(state),{mode:0o600});
   }
-} finally {ws.close();}
+  await pause(50);
+  const image=await call('Page.captureScreenshot',{format:'jpeg',quality:80,captureBeyondViewport:false});
+  const path='/data/cleo-frame-'+input.session+'.jpg';await writeFile(path,Buffer.from(image.data,'base64'),{mode:0o600});
+  return {ready:true,publicSnapshot:true,snapshotSha256:state.snapshotSha256,path,mimeType:'image/jpeg',...(located?{located,contextVerified:true}:{})};
+ }finally{ws.close();}
+}
+if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
+ try{console.log(JSON.stringify(await runPresentationBrowser(JSON.parse(process.argv[2]??'{}'))));}
+ catch{console.log(JSON.stringify({ready:false,unavailable:'public_snapshot_unavailable'}));process.exitCode=1;}
+}

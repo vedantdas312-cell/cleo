@@ -4,6 +4,7 @@ import { dirname } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { DocumentError } from './docx.ts';
 import { Supermemory, matterNamespace } from './supermemory.ts';
+import type { PreparedPresentation } from './meeting-presentation-model.ts';
 
 export type ContextEvent = { id: string; role: 'user' | 'assistant'; channel: 'imessage' | 'screen'; text: string; at: string };
 export class MatterContext {
@@ -18,7 +19,9 @@ export class MatterContext {
       CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY AUTOINCREMENT, owner TEXT, source TEXT, id TEXT,
         role TEXT, channel TEXT, text TEXT, at TEXT, synced INTEGER DEFAULT 0, UNIQUE(owner,source,id));
       CREATE TABLE IF NOT EXISTS exports(owner TEXT, source TEXT, plan TEXT, status TEXT, doc TEXT,
-        PRIMARY KEY(owner,source,plan));`);
+        PRIMARY KEY(owner,source,plan));
+      CREATE TABLE IF NOT EXISTS meeting_presentations(owner TEXT,source TEXT,output TEXT,data TEXT NOT NULL,
+        PRIMARY KEY(owner,source,output));`);
   }
   register(owner: string, source: string, title: string) {
     this.db.prepare('INSERT INTO matters VALUES(?,?,?) ON CONFLICT DO NOTHING').run(owner, source, title);
@@ -92,9 +95,18 @@ export class MatterContext {
     return this.db.prepare('SELECT status,doc FROM exports WHERE owner=? AND source=? AND plan=?').get(owner,source,plan);
   }
   meetingReview(owner:string,source:string) {
-    const rows=this.db.prepare("SELECT plan FROM exports WHERE owner=? AND source=? AND status='verified' AND doc IS NOT NULL LIMIT 2").all(owner,source);
+    const rows=this.db.prepare("SELECT output AS plan FROM meeting_presentations WHERE owner=? AND source=? AND output<>'' UNION SELECT plan FROM exports WHERE owner=? AND source=? AND status='verified' AND doc IS NOT NULL LIMIT 2").all(owner,source,owner,source);
     if(rows.length>1)throw new DocumentError('This contract has multiple saved reviews. Choose the review to bring to the meeting.');
     return rows[0]?.plan as string|undefined;
+  }
+  presentation(owner:string,source:string,output?:string):PreparedPresentation|undefined {
+    const row=this.db.prepare('SELECT data FROM meeting_presentations WHERE owner=? AND source=? AND output=?').get(owner,source,output??'');
+    if(!row)return undefined;
+    try{return JSON.parse(String(row.data));}catch{return undefined;}
+  }
+  savePresentation(value:PreparedPresentation) {
+    this.db.prepare('INSERT INTO meeting_presentations VALUES(?,?,?,?) ON CONFLICT(owner,source,output) DO UPDATE SET data=excluded.data')
+      .run(value.owner,value.sourceId,value.outputId??'',JSON.stringify(value));
   }
   exportProgress(owner: string, source: string, plan: string, status: string, doc: string) {
     this.db.prepare('UPDATE exports SET status=?,doc=? WHERE owner=? AND source=? AND plan=?').run(status,doc,owner,source,plan);
