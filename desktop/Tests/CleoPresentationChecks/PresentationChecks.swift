@@ -93,8 +93,10 @@ func presentationChecks() async throws {
                  "Exact phrase marks must exclude preceding words, not reuse the full OCR line")
     let missing = try TextRecognition.lines(in: image, region: region, quote: "ninety days")
     precondition(missing.allSatisfy { $0.quoteBounds.isEmpty }, "Never guess bounds for missing words")
-    let repeated = try TextRecognition.lines(in: makeTextImage("days and days"), region: region, quote: "days")
-    precondition(repeated.flatMap(\.quoteBounds).count == 2, "Repeated phrases must remain ambiguous")
+    let duplicateImage = makeTextImage("Notice is sixty days.\nPayment is sixty days.")
+    let repeated = try TextRecognition.lines(in: duplicateImage, region: region, quote: "sixty days")
+    precondition(repeated.flatMap(\.quoteBounds).count == 2,
+                 "Repeated phrases must remain ambiguous; fixture OCR: \(repeated.map(\.text)), bounds: \(repeated.map { $0.quoteBounds.count })")
     let wrappedImage = makeTextImage("Notice is sixty days.\nPayment continues meanwhile.")
     let wrappedLines = try TextRecognition.lines(in: wrappedImage, region: region)
     let sentence = try TextRecognition.passage(in: wrappedImage, region: region,
@@ -106,9 +108,8 @@ func presentationChecks() async throws {
     let wrongSentence = try TextRecognition.passage(in: wrappedImage, region: region,
         quote: "sixty days. Payment ends", selectedLines: wrappedLines)
     precondition(wrongSentence.matches.isEmpty, "Do not guess a match for altered sentence wording")
-    let duplicateImage = makeTextImage("days and days")
     let duplicateLines = try TextRecognition.lines(in: duplicateImage, region: region)
-    let duplicate = try TextRecognition.passage(in: duplicateImage, region: region, quote: "days", selectedLines: duplicateLines)
+    let duplicate = try TextRecognition.passage(in: duplicateImage, region: region, quote: "sixty days", selectedLines: duplicateLines)
     precondition(duplicate.matches.count == 2, "Ambiguous sentence matches must be rejected")
     let original = FrameSignature(image: image)!
     precondition(!original.differs(from: FrameSignature(image: image)!))
