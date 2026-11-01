@@ -6,7 +6,8 @@ import {pathToFileURL} from 'node:url';
 import {createHash} from 'node:crypto';
 
 export async function runPresentationBrowser(input) {
- if(!['open','locate','frame','blank'].includes(input.action)||!/^[-\w]{1,100}$/.test(input.session??''))throw new Error('Invalid presentation operation');
+ if(!['open','locate','frame','blank'].includes(input.action)||!/^[-\w]{1,100}$/.test(input.session??'')
+   ||!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(input.nonce??''))throw new Error('Invalid presentation operation');
  const stateFile='/data/cleo-presentation-state.json',endpoint='http://127.0.0.1:9223';
  const pause=ms=>new Promise(r=>setTimeout(r,ms));
  let targets;
@@ -67,6 +68,13 @@ export async function runPresentationBrowser(input) {
  }finally{ws.close();}
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
- try{console.log(JSON.stringify(await runPresentationBrowser(JSON.parse(process.argv[2]??'{}'))));}
- catch{console.log(JSON.stringify({ready:false,unavailable:'public_snapshot_unavailable'}));process.exitCode=1;}
+ try{
+  const input=JSON.parse(process.argv[2]??'{}');
+  const result=await runPresentationBrowser(input);
+  // A CDP WebSocket close handshake may retain an event-loop handle after capture finishes.
+  // Flush the completed operation receipt before terminating the short-lived exec process.
+  process.stdout.write(JSON.stringify({...result,completed:true,nonce:input.nonce,action:input.action,session:input.session})+'\n',()=>process.exit(0));
+ }catch{
+  process.stdout.write(JSON.stringify({ready:false,completed:false,unavailable:'public_snapshot_unavailable'})+'\n',()=>process.exit(1));
+ }
 }
