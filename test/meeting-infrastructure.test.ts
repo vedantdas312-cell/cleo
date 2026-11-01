@@ -189,9 +189,9 @@ test('waking the presentation computer can outlast an output lease without renew
  }finally{await f.transport.close();f.sessions.close();}
 });
 test('walkthrough navigates before each spoken redline and quiet interrupts the sequence',async()=>{
- const spoken:string[]=[],located:string[]=[];let finish!:(ok:boolean)=>void;
+ const spoken:string[]=[],located:string[]=[],modes:string[]=[];let finish!:(ok:boolean)=>void;
  class Voice {async connect(){}cancel(){finish?.(false);}close(){this.cancel();}receiveAudio(){}async speak(text:string){spoken.push(text);return new Promise<boolean>(resolve=>{finish=resolve;});}}
- const f=fixture({Voice,presenter:{prepare:async(_b:any,_d:any,q:string[])=>{located.push(q[0]);},close:async()=>{},frame:async()=>undefined}});
+ const f=fixture({Voice,intelligence:{reply:async(binding:any,_signal:any,mode:string)=>{modes.push(mode);return f.sessions.publicSpeech(binding);}},presenter:{prepare:async(_b:any,_d:any,q:string[])=>{located.push(q[0]);},close:async()=>{},frame:async()=>undefined}});
  const s=f.sessions.create({owner:'owner',sourceId:'source',meetingUrl,publicDocument:{...document,paragraphs:[...document.paragraphs,{id:'p2',text:'Notice is ten days.'}],redlines:[...document.redlines,{id:'r2',paragraphId:'p2',original:'ten days',replacement:'twenty days'}]},requestId:'walkthrough'});
  const server=createServer();f.transport.attach(server);server.listen(0,'127.0.0.1');await once(server,'listening');
  try{
@@ -202,6 +202,9 @@ test('walkthrough navigates before each spoken redline and quiet interrupts the 
   assert.equal(spoken.length,1);assert.match(spoken[0],/thirty days/);assert.equal(located.at(-1),'thirty days');
   finish(true);await tick();assert.equal(spoken.length,2);assert.match(spoken[1],/ten days/);assert.equal(located.at(-1),'ten days');
   await f.transport.control(s,f.event('let me speak'));await tick();assert.equal(f.sessions.get(s).speak,false);assert.equal(f.transport.status(s).walkthrough,'off');
+  f.sessions.transcript(s,{id:'unrelated-turn',text:'What about a different payment term?',at:new Date().toISOString()});
+  await f.transport.control(s,f.event('share your screen and explain this redline to everyone'));await tick();
+  assert.equal(spoken.length,3);assert.match(spoken[2],/ten days/);assert.deepEqual(modes,['walkthrough','walkthrough','walkthrough']);finish(true);
  }finally{await f.transport.close();await new Promise<void>(r=>server.close(()=>r()));f.sessions.close();}
 });
 
@@ -219,6 +222,19 @@ test('real websocket upgrade rejects unknown token and wrong bot binding', async
     ws.send(JSON.stringify({ bot_id: 'bot_other', trigger: 'realtime_audio.mixed', data: { sample_rate: 24000, timestamp_ms: Date.now(), chunk: Buffer.alloc(960).toString('base64') } }));
     const [code] = await once(ws, 'close'); assert.equal(code, 1008);
   } finally { await f.transport.close(); await new Promise<void>(r => server.close(() => r())); f.sessions.close(); }
+});
+
+test('a selected-redline explanation requested before audio connects keeps its purpose',async()=>{
+ let explained=0,spoken=0;
+ class Voice {async connect(){}cancel(){}close(){}receiveAudio(){}async speak(){spoken++;return true;}}
+ const f=fixture({Voice,intelligence:{reply:async(binding:any,_signal:any,mode:string)=>{assert.equal(mode,'walkthrough');explained++;return f.sessions.publicSpeech(binding);}}});
+ const server=createServer();f.transport.attach(server);server.listen(0,'127.0.0.1');await once(server,'listening');
+ try{
+  await f.transport.join(f.session);await f.transport.control(f.session,f.event('explain this redline to everyone'));await tick();assert.equal(explained,0);
+  const path=new URL(f.calls[0].body.websocket_settings.audio.url).pathname;
+  const ws=new WebSocket(`ws://127.0.0.1:${(server.address() as {port:number}).port}${path}`);await once(ws,'open');await tick();
+  assert.equal(explained,1);assert.equal(spoken,1);
+ }finally{await f.transport.close();await new Promise<void>(r=>server.close(()=>r()));f.sessions.close();}
 });
 
 test('HTTP routes reject model-controlled grants and require signed direct Meet-link intent', async () => {

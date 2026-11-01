@@ -18,7 +18,7 @@ export type MeetingSession = MeetingBinding & {
 };
 export type OwnerMeetingEvent = { id: string; owner: string; text: string; at: string; channel: 'imessage'; isDirect: true };
 export type MeetingLease = MeetingBinding & { capability: 'speak' | 'share'; revision: number; expiresAt: number };
-export type MeetingAction = 'speak' | 'quiet' | 'share' | 'stop_share' | 'stop' | 'select' | 'approve' | 'note' | 'remind' | 'walkthrough' | 'next' | 'previous' | 'combined';
+export type MeetingAction = 'speak' | 'quiet' | 'share' | 'stop_share' | 'stop' | 'select' | 'approve' | 'note' | 'remind' | 'explain' | 'walkthrough' | 'next' | 'previous' | 'combined';
 export type MeetingCommand = { action: MeetingAction; redlineId?: string; actions?: MeetingCommand[] };
 const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const bounded = (s: unknown, max: number): s is string => typeof s === 'string' && !!s.trim() && s.length <= max;
@@ -69,10 +69,10 @@ function parseSingleMeetingCommand(text: string): MeetingCommand {
   if (/^(?:remind me(?: about| of)?|explain to me|privately explain) (?:this|that|the|the current) (?:redline|change|clause)$/.test(command)
     || /^(?:explain|summarize) (?:this|that|the current) (?:redline|change|clause)(?: to me| privately| to me privately)$/.test(command)) return {action:'remind'};
   if (/^(?:walk (?:us|everyone) through|go through|present|explain) (?:all (?:of )?)?(?:the |your )?redlines(?: to (?:everyone|the meeting))?$/.test(command)) return {action:'walkthrough'};
-  if (/^(?:explain|present|discuss) (?:this|that|the current) (?:redline|change|clause) to (?:everyone|the meeting|them)$/.test(command)) return {action:'speak'};
+  if (/^(?:explain|present|discuss) (?:this|that|the current) (?:redline|change|clause) to (?:everyone|the meeting|them)$/.test(command)||command==='walk us through the redline') return {action:'explain'};
   if (/^(?:(?:go|move|glide|scroll) to (?:the )?|show (?:us )?(?:the )?)?next (?:redline|change|clause)$/.test(command)) return {action:'next'};
   if (/^(?:(?:go|move|glide|scroll) (?:back )?to (?:the )?|show (?:us )?(?:the )?)?previous (?:redline|change|clause)$/.test(command)) return {action:'previous'};
-  if (['speak', 'start speaking', 'take over', 'take over the conversation', 'take over the negotiation', 'jump in', 'go ahead and speak', 'you can speak', 'you can take over', 'negotiate with them', 'walk us through the redline', 'walk us through the redlines', 'explain the redlines'].includes(command)) return { action:'speak' };
+  if (['speak', 'start speaking', 'take over', 'take over the conversation', 'take over the negotiation', 'jump in', 'go ahead and speak', 'you can speak', 'you can take over', 'negotiate with them'].includes(command)) return { action:'speak' };
   if (['quiet', 'be quiet', 'stay quiet', 'stop speaking', 'stop talking', 'stop the walkthrough', 'pause the walkthrough', 'mute', 'mute yourself', "don't speak", 'do not speak', "don't talk", 'let me speak', 'let me take over', "i'll take over"].includes(command)) return { action:'quiet' };
   if (['share screen', 'share your screen', 'share the screen', 'share the google doc', 'show the google doc', 'show the contract', 'show us the contract', 'start sharing', 'start sharing your screen', 'you can share your screen'].includes(command)) return { action:'share' };
   if (['stop sharing', 'stop sharing your screen', 'stop screen share', 'hide the contract', "don't share your screen", 'do not share your screen'].includes(command)) return { action:'stop_share' };
@@ -214,7 +214,7 @@ export class MeetingSessions {
     for(const action of actions) {
     if (action.redlineId&&!redlines.some(r=>r.id===action.redlineId)) throw new DocumentError('Choose an existing saved redline ID.');
     switch(action.action) {
-      case 'speak': case 'walkthrough': s.speak=true;break;
+      case 'speak': case 'explain': case 'walkthrough': s.speak=true;break;
       case 'quiet': s.speak=false;break;
       case 'share': s.share=true;break;
       case 'stop_share': s.share=false;break;

@@ -16,6 +16,7 @@ function event(text:string, id=`m-${++now}`):OwnerMeetingEvent {return {owner:'o
 
 test('natural owner requests preserve separate permissions and leave ambiguous or quoted text private',()=>{
  const cases = {
+  explain:['explain this redline to everyone','Cleo, explain this clause to the meeting','walk us through the redline'],
   speak: ['take over', 'Cleo, could you please take over?', 'Please take over for me!', 'Can you jump in please?', 'negotiate with them'],
   share: ['share your screen', 'Hey Cleo, can you share your screen?', 'please show us the contract', 'start sharing your screen now'],
   quiet: ['let me speak', 'Cleo, please stop talking!', "don't speak", 'please be quiet', 'let me take over'],

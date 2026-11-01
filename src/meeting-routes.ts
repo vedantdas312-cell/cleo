@@ -85,7 +85,7 @@ export class MeetingRoutes {
             else if ('action' in result && result.action !== 'note') reply = result.action==='combined'
               ? 'Your combined requests were applied to the current meeting. Speech and screen delivery remain subject to the connection status.'
               : result.action==='walkthrough' ? 'I will walk through the saved redlines when meeting audio is connected.'
-              : result.action === 'speak'
+              : result.action === 'speak' || result.action === 'explain'
               ? 'Speaking permission received. I will discuss the selected saved redline when meeting audio is connected. Screen sharing is a separate permission.'
               : result.action === 'share' ? 'Contract sharing requested. Only the dedicated public contract view can be shown.'
               : result.action === 'stop' ? 'Public output stopped. Leaving the meeting was requested.'

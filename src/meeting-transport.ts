@@ -31,7 +31,7 @@ export class MeetingTransport {
   private queues = new Map<string, Promise<void>>();
   private lastAudio = new Map<string, number>();
   private pendingVoice = new Set<string>();
-  private waitingSpeech = new Map<string, MeetingLease>();
+  private waitingSpeech = new Map<string, {lease:MeetingLease;mode?:'conversation'|'walkthrough'}>();
   private negotiations = new Map<string, AbortController>();
   private replyTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private spokenAt = new Map<string, number>();
@@ -120,11 +120,12 @@ export class MeetingTransport {
     if(actions.includes('walkthrough')&&result.session.speak) {
       this.walkthroughs.set(binding.sessionId,{revision:result.session.revision,running:false});
       void this.walkthrough(binding).catch(()=>{});
-    } else if (result.session.speak && actions.some(a=>['speak','select','next','previous'].includes(a))) {
+    } else if (result.session.speak && actions.some(a=>['speak','explain','select','next','previous'].includes(a))) {
       void (async()=>{
         await this.queues.get(binding.sessionId);
         if(this.sessions.get(binding).revision!==result.session.revision)return;
-        if(actions.includes('speak')&&this.options.intelligence&&this.sessions.recentTranscript(binding).length)await this.respond(binding);
+        if(actions.includes('explain')&&this.options.intelligence)await this.respond(binding,'walkthrough');
+        else if(actions.includes('speak')&&this.options.intelligence&&this.sessions.recentTranscript(binding).length)await this.respond(binding);
         else await this.speak(binding);
       })().catch(() => { /* No output on voice or presentation failure. */ });
     }
@@ -224,7 +225,7 @@ export class MeetingTransport {
     if (this.pendingVoice.has(id)) return false;
     const speech = prepared ?? (this.sessions.publicView(binding).selectedRedlineId ? this.sessions.publicSpeech(binding) :
       {text:'I can help explain this contract and discuss possible wording. Any alternatives are proposals for discussion and remain subject to approval.',lease:this.sessions.lease(binding,'speak')});
-    if (!this.sockets.has(id)) { this.waitingSpeech.set(id, speech.lease); return false; }
+    if (!this.sockets.has(id)) { this.waitingSpeech.set(id, {lease:speech.lease}); return false; }
     this.pendingVoice.add(id);
     try {
       let voice = this.voices.get(id);
@@ -266,13 +267,14 @@ export class MeetingTransport {
     }, 1200);
     timer.unref(); this.replyTimers.set(binding.sessionId,timer);
   }
-  async respond(binding: MeetingBinding) {
-    if (!this.options.intelligence || this.closed || !this.sockets.has(binding.sessionId) || !this.sessions.get(binding).speak) return false;
+  async respond(binding: MeetingBinding, mode:'conversation'|'walkthrough'='conversation') {
+    if (!this.options.intelligence || this.closed || !this.sessions.get(binding).speak) return false;
+    if(!this.sockets.has(binding.sessionId)){this.waitingSpeech.set(binding.sessionId,{lease:this.sessions.lease(binding,'speak'),mode});return false;}
     if (this.pendingVoice.has(binding.sessionId)) { this.scheduleReply(binding); return false; }
     const controller = new AbortController();
     this.negotiations.get(binding.sessionId)?.abort(); this.negotiations.set(binding.sessionId,controller);
     try {
-      const speech = await this.options.intelligence.reply(binding,controller.signal);
+      const speech = await this.options.intelligence.reply(binding,controller.signal,mode);
       if (!speech || controller.signal.aborted || !this.valid(speech.lease)) return false;
       return await this.speak(binding,speech);
     } finally { if(this.negotiations.get(binding.sessionId)===controller)this.negotiations.delete(binding.sessionId); }
@@ -294,7 +296,7 @@ export class MeetingTransport {
         this.sockets.set(bound.session, ws);
         const waiting = this.waitingSpeech.get(bound.session);
         this.waitingSpeech.delete(bound.session);
-        if (waiting && this.valid(waiting)) void this.speak(waiting).catch(() => {});
+        if (waiting && this.valid(waiting.lease)) void (waiting.mode?this.respond(waiting.lease,waiting.mode):this.speak(waiting.lease)).catch(() => {});
         if(this.walkthroughs.has(bound.session))void this.walkthrough(JSON.parse(bound.binding)).catch(()=>{});
         ws.on('error', () => { /* Do not log provider payloads or access URLs. */ });
         ws.on('close', () => {
