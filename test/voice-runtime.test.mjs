@@ -180,3 +180,25 @@ test('native tool outputs from an interrupted turn do not trigger another reply'
     assert.equal(result.content.error, 'Turn interrupted.');
   } finally { voice.close(); }
 });
+
+test('speech waits for document binding and does not save a new contract question into the previous contract',async()=>{
+ const saved=[],events=[];
+ const context={source:'old',list:()=>[],open:()=>{},recall:()=>{},fromScreen:async()=>{context.source=null;return {status:'not_bound'};},remember:async text=>saved.push(text)};
+ const voice=new CleoVoice({apiKey:'test',emit:e=>events.push(e),Session,context});
+ try {
+  voice.event({type:'input_audio_buffer.speech_started',item_id:'speech1'});
+  voice.event({type:'conversation.item.input_audio_transcription.completed',item_id:'speech1',transcript:'New confidential matter'});
+  voice.input({type:'result',id:events.find(e=>e.action==='refresh_screen').id,result:{lines:[{id:'1',text:'different document'}]}});
+  await tick();assert.deepEqual(saved,[]);
+ }finally{voice.close();}
+});
+
+test('voice exposes verified Meet result and preserves the request ID on uncertain retries',async()=>{
+ const ids=[],voice=new CleoVoice({apiKey:'test',emit:()=>{},Session,context:{createMeeting:async id=>{ids.push(id);if(ids.length===1)throw new Error('timeout');return {status:'created',url:'https://meet.google.com/abc-defg-hij'};}}});
+ try {
+  voice.calls.set('meeting',voice.epoch);const tool=voice.agent.tools.find(t=>t.name==='create_meeting_link');
+  const invoke=()=>tool.invoke({},JSON.stringify({request_id:'spoken-request'}),{toolCall:{callId:'meeting'}});
+  assert.equal((await invoke()).status,'needs_inspection');assert.equal((await invoke()).status,'created');
+  assert.deepEqual(ids,['spoken-request','spoken-request']);
+ }finally{voice.close();}
+});

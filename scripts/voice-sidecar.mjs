@@ -1,6 +1,10 @@
 import { readFile } from 'node:fs/promises';
 import { parseEnv } from 'node:util';
 import { CleoVoice } from '../src/voice-runtime.mjs';
+import { MatterContext } from '../src/matter-context.ts';
+import { Supermemory } from '../src/supermemory.ts';
+import { VoiceContext } from '../src/voice-context.mjs';
+import { DesktopContextClient } from '../src/desktop-context-client.mjs';
 import { openSync, writeSync, closeSync, renameSync } from 'node:fs';
 
 const emit = message => process.stdout.write(`${JSON.stringify(message)}\n`);
@@ -26,7 +30,18 @@ try {
       diagnosticBytes += writeSync(diagnosticFile, line);
     } catch { try { closeSync(diagnosticFile); } catch {} diagnosticFile = undefined; }
   };
-  voice = new CleoVoice({ apiKey: env.OPENAI_API_KEY, emit, diagnose });
+  let context;
+  try {
+    const paired = parseEnv(await readFile('.local/context.env','utf8'));
+    if (paired.CLEO_CONTEXT_URL && paired.CLEO_DESKTOP_TOKEN) {
+      context = new VoiceContext(new DesktopContextClient(paired.CLEO_CONTEXT_URL,paired.CLEO_DESKTOP_TOKEN), 'server-bound');
+    } else if (paired.CLEO_CONTEXT_OWNER && paired.CLEO_CONTEXT_DB) {
+      const memory = parseEnv(await readFile('.local/supermemory.env','utf8'));
+      context = new VoiceContext(new MatterContext(paired.CLEO_CONTEXT_DB,
+        memory.SUPERMEMORY_API_KEY ? new Supermemory(memory.SUPERMEMORY_API_KEY) : undefined), paired.CLEO_CONTEXT_OWNER);
+    }
+  } catch { diagnose({event:'shared_context_not_configured'}); }
+  voice = new CleoVoice({ apiKey: env.OPENAI_API_KEY, emit, diagnose, context });
   let input = '';
   process.stdin.setEncoding('utf8');
   process.stdin.on('data', chunk => {

@@ -1,5 +1,5 @@
 {
-  "description": "Cleo webhook tool contracts for Word contract review, tracked changes, workflow references and new drafts.",
+  "description": "Cleo contract reading, precise redlines, Google Docs export when connected, private matter context and legal references.",
   "transport": {
     "method": "POST",
     "authenticationHeader": "x-orchid-api-key",
@@ -50,7 +50,7 @@
     {
       "name": "redline_contract",
       "path": "/tools/redline_contract",
-      "description": "Create a separate Word copy with precise tracked changes and explanatory comments using exact source paragraphs, plus a PDF showing visible red/blue changes for phone viewing. Only editable paragraphs; one replacement per paragraph. Returns two verified files and signed download URLs, not delivery. Use both links if this line does not support attachments.",
+      "description": "Create a separate Word copy with precise tracked changes and explanatory comments using exact source paragraphs, plus a PDF showing visible red/blue changes for phone viewing. Only editable paragraphs; one replacement per paragraph. Returns two verified files and signed download URLs, not delivery. Use both links if this line does not support attachments. When Google is connected, also creates and verifies a separate extracted-text Google Doc with native suggestions and returns its exact link. The generated review copy is made anyone-with-link Viewer after verification. Report sharing only when sharing=anyone_with_link_viewer; originals and private context are not shared.",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -195,6 +195,112 @@
         },
         "required": [
           "draft"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "remember_contract_context",
+      "path": "/tools/remember_contract_context",
+      "description": "Persist exact user instructions and assistant discussion for this source before replying or redlining. Stable event IDs deduplicate retries. Record literal messages, not invented summaries. Data is private to this user and contract. Memory indexing may be pending; local messages are immediately available.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "source_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "events": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 10,
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 180
+                },
+                "role": {
+                  "enum": [
+                    "user",
+                    "assistant"
+                  ]
+                },
+                "channel": {
+                  "enum": [
+                    "imessage"
+                  ]
+                },
+                "text": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 12000
+                },
+                "at": {
+                  "type": "string",
+                  "format": "date-time"
+                }
+              },
+              "required": [
+                "id",
+                "role",
+                "channel",
+                "text",
+                "at"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "source_id",
+          "events"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "recall_contract_context",
+      "path": "/tools/recall_contract_context",
+      "description": "Read recent literal conversation and relevant Supermemory context for this source. Older pages use older_before. Latest user corrections override old memories; no retrieved fact proves a legal conclusion.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "source_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "query": {
+            "type": "string",
+            "maxLength": 2000
+          },
+          "before": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "required": [
+          "source_id"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "create_meeting_link",
+      "path": "/tools/create_meeting_link",
+      "description": "Create a real Google Meet link with open joining, only on user request. Reuse the same request_id for retries; a new ID means a new meeting. No calendar event, invitations, attendance or recording. Return only a successful exact tool URL.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "request_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,180}$"
+          }
+        },
+        "required": [
+          "request_id"
         ],
         "additionalProperties": false
       }

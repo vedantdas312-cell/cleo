@@ -88,8 +88,8 @@ function runFragment(document: Document, run: Element, value: string, deletion =
   return copy;
 }
 
-// Keep meaningful unchanged phrases, but avoid isolated spaces/short words between edits.
-function readableDiff(original: string, replacement: string) {
+// Preserve every unchanged word, including short legally meaningful terms (not, or, shall).
+export function readableDiff(original: string, replacement: string) {
   const raw = diffWordsWithSpace(original, replacement, { timeout: 1000, maxEditLength: 4000 });
   if (!raw) return undefined;
   const result: { value: string; added?: boolean; removed?: boolean }[] = [];
@@ -101,8 +101,7 @@ function readableDiff(original: string, replacement: string) {
   };
   raw.forEach((part, i) => {
     const tinyIsland = !part.added && !part.removed && i > 0 && i < raw.length - 1
-      && part.value.trim().split(/\s+/).length < 3 && part.value.length < 18
-      && !/[.!?;]\s/.test(part.value);
+      && /^\s+$/.test(part.value);
     if (part.removed || tinyIsland) deleted += part.value;
     if (part.added || tinyIsland) inserted += part.value;
     if (!part.added && !part.removed && !tinyIsland) { flush(); result.push({ value: part.value }); }

@@ -21,7 +21,11 @@
     "athena:ask": "node scripts/athena-ask.mjs",
     "docx:draft": "node scripts/draft.ts",
     "lint": "node scripts/ci-lint.mjs",
-    "notepad:build": "node scripts/build-notepad.mjs"
+    "notepad:build": "node scripts/build-notepad.mjs",
+    "local:setup": "node scripts/local-setup.mjs",
+    "start:local": "node --env-file=.local/cleo-local.env --env-file=.local/supermemory.env scripts/start.ts",
+    "google:authorize": "node scripts/google-authorize.mjs",
+    "local:contract": "node --env-file=.local/cleo-local.env --env-file=.local/supermemory.env scripts/local-contract.ts"
   },
   "dependencies": {
     "@openai/agents": "0.21.0",

@@ -34,7 +34,14 @@ export function createApp(workflow: Workflow, skills = new LegalSkillLibrary()) 
         response.writeHead(200, { 'Content-Type': filename.endsWith('.pdf') ? 'application/pdf' : 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'Content-Disposition': `attachment; filename="${filename}"` });
         response.end(file.bytes); return;
       }
-      if (request.method !== 'POST' || !['/tools/read_contract', '/tools/read_contract_page', '/tools/redline_contract', '/tools/create_legal_draft', '/tools/list_review_skills', '/tools/get_review_skill'].includes(url.pathname)) return json(404, { error: 'Not found.' });
+      if (request.method === 'POST' && ['/desktop/meeting','/desktop/list','/desktop/resolve','/desktop/recall','/desktop/remember'].includes(url.pathname)) {
+        const supplied = request.headers['x-cleo-desktop-key'];
+        if (!workflow.config.desktopToken || typeof supplied !== 'string' || !equalSecret(supplied,workflow.config.desktopToken)) return json(401,{error:'Unauthorized.'});
+        if (!request.headers['content-type']?.startsWith('application/json')) return json(415,{error:'Use application/json.'});
+        const body = await readJson(request);
+        return json(200,await workflow.desktopContext(url.pathname.slice('/desktop/'.length),body.input));
+      }
+      if (request.method !== 'POST' || !['/tools/create_meeting_link', '/tools/remember_contract_context', '/tools/recall_contract_context', '/tools/read_contract', '/tools/read_contract_page', '/tools/redline_contract', '/tools/create_legal_draft', '/tools/list_review_skills', '/tools/get_review_skill'].includes(url.pathname)) return json(404, { error: 'Not found.' });
       const supplied = request.headers['x-orchid-api-key'];
       if (typeof supplied !== 'string' || !equalSecret(supplied, workflow.config.webhookKey)) {
         // Keyed fingerprint allows an operator to diagnose a mismatched credential without recording it.
@@ -61,6 +68,10 @@ export function createApp(workflow: Workflow, skills = new LegalSkillLibrary()) 
           numericSenderMatch: typeof phone === 'string' && workflow.config.allowedSenders.some(s => s.replace(/\D/g, '') === phone.replace(/\D/g, '')) });
         try { writeFileSync(join(tmpdir(), 'cleo-last-webhook-context.json'), diagnostic, { mode: 0o600 }); } catch { /* Denial is unchanged. */ }
         throw error;
+      }
+      if (url.pathname === '/tools/create_meeting_link') return json(200,await workflow.meeting(body));
+      if (url.pathname === '/tools/remember_contract_context' || url.pathname === '/tools/recall_contract_context') {
+        return json(200, await workflow.contractContext(body, url.pathname === '/tools/remember_contract_context'));
       }
       if (url.pathname === '/tools/list_review_skills' || url.pathname === '/tools/get_review_skill') {
         workflow.owner(body);

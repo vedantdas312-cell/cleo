@@ -2,9 +2,17 @@
 
 Cleo is a conversational contract-review assistant. Send a document through iMessage, explain your position, discuss the risks, and receive a Word copy with genuine tracked changes and explanatory comments.
 
-This repository captures the hackathon MVP as of 31 October 2026. A first local [Glide-based Mac source preview](desktop/README.md) opens with a hotkey, reads a selected clean DOCX and checks its saved version. Connected desktop discussion and redlining remain specified, not implemented.
+The [native Mac companion](desktop/README.md) supports spoken clause discussion, exact screen marks and a sketchbook. The latest local changes connect recorded contract context across the iMessage webhook and desktop, and add Google Docs export when authorized. Hosted deployment and local implementation are tracked separately below.
 
-## Current MVP
+## Local shared-memory update — 1 November 2026
+
+The local branch now includes Supermemory-backed contract context, paired desktop recall,
+more precise Word revisions, verified Google Docs suggestions with anyone-with-link viewing, and open Google Meet links when OAuth is connected.
+See [setup, verification and remaining connection work](docs/cleo-shared-memory.md).
+The existing native voice/screen companion is implemented; the historical submission
+snapshot below predates it. The live iMessage service has not been updated by this local work.
+
+## Hosted submission baseline — 31 October 2026
 
 - Keiki handles the conversation, reasoning and iMessage channel.
 - A TypeScript backend on Maritime reads documents, serves relevant review workflows and generates checked outputs.
@@ -17,7 +25,7 @@ This repository captures the hackathon MVP as of 31 October 2026. A first local 
 
 The existing shared iMessage line rejected direct file uploads. Cleo therefore returns expiring signed links for Word and PDF; she must not describe links as attached or delivered files.
 
-## Verification and limits
+## Submission-baseline verification and limits
 
 A user-led iMessage run read the supplied PDFs, loaded review references, generated a tracked-changes Word file and returned a download link. The user downloaded that file. The latest finer-redline/comment/PDF update is deployed and passed hosted synthetic checks, including both download endpoints. A fresh iMessage run returning both outputs is still pending.
 
@@ -37,7 +45,7 @@ npm run typecheck
 
 Set the variables in [.env.example](.env.example) securely in the process environment, then run `npm start`. Scripts do not automatically load `.env` files. `DATABASE_URL` is required for a direct local start. The container launcher can initialize its own PostgreSQL database on persistent `/data` storage when an external database URL is not provided.
 
-Configure the Keiki agent using [Cleo's instructions](config/cleo-instructions.md) and the [six webhook tool definitions](config/cleo-skill-tools.json). Register the verified tester identity and exact attachment origins. Keep developer credentials, webhook credentials and download-signing secrets out of source control.
+Configure the Keiki agent using [Cleo's instructions](config/cleo-instructions.md) and the [webhook tool definitions](config/cleo-skill-tools.json). Register the verified tester identity and exact attachment origins. Keep developer credentials, webhook credentials and download-signing secrets out of source control.
 
 The Dockerfile and container launch scripts describe the existing Maritime deployment. The [CI/CD workflow](docs/ci-cd.md) tests changes on GitHub and, once merged into `main`, deploys checked main commits to the existing instance. Feature-branch pushes do not deploy.
 
@@ -64,7 +72,7 @@ The current MVP is the submission baseline. These are follow-up work, not comple
 - [Legal-workflow provenance audit](docs/cleo-legal-skills-audit.md)
 - [Anthropic and General Legal import audit](docs/cleo-drafting-import-audit.md)
 
-The Google Docs and Athena-named adapters are earlier experiments, retained as historical code. They are not the active Cleo service or proof of live Google Docs suggestions. Earlier vision documents are [product scope](hackathon-product-scope.md) and [notch assumptions](notch-voice-agent-assumptions.md); this README and the current product spec take precedence for the submission.
+The older single-clause Google Docs and Athena-named adapters remain historical experiments. The new local Google publisher is described in the shared-memory setup; local implementation does not establish a live hosted deployment. Earlier vision documents are [product scope](hackathon-product-scope.md) and [notch assumptions](notch-voice-agent-assumptions.md); this README and the current product spec take precedence for the submission.
 
 ## Source and privacy boundaries
 

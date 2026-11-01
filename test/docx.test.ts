@@ -105,7 +105,7 @@ test('existing comments and settings are retained with collision-free new commen
   assert.match(await saved.file('word/settings.xml')!.async('string'), /125/);
 });
 
-test('substantial rewrites group short unchanged word islands into readable revisions', async () => {
+test('substantial rewrites remain readable while preserving unchanged wording', async () => {
   const original = 'Company may terminate this agreement at any time. Fees remain payable in full.';
   const replacement = 'Either party can end this agreement upon written notice. Fees remain payable in full.';
   const input = await fixture(`<w:p><w:r><w:t>${original}</w:t></w:r></w:p>`);
@@ -117,4 +117,16 @@ test('substantial rewrites group short unchanged word islands into readable revi
   assert.ok(!deleted.includes('Fees remain payable'));
   assert.ok(!inserted.includes('Fees remain payable'));
   assert.ok(result.revisionCount <= 4);
+});
+
+test('short unchanged legal words remain outside revision markup', async()=>{
+ const original='The supplier shall not disclose confidential information or transfer personal data.';
+ const replacement='The processor must not reveal confidential information or sell personal data.';
+ const input=await fixture(`<w:p><w:r><w:t>${original}</w:t></w:r></w:p>`);
+ const result=await redlineDocx(input,{sourceSha256:sha256(input),changes:[{paragraphId:'p0',original,replacement,reason:'Targeted terminology change.'}]});
+ const zip=await JSZip.loadAsync(result.bytes);
+ const doc=new DOMParser().parseFromString(await zip.file('word/document.xml')!.async('string'),'application/xml');
+ const del=Array.from(doc.getElementsByTagNameNS(W,'del')).map(n=>n.textContent).join('|');
+ const ins=Array.from(doc.getElementsByTagNameNS(W,'ins')).map(n=>n.textContent).join('|');
+ for(const text of [del,ins]) { assert.doesNotMatch(text,/\bnot\b|\bor\b|confidential information|personal data/); }
 });

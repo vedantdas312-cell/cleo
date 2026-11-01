@@ -25,11 +25,11 @@ Local development does not require paid Apple Developer Program enrollment. A fr
 
 ## Data and behavior
 
-During voice sessions, microphone audio and bounded visible OCR text go to OpenAI. Screen images stay in memory on the Mac. The app does not save audio recordings or transcripts. Audition scripts intentionally save generated samples under ignored `output/voice-previews`.
+During voice sessions, microphone audio and bounded visible OCR text go to OpenAI. Screen images stay in memory on the Mac. The app does not save audio recordings. With shared contract context configured and a contract explicitly selected, completed user speech transcriptions are persisted to that private contract context. Unbound speech is not saved. See [shared context setup and boundaries](../docs/cleo-shared-memory.md). Audition scripts intentionally save generated samples under ignored `output/voice-previews`.
 
 The native side validates opaque snapshot/line IDs, current window position, image changes and fresh target OCR before preparing a mark. The mark remains invisible until Cleo's actual speaker playback starts; it is revalidated before appearing during the explanation. Scrolling, clicking, switching apps or interrupting discards pending marks. Independent notes remain. OCR can misread or miss text; this is not browser accessibility-tree integration or authoritative document identity.
 
-Voice tools can read, mark, show a note and perform a bounded read-only clause review. They cannot edit documents, sign, send messages or execute code. Review jobs survive speech interruptions but end with the session; they are not persistent Maritime work. The separate DOCX/iMessage backend is unchanged.
+Voice tools can read, mark, show a note and perform a bounded read-only clause review. They cannot edit documents, sign, send messages or execute code. Review jobs survive speech interruptions but end with the session; they are not persistent Maritime work. A separately authenticated context bridge connects recorded contract discussion with the DOCX/iMessage backend when both surfaces use the same configured service. The hosted service has not been updated by the local implementation.
 
 The voice agent now searches and reads the same 115-entry hash-verified legal workflow library as the document backend. It loads applicable guidance rather than putting every workflow into the system prompt. Deeper reviews use the risk-review workflow plus up to two chosen specialist references and only the selected excerpt. References do not provide current-law verification or make the voice agent a document editor.
 
@@ -44,3 +44,5 @@ The sketchbook opens automatically for a visual explanation and retains complete
 Native acceptance: open a synthetic agreement, press Control-C, approve microphone access yourself, hover over a clause and ask about it. Check that Cleo waits, points correctly, explains aloud and uses the notepad when useful. Interrupt, ask a follow-up, scroll during a reply, then stop and confirm the microphone indicator disappears. These device checks remain distinct from automated/provider checks.
 
 The bot artwork is original. The retired Clicky mouse-tracking adaptation and historical Glide increment retain their licence notices; the automatic tracker itself has been removed. No proprietary recovered HeyClicky code, prompts or artwork are included.
+
+The paired local backend also exposes `create_meeting_link` for requested Google Meet links. It needs Meet OAuth approval and the Meet API enabled. A generated open link is not a calendar booking or Cleo meeting attendance.

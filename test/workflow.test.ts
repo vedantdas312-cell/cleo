@@ -189,3 +189,56 @@ test('converted uploads preserve originals, persist stable baselines and protect
   assert.equal(result.import.converted, true);
   assert.equal((await workflow.pageSource({ input: { source_id: a.source_id }, context: req.context })).import.converted, true);
 });
+
+test('authenticated iMessage context is immediately visible to the paired desktop and excludes other owners',async()=>{
+ const {MatterContext}=await import('../src/matter-context.ts');
+ const {workflow}=await setup();const matter=new MatterContext(':memory:');workflow.matter=matter;
+ const source=await workflow.read(request);
+ const remembered=await workflow.contractContext({context:request.context,input:{source_id:source.source_id,events:[
+  {id:'user-message-1',role:'user',channel:'imessage',at:'2026-11-01T10:00:00Z',text:'I am a senior associate. I represent the supplier and want a practical settlement.'}
+ ]}},true);
+ assert.equal(remembered.recent_messages.length,1);
+ assert.match(String((await matter.recall(workflow.owner(request),source.source_id)).recent_messages[0].text),/supplier/);
+ await assert.rejects(()=>workflow.contractContext({context:{phone:'outsider',channel:'imessage'},input:{source_id:source.source_id}}),/restricted/);
+ await assert.rejects(()=>workflow.contractContext({context:request.context,input:{source_id:'unknown'}}),/not found/);
+ matter.close();
+});
+
+test('desktop bridge accepts only its separate credential and ignores caller-supplied identities',async()=>{
+ const {MatterContext}=await import('../src/matter-context.ts');
+ const {workflow}=await setup();const matter=new MatterContext(':memory:');workflow.matter=matter;
+ workflow.config={...workflow.config,desktopToken:'desktop-test-token-1234567890123456',desktopSender:'tester'};
+ const source=await workflow.read(request);
+ matter.register('someone-else','secret','Private other contract');
+ const server=createApp(workflow);server.listen(0,'127.0.0.1');await once(server,'listening');
+ const address=server.address() as {port:number};const base=`http://127.0.0.1:${address.port}`;
+ try {
+  const call=(path:string,input:unknown,key=workflow.config.desktopToken)=>fetch(base+path,{method:'POST',headers:{'content-type':'application/json','x-cleo-desktop-key':key!},body:JSON.stringify({input,context:{phone:'someone-else'},owner:'someone-else'})});
+  assert.equal((await call('/desktop/list',{},workflow.config.webhookKey)).status,401);
+  const listed=await (await call('/desktop/list',{})).json();assert.equal(listed.length,1);assert.equal(listed[0].source_id,source.source_id);
+  assert.equal((await call('/desktop/recall',{source_id:'secret'})).status,422);
+  const event={id:'spoken-bridge',role:'user',channel:'screen',at:'2026-11-01T10:00:00Z',text:'Keep the commercial position practical.'};
+  assert.equal((await call('/desktop/remember',{source_id:source.source_id,events:[event]})).status,200);
+  assert.equal((await workflow.contractContext({input:{source_id:source.source_id},context:request.context})).recent_messages[0].text,event.text);
+  assert.equal((await call('/tools/redline_contract',{source_id:source.source_id})).status,401,'desktop token cannot create redlines');
+ }finally{await new Promise<void>(resolve=>server.close(()=>resolve()));matter.close();}
+});
+
+test('meeting routes require channel or paired credentials and never trust a desktop owner', async t => {
+  const {workflow}=await setup();
+  const seen:any[]=[];
+  workflow.meet={create:async(owner:string,input:any)=>{seen.push({owner,input});return {status:'created',url:'https://meet.google.com/abc-defg-hij'};}} as any;
+  const {MatterContext}=await import('../src/matter-context.ts');
+  workflow.matter=new MatterContext(':memory:');
+  workflow.config={...workflow.config,desktopToken:'dedicated-desktop-token-for-test-123456',desktopSender:'tester'};
+  const server=createApp(workflow);server.listen(0,'127.0.0.1');await once(server,'listening');
+  t.after(()=>{server.closeAllConnections();server.close();workflow.matter?.close();});
+  const addr=server.address();assert.ok(addr&&typeof addr==='object');const base=`http://127.0.0.1:${addr.port}`;
+  const post=(path:string,key:string,value:string,body:any)=>fetch(base+path,{method:'POST',headers:{'content-type':'application/json',[key]:value},body:JSON.stringify(body)});
+  assert.equal((await post('/tools/create_meeting_link','x-orchid-api-key',config.webhookKey,{input:{request_id:'a'},context:{phone:'stranger',channel:'imessage'}})).status,422);
+  assert.equal(seen.length,0);
+  assert.equal((await post('/tools/create_meeting_link','x-orchid-api-key',config.webhookKey,{input:{request_id:'a'},context:request.context})).status,200);
+  assert.equal((await post('/desktop/meeting','x-cleo-desktop-key',config.webhookKey,{input:{request_id:'b'}})).status,401);
+  assert.equal((await post('/desktop/meeting','x-cleo-desktop-key',workflow.config.desktopToken!,{input:{request_id:'b'},context:{phone:'stranger'}})).status,200);
+  assert.equal(seen.length,2);assert.equal(seen[0].owner,seen[1].owner);
+});
