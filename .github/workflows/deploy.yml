@@ -24,7 +24,7 @@ jobs:
   deploy:
     name: Deploy and verify production
     if: >-
-      github.repository == 'vdfrz/athena-hackathon' &&
+      github.repository == 'vedantdas312-cell/cleo' &&
       ((github.event_name == 'workflow_run' &&
         github.event.workflow_run.conclusion == 'success' &&
         github.event.workflow_run.event == 'push' &&

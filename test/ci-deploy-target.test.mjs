@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { checkedTarget } from '../scripts/ci-deploy-target.mjs';
 const sha = 'a'.repeat(40), older = 'b'.repeat(40);
 const inputs = {
-  repository: 'vdfrz/athena-hackathon', eventName: 'workflow_run', runCommit: sha,
+  repository: 'vedantdas312-cell/cleo', eventName: 'workflow_run', runCommit: sha,
   main: sha, checkout: sha, isAncestor: () => true,
   runs: commit => [{ head_sha: commit, head_branch: 'main', conclusion: 'success', event: 'push' }],
 };
@@ -20,6 +20,7 @@ test('rollback must be a full main-branch SHA with successful main push checks',
   }
 });
 test('another repository or event cannot select a production target', () => {
+  assert.throws(() => checkedTarget({ ...inputs, repository: 'vdfrz/athena-hackathon' }));
   assert.throws(() => checkedTarget({ ...inputs, repository: 'someone/else' }));
   assert.throws(() => checkedTarget({ ...inputs, eventName: 'pull_request' }));
 });

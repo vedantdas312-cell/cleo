@@ -3,7 +3,7 @@ import { appendFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import assert from 'node:assert/strict';
 
-const repo = 'vdfrz/athena-hackathon';
+const repo = 'vedantdas312-cell/cleo';
 export function checkedTarget({ repository, eventName, runCommit, rollbackCommit, main, checkout, isAncestor, runs }) {
   assert.equal(repository, repo);
   assert.ok(['workflow_run', 'workflow_dispatch'].includes(eventName));
