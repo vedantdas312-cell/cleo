@@ -179,6 +179,7 @@ export class CleoVoice {
         ]);
         this.diagnose({ event: 'native_result', action: pending.action,
           durationMs: Math.round(performance.now() - pending.startedAt),
+          ...(pending.action==='mark_passage' && message.result?.status==='ready_for_speech' ? {markStatus:'ready_for_speech'} : {}),
           outcome: message.result?.error ? ((pending.action==='mark_passage' && markFailureCodes.has(message.result.code)) || ['stale_revision','drawing_busy','layout_full','invalid_connector','crossing_stroke','invalid_plan','screen_permission_denied','screen_capture_failed','no_document_target','no_readable_text','interrupted'].includes(message.result.code) ? message.result.code : errors.get(message.result.error) ?? 'error') : 'ok',
           ...(pending.action==='refresh_screen' && Array.isArray(message.result?.lines) ? {lineCount:message.result.lines.length,browserIdentity:message.result.browserDocument?.kind==='native_browser_document'} : {}),
           ...(Array.isArray(message.result?.elements) ? { elements: message.result.elements.length, revision: message.result.revision } : {}),

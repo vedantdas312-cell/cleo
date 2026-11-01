@@ -242,7 +242,12 @@ final class VoiceScreen {
             let above = CGPoint(x: target.minX - 8, y: target.maxY + 10)
             let position = above.y + 60 <= surface.screen.visibleFrame.maxY ? above : CGPoint(x: target.minX - 8, y: target.minY - 70)
             bot.place(near: position, on: surface.screen, animated: true) { [weak self] in
-                guard let self, self.id == token, self.isCurrent(epoch), fixture || self.speakingEpoch == epoch else { return }
+                guard let self else { return }
+                guard self.id == token, self.isCurrent(epoch), fixture || self.speakingEpoch == epoch else {
+                    let reason = self.id != token ? "snapshot_changed" : !self.isCurrent(epoch) ? "turn_interrupted" : "speech_ended"
+                    self.logger.notice("Highlight reveal cancelled; reason \(reason, privacy: .public), epoch \(epoch)")
+                    return
+                }
                 self.ink.mark(targets, style: style, on: surface.screen)
                 self.displayedEpoch = epoch
                 self.logger.notice("Exact mark displayed during playback; epoch \(epoch), fixture \(fixture)")
