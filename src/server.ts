@@ -28,6 +28,11 @@ export function createApp(workflow: Workflow, skills = new LegalSkillLibrary()) 
     try {
       const url = new URL(request.url ?? '/', workflow.config.publicUrl);
       if (request.method === 'GET' && url.pathname === '/health') return json(200, { ok: true, service: 'cleo-redlines', revision: process.env.CLEO_BUILD_SHA ?? 'development' });
+      if (request.method === 'GET' && url.pathname.startsWith('/voice/')) {
+        const bytes = workflow.voiceDownload(url);
+        response.writeHead(200, {'Content-Type':'audio/wav','Content-Disposition':'attachment; filename="Cleo-voice.wav"'});
+        response.end(bytes); return;
+      }
       if (request.method === 'GET' && (url.pathname.startsWith('/files/') || url.pathname.startsWith('/drafts/') || url.pathname.startsWith('/previews/'))) {
         const file = await workflow.download(url);
         const filename = ['Cleo-draft.docx', 'Cleo-redlined.docx', 'Cleo-converted-redline.docx', 'Cleo-redline-review.pdf'].includes(file.filename) ? file.filename : 'Cleo-document.docx';
@@ -41,7 +46,7 @@ export function createApp(workflow: Workflow, skills = new LegalSkillLibrary()) 
         const body = await readJson(request);
         return json(200,await workflow.desktopContext(url.pathname.slice('/desktop/'.length),body.input));
       }
-      if (request.method !== 'POST' || !['/tools/create_meeting_link', '/tools/remember_contract_context', '/tools/recall_contract_context', '/tools/read_contract', '/tools/read_contract_page', '/tools/redline_contract', '/tools/create_legal_draft', '/tools/list_review_skills', '/tools/get_review_skill'].includes(url.pathname)) return json(404, { error: 'Not found.' });
+      if (request.method !== 'POST' || !['/tools/create_voice_note', '/tools/create_meeting_link', '/tools/remember_contract_context', '/tools/recall_contract_context', '/tools/read_contract', '/tools/read_contract_page', '/tools/redline_contract', '/tools/create_legal_draft', '/tools/list_review_skills', '/tools/get_review_skill'].includes(url.pathname)) return json(404, { error: 'Not found.' });
       const supplied = request.headers['x-orchid-api-key'];
       if (typeof supplied !== 'string' || !equalSecret(supplied, workflow.config.webhookKey)) {
         // Keyed fingerprint allows an operator to diagnose a mismatched credential without recording it.
@@ -70,6 +75,7 @@ export function createApp(workflow: Workflow, skills = new LegalSkillLibrary()) 
         throw error;
       }
       if (url.pathname === '/tools/create_meeting_link') return json(200,await workflow.meeting(body));
+      if (url.pathname === '/tools/create_voice_note') return json(200,await workflow.voiceNote(body));
       if (url.pathname === '/tools/remember_contract_context' || url.pathname === '/tools/recall_contract_context') {
         return json(200, await workflow.contractContext(body, url.pathname === '/tools/remember_contract_context'));
       }

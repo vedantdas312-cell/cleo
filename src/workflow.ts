@@ -8,6 +8,7 @@ import { createReviewPdf } from './review-pdf.ts';
 import { MatterContext, type ContextEvent } from './matter-context.ts';
 import type { GoogleMeet } from './google-meet.ts';
 import type { GoogleRedline } from './google-redline.ts';
+import type { VoiceNotes } from './voice-notes.ts';
 
 export type ToolAttachment = { filename?: string | null; url?: string; sha256?: string; mime_type?: string };
 const MIME_EXTENSIONS: Record<string, string> = {
@@ -30,7 +31,7 @@ export function attachmentFilename(file: ToolAttachment) {
   throw new DocumentError('The attachment format could not be identified. Supported files: DOCX, DOC, PDF, HTML, HTM, PPTX, PPT, TXT and MD.');
 }
 export type ToolRequest = {
-  input: { attachment_id?: string; source_id?: string; source_sha256?: string; offset?: number; changes?: Replacement[]; query?: string; skill_id?: string; draft?: unknown; events?: ContextEvent[]; before?: number; document_id?: string; request_id?: string };
+  input: { attachment_id?: string; source_id?: string; source_sha256?: string; offset?: number; changes?: Replacement[]; query?: string; skill_id?: string; draft?: unknown; events?: ContextEvent[]; before?: number; document_id?: string; request_id?: string; text?: string };
   context: { phone?: string; channel?: string | { channel?: string; isDirect?: boolean }; internal?: boolean; attachments?: Record<string, ToolAttachment> };
 };
 export type Config = { webhookKey: string; downloadSecret: string; publicUrl: string; allowedSenders: string[]; attachmentOrigins: string[]; localOnly?: boolean; desktopToken?: string; desktopSender?: string };
@@ -40,8 +41,8 @@ export function equalSecret(a: string, b: string) {
 }
 
 export class Workflow {
-  store: Store; config: Config; fetch: typeof fetch; matter?: MatterContext; google?: GoogleRedline; meet?: GoogleMeet;
-  constructor(store: Store, config: Config, fetchImpl = fetch, matter?: MatterContext, google?: GoogleRedline, meet?: GoogleMeet) {
+  store: Store; config: Config; fetch: typeof fetch; matter?: MatterContext; google?: GoogleRedline; meet?: GoogleMeet; voiceNotes?: VoiceNotes;
+  constructor(store: Store, config: Config, fetchImpl = fetch, matter?: MatterContext, google?: GoogleRedline, meet?: GoogleMeet, voiceNotes?: VoiceNotes) {
     if (config.webhookKey.length < 24 || config.downloadSecret.length < 32 || !config.allowedSenders.length || !config.attachmentOrigins.length) throw new Error('Configure webhook authentication, download secret, allowed sender and attachment origins before starting.');
     const base = new URL(config.publicUrl);
     const loopback = config.localOnly === true && base.protocol === 'http:' && base.hostname === '127.0.0.1';
@@ -51,7 +52,7 @@ export class Workflow {
       if (url.protocol !== 'https:' || url.origin !== origin) throw new Error('Attachment origins must be exact HTTPS origins.');
     }
     if (config.desktopToken && (config.desktopToken.length < 32 || !config.desktopSender || !config.allowedSenders.includes(config.desktopSender))) throw new Error('Desktop pairing requires a strong separate token and an already configured tester.');
-    this.matter=matter; this.google=google; this.meet=meet;
+    this.matter=matter; this.google=google; this.meet=meet; this.voiceNotes=voiceNotes;
     this.store = store; this.config = config; this.fetch = fetchImpl;
   }
   owner(request: ToolRequest) {
@@ -66,6 +67,22 @@ export class Workflow {
   async meeting(request: ToolRequest) {
     const owner = this.owner(request);
     return this.meet ? this.meet.create(owner,request.input) : {status:'not_configured',instruction:'Google Meet is not connected.'};
+  }
+  async voiceNote(request: ToolRequest) {
+    const owner = this.owner(request);
+    if (!this.voiceNotes) return {status:'not_configured',instruction:'Voice generation is not connected. Reply in text.'};
+    const result = await this.voiceNotes.create(owner,request.input);
+    if (result.status !== 'generated' || !result.id) return result;
+    const expires = Math.floor(Date.now()/1000) + 900;
+    return {...result, download_url: `${this.config.publicUrl}/voice/${result.id}?owner=${owner}&expires=${expires}&signature=${this.sign('voice:'+result.id,owner,expires)}`,
+      instruction:'Audio generated, not sent. Reconcile the latest user messages, download this URL into a relative sandbox file, then use Keiki send_file with voice enabled to this same conversation. Use the tool schema actually provided. After confirmed sending, send only complementary text such as links or new next steps; never repeat the transcript unless asked. If voice-note delivery is explicitly unsupported, do not retry or call a link a voice note. Report the limitation and answer in text. An uncertain send requires inspection before repeating.'};
+  }
+  voiceDownload(url: URL) {
+    const id = url.pathname.slice('/voice/'.length), owner = url.searchParams.get('owner') ?? '';
+    const expires = Number(url.searchParams.get('expires')), now = Math.floor(Date.now()/1000);
+    if (!/^[\w-]{1,180}$/.test(id) || !/^[a-f0-9]{64}$/.test(owner) || !Number.isSafeInteger(expires) || expires <= now || expires > now+900 || !equalSecret(url.searchParams.get('signature') ?? '',this.sign('voice:'+id,owner,expires))) throw new DocumentError('Voice link is invalid or expired.');
+    if (!this.voiceNotes) throw new DocumentError('Voice generation is not connected.');
+    return this.voiceNotes.get(owner,id);
   }
   async read(request: ToolRequest) {
     const owner = this.owner(request);

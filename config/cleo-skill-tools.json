@@ -304,6 +304,31 @@
         ],
         "additionalProperties": false
       }
+    },
+    {
+      "name": "create_voice_note",
+      "path": "/tools/create_voice_note",
+      "description": "Generate a short AI voice note from your final spoken answer. Does NOT send it. Use on voice-note requests or explicit audio requests; incorporate latest text corrections first. Reuse request_id with identical text on retries. Only generated status returns audio; download into the sandbox and send_file with voice enabled, then send complementary text without repeating the audio. Never claim delivery from this tool alone.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "request_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,180}$"
+          },
+          "text": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1800,
+            "description": "Final spoken script, ideally under one minute. Write numbers and abbreviations as spoken words, no URLs or Markdown. Use the same language as the user. Identify Cleo as an AI voice on the first audio reply."
+          }
+        },
+        "required": [
+          "request_id",
+          "text"
+        ],
+        "additionalProperties": false
+      }
     }
   ]
 }
