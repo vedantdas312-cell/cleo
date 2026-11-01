@@ -116,13 +116,14 @@ export class MeetingRoutes {
       const channel = body.context.channel as Record<string, unknown> | undefined;
       const requestId = typeof channel === 'object' && typeof channel.messageId === 'string' ? channel.messageId : input.request_id;
       await this.transport.requireJoinIntent(owner, input.meeting_url, requestId);
-      const document = await this.workflow.meetingDocument(owner, input.source_id, input.output_id as string | undefined);
+      const outputId=this.workflow.meetingOutputId?.(owner,input.source_id,input.output_id as string|undefined)??input.output_id as string|undefined;
+      const document = await this.workflow.meetingDocument(owner, input.source_id, outputId);
       const session = this.transport.sessions.create({ owner, sourceId: input.source_id, meetingUrl: input.meeting_url,
         requestId, publicDocument: document });
-      const googleDocument=await this.workflow.meetingGoogleDocument?.(owner,input.source_id,input.output_id as string|undefined);
+      const googleDocument=await this.workflow.meetingGoogleDocument?.(owner,input.source_id,outputId);
       if(googleDocument)this.transport.sessions.bindGoogleDocument(session,googleDocument);
       const result = await this.transport.join(session);
-      return { ...result, source_id: session.sourceId, instruction: meetingCommandHelp(),
+      return { ...result, source_id: session.sourceId, output_id:outputId, saved_redlines:document.redlines.length, presentation:googleDocument?'google_doc':'saved_contract_view', instruction: meetingCommandHelp(),
         private_coaching: 'Provider captions are sent to private coaching; any iMessage notice delivery must be checked separately.' };
     }
     const session = this.transport.sessions.active(owner);
