@@ -1639,7 +1639,7 @@
       "author": "General Legal",
       "path": "skills/legal/vendor/general-legal/templates/advisor-agreement/template.md",
       "supportingFiles": [
-        "skills/legal/vendor/general-legal/README.md",
+        "skills/legal/vendor/general-legal/template-reference.md",
         "skills/legal/vendor/general-legal/LICENSE.txt"
       ],
       "requiresUserTemplate": false,
@@ -1658,7 +1658,7 @@
           "bytes": 12028
         },
         {
-          "path": "skills/legal/vendor/general-legal/README.md",
+          "path": "skills/legal/vendor/general-legal/template-reference.md",
           "sha256": "e662893c54ba3f5f7f63b911d892c476763dc21480e09bbf93dbb70324551cba",
           "bytes": 3573
         },
@@ -1682,8 +1682,8 @@
       "author": "General Legal",
       "path": "skills/legal/vendor/general-legal/templates/business-associate-agreement/template.md",
       "supportingFiles": [
-        "skills/legal/vendor/general-legal/templates/business-associate-agreement/README.md",
-        "skills/legal/vendor/general-legal/README.md",
+        "skills/legal/vendor/general-legal/templates/business-associate-agreement/template-reference.md",
+        "skills/legal/vendor/general-legal/template-reference.md",
         "skills/legal/vendor/general-legal/LICENSE.txt"
       ],
       "requiresUserTemplate": false,
@@ -1702,12 +1702,12 @@
           "bytes": 18881
         },
         {
-          "path": "skills/legal/vendor/general-legal/templates/business-associate-agreement/README.md",
+          "path": "skills/legal/vendor/general-legal/templates/business-associate-agreement/template-reference.md",
           "sha256": "d5f4b1d556dc871dca3eb166aa9cb07b11e32c6c294bd246539cb7e05ae128e7",
           "bytes": 1600
         },
         {
-          "path": "skills/legal/vendor/general-legal/README.md",
+          "path": "skills/legal/vendor/general-legal/template-reference.md",
           "sha256": "e662893c54ba3f5f7f63b911d892c476763dc21480e09bbf93dbb70324551cba",
           "bytes": 3573
         },
@@ -1731,8 +1731,8 @@
       "author": "General Legal",
       "path": "skills/legal/vendor/general-legal/templates/cookie-notice/template.md",
       "supportingFiles": [
-        "skills/legal/vendor/general-legal/templates/cookie-notice/README.md",
-        "skills/legal/vendor/general-legal/README.md",
+        "skills/legal/vendor/general-legal/templates/cookie-notice/template-reference.md",
+        "skills/legal/vendor/general-legal/template-reference.md",
         "skills/legal/vendor/general-legal/LICENSE.txt"
       ],
       "requiresUserTemplate": false,
@@ -1751,12 +1751,12 @@
           "bytes": 10703
         },
         {
-          "path": "skills/legal/vendor/general-legal/templates/cookie-notice/README.md",
+          "path": "skills/legal/vendor/general-legal/templates/cookie-notice/template-reference.md",
           "sha256": "294f94f2169d155c581d5fc707d80ccb7bd65dece6400dc30def16fda1d65463",
           "bytes": 2060
         },
         {
-          "path": "skills/legal/vendor/general-legal/README.md",
+          "path": "skills/legal/vendor/general-legal/template-reference.md",
           "sha256": "e662893c54ba3f5f7f63b911d892c476763dc21480e09bbf93dbb70324551cba",
           "bytes": 3573
         },
@@ -1780,7 +1780,7 @@
       "author": "General Legal",
       "path": "skills/legal/vendor/general-legal/templates/dpa-global/template.md",
       "supportingFiles": [
-        "skills/legal/vendor/general-legal/README.md",
+        "skills/legal/vendor/general-legal/template-reference.md",
         "skills/legal/vendor/general-legal/LICENSE.txt"
       ],
       "requiresUserTemplate": false,
@@ -1799,7 +1799,7 @@
           "bytes": 53995
         },
         {
-          "path": "skills/legal/vendor/general-legal/README.md",
+          "path": "skills/legal/vendor/general-legal/template-reference.md",
           "sha256": "e662893c54ba3f5f7f63b911d892c476763dc21480e09bbf93dbb70324551cba",
           "bytes": 3573
         },
@@ -1823,7 +1823,7 @@
       "author": "General Legal",
       "path": "skills/legal/vendor/general-legal/templates/dpa-us/template.md",
       "supportingFiles": [
-        "skills/legal/vendor/general-legal/README.md",
+        "skills/legal/vendor/general-legal/template-reference.md",
         "skills/legal/vendor/general-legal/LICENSE.txt"
       ],
       "requiresUserTemplate": false,
@@ -1842,7 +1842,7 @@
           "bytes": 34162
         },
         {
-          "path": "skills/legal/vendor/general-legal/README.md",
+          "path": "skills/legal/vendor/general-legal/template-reference.md",
           "sha256": "e662893c54ba3f5f7f63b911d892c476763dc21480e09bbf93dbb70324551cba",
           "bytes": 3573
         },
@@ -1866,7 +1866,7 @@
       "author": "General Legal",
       "path": "skills/legal/vendor/general-legal/templates/employee-offer-letter/template.md",
       "supportingFiles": [
-        "skills/legal/vendor/general-legal/README.md",
+        "skills/legal/vendor/general-legal/template-reference.md",
         "skills/legal/vendor/general-legal/LICENSE.txt"
       ],
       "requiresUserTemplate": false,
@@ -1885,7 +1885,7 @@
           "bytes": 16953
         },
         {
-          "path": "skills/legal/vendor/general-legal/README.md",
+          "path": "skills/legal/vendor/general-legal/template-reference.md",
           "sha256": "e662893c54ba3f5f7f63b911d892c476763dc21480e09bbf93dbb70324551cba",
           "bytes": 3573
         },
@@ -1909,7 +1909,7 @@
       "author": "General Legal",
       "path": "skills/legal/vendor/general-legal/templates/master-services-agreement/template.md",
       "supportingFiles": [
-        "skills/legal/vendor/general-legal/README.md",
+        "skills/legal/vendor/general-legal/template-reference.md",
         "skills/legal/vendor/general-legal/LICENSE.txt"
       ],
       "requiresUserTemplate": false,
@@ -1928,7 +1928,7 @@
           "bytes": 55964
         },
         {
-          "path": "skills/legal/vendor/general-legal/README.md",
+          "path": "skills/legal/vendor/general-legal/template-reference.md",
           "sha256": "e662893c54ba3f5f7f63b911d892c476763dc21480e09bbf93dbb70324551cba",
           "bytes": 3573
         },
@@ -1952,8 +1952,8 @@
       "author": "General Legal",
       "path": "skills/legal/vendor/general-legal/templates/mutual-nda/template.md",
       "supportingFiles": [
-        "skills/legal/vendor/general-legal/templates/mutual-nda/README.md",
-        "skills/legal/vendor/general-legal/README.md",
+        "skills/legal/vendor/general-legal/templates/mutual-nda/template-reference.md",
+        "skills/legal/vendor/general-legal/template-reference.md",
         "skills/legal/vendor/general-legal/LICENSE.txt"
       ],
       "requiresUserTemplate": false,
@@ -1972,12 +1972,12 @@
           "bytes": 22499
         },
         {
-          "path": "skills/legal/vendor/general-legal/templates/mutual-nda/README.md",
+          "path": "skills/legal/vendor/general-legal/templates/mutual-nda/template-reference.md",
           "sha256": "4116a260ce9f547e35c8d9c184a9aeacb642a3b13d214de3b202a2a076e83835",
           "bytes": 1642
         },
         {
-          "path": "skills/legal/vendor/general-legal/README.md",
+          "path": "skills/legal/vendor/general-legal/template-reference.md",
           "sha256": "e662893c54ba3f5f7f63b911d892c476763dc21480e09bbf93dbb70324551cba",
           "bytes": 3573
         },
@@ -2001,8 +2001,8 @@
       "author": "General Legal",
       "path": "skills/legal/vendor/general-legal/templates/one-way-nda/template.md",
       "supportingFiles": [
-        "skills/legal/vendor/general-legal/templates/one-way-nda/README.md",
-        "skills/legal/vendor/general-legal/README.md",
+        "skills/legal/vendor/general-legal/templates/one-way-nda/template-reference.md",
+        "skills/legal/vendor/general-legal/template-reference.md",
         "skills/legal/vendor/general-legal/LICENSE.txt"
       ],
       "requiresUserTemplate": false,
@@ -2021,12 +2021,12 @@
           "bytes": 11555
         },
         {
-          "path": "skills/legal/vendor/general-legal/templates/one-way-nda/README.md",
+          "path": "skills/legal/vendor/general-legal/templates/one-way-nda/template-reference.md",
           "sha256": "b0c6de563abc5c07aed66b187855814ed55d9dec1ae5f38dc6a068c2d140a0bf",
           "bytes": 1691
         },
         {
-          "path": "skills/legal/vendor/general-legal/README.md",
+          "path": "skills/legal/vendor/general-legal/template-reference.md",
           "sha256": "e662893c54ba3f5f7f63b911d892c476763dc21480e09bbf93dbb70324551cba",
           "bytes": 3573
         },
@@ -2050,8 +2050,8 @@
       "author": "General Legal",
       "path": "skills/legal/vendor/general-legal/templates/privacy-policy-gdpr/template.md",
       "supportingFiles": [
-        "skills/legal/vendor/general-legal/templates/privacy-policy-gdpr/README.md",
-        "skills/legal/vendor/general-legal/README.md",
+        "skills/legal/vendor/general-legal/templates/privacy-policy-gdpr/template-reference.md",
+        "skills/legal/vendor/general-legal/template-reference.md",
         "skills/legal/vendor/general-legal/LICENSE.txt"
       ],
       "requiresUserTemplate": false,
@@ -2070,12 +2070,12 @@
           "bytes": 52828
         },
         {
-          "path": "skills/legal/vendor/general-legal/templates/privacy-policy-gdpr/README.md",
+          "path": "skills/legal/vendor/general-legal/templates/privacy-policy-gdpr/template-reference.md",
           "sha256": "785a811a67dd245da5edfa9e55f4a96620fa9f501804658045d95abdce1cc9a7",
           "bytes": 2368
         },
         {
-          "path": "skills/legal/vendor/general-legal/README.md",
+          "path": "skills/legal/vendor/general-legal/template-reference.md",
           "sha256": "e662893c54ba3f5f7f63b911d892c476763dc21480e09bbf93dbb70324551cba",
           "bytes": 3573
         },
@@ -2099,8 +2099,8 @@
       "author": "General Legal",
       "path": "skills/legal/vendor/general-legal/templates/privacy-policy-us/template.md",
       "supportingFiles": [
-        "skills/legal/vendor/general-legal/templates/privacy-policy-us/README.md",
-        "skills/legal/vendor/general-legal/README.md",
+        "skills/legal/vendor/general-legal/templates/privacy-policy-us/template-reference.md",
+        "skills/legal/vendor/general-legal/template-reference.md",
         "skills/legal/vendor/general-legal/LICENSE.txt"
       ],
       "requiresUserTemplate": false,
@@ -2119,12 +2119,12 @@
           "bytes": 37571
         },
         {
-          "path": "skills/legal/vendor/general-legal/templates/privacy-policy-us/README.md",
+          "path": "skills/legal/vendor/general-legal/templates/privacy-policy-us/template-reference.md",
           "sha256": "c2b4b762cb52a3d9057b3dbfb4d5f9ed1ec74443c96fbd32160ae45573f43f1b",
           "bytes": 1857
         },
         {
-          "path": "skills/legal/vendor/general-legal/README.md",
+          "path": "skills/legal/vendor/general-legal/template-reference.md",
           "sha256": "e662893c54ba3f5f7f63b911d892c476763dc21480e09bbf93dbb70324551cba",
           "bytes": 3573
         },
@@ -2148,8 +2148,8 @@
       "author": "General Legal",
       "path": "skills/legal/vendor/general-legal/templates/terms-of-use/template.md",
       "supportingFiles": [
-        "skills/legal/vendor/general-legal/templates/terms-of-use/README.md",
-        "skills/legal/vendor/general-legal/README.md",
+        "skills/legal/vendor/general-legal/templates/terms-of-use/template-reference.md",
+        "skills/legal/vendor/general-legal/template-reference.md",
         "skills/legal/vendor/general-legal/LICENSE.txt"
       ],
       "requiresUserTemplate": false,
@@ -2168,12 +2168,12 @@
           "bytes": 25156
         },
         {
-          "path": "skills/legal/vendor/general-legal/templates/terms-of-use/README.md",
+          "path": "skills/legal/vendor/general-legal/templates/terms-of-use/template-reference.md",
           "sha256": "2f82a293d8b3d9e2a6a917243aef6a385ba634128b98f145b6deb131d8f8f56a",
           "bytes": 2957
         },
         {
-          "path": "skills/legal/vendor/general-legal/README.md",
+          "path": "skills/legal/vendor/general-legal/template-reference.md",
           "sha256": "e662893c54ba3f5f7f63b911d892c476763dc21480e09bbf93dbb70324551cba",
           "bytes": 3573
         },
