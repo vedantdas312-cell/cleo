@@ -1,6 +1,6 @@
 # Cleo native companion
 
-Control-C opens an OpenAI voice conversation. Hover over a visible clause and speak. Cleo binds the visible text to that turn, waits for speech to finish, then can glide beside relevant wording, outline it, explain aloud and show a notepad with a short explanation or linked steps. Hovering during a voice session does not itself trigger an answer or mark. Stop or dismiss ends the microphone and connection. The menu-bar app remains available for the next shortcut.
+Control-C opens an OpenAI voice conversation. Hover over a visible clause and speak. Cleo binds the visible text to that turn, waits for speech to finish, then can glide beside relevant wording, outline it, explain aloud and show a notepad with a short explanation or linked steps. Hovering during a voice session does not itself trigger an answer or mark. Quit Cleo from its menu to end the microphone and connection.
 
 OpenAI handles conversation and voice; no Qwen API key, ElevenLabs or AssemblyAI is needed. Selected Apache-2.0 Qwen Audio Agent modules handle turn correlation and background-result timing. See [sources, boundaries and verification](../docs/cleo-voice-upstream.md).
 
@@ -10,23 +10,22 @@ Requires macOS 14+ for screen capture, Swift 5.9+ and Node.js 24+. Run `npm ci` 
 
 ```sh
 npm run desktop:test
-npm run desktop:build
-open output/Cleo.app
+npm run desktop:dev
 ```
 
 The build embeds paths to this checkout and Node, not the key. This is a development app, not a portable installer. The native app starts a private Node child process for the official SDK; no local network server is opened.
 
-Opening the app alone keeps the microphone off and currently retains the earlier local hover demo. Control-C or menu-bar sparkle → Show Cleo switches to voice. macOS requests microphone access on the first voice session. Screen Recording access is also needed to read the document. Failed screen access does not prevent general voice conversation.
+Opening the app keeps the microphone off and parks Cleo at the bottom-left of the screen. Idle cursor movement never reads, follows or marks text. Control-C or menu-bar sparkle → Show Cleo switches to voice. macOS requests microphone access on the first voice session. Screen Recording access is also needed to read the document. Failed screen access does not prevent general voice conversation.
 
-The app is ad-hoc signed by default. A changed build can invalidate the previous screen grant even while its switch appears on. An installed Apple Development identity configured through `CLEO_CODESIGN_IDENTITY` provides stable signing; the build does not create certificates or change privacy settings. Control-C is reserved globally while Cleo runs, including Terminal. Quit Cleo to restore Terminal's normal interrupt.
+The build requires the stable Apple Development identity configured in ignored `.local/desktop-signing.json`. It refuses ad-hoc signing or a changed signing requirement, preserves a recoverable backup and installs only at `output/Cleo.app`; it never changes privacy grants. See the [development workflow](../docs/cleo-desktop-development.md). Control-C is reserved globally while Cleo runs, including Terminal. Quit Cleo to restore Terminal's normal interrupt.
 
-The voice prompt (`src/voice-policy.mjs`), Node runtime and legal references load from the workspace at the start of each voice session. Changing them does **not** rebuild or re-sign the native app. End the current session and summon Cleo again to load changes. Native Swift changes do need a new signed build. Stage those separately with `CLEO_BUILD_APP_NAME=Cleo-next.app npm run desktop:build` when preserving a working permission-granted binary.
+The voice prompt (`src/voice-policy.mjs`), Node runtime and legal references load from the workspace at the start of each voice session. Changing them does **not** rebuild or re-sign the native app. End the current session and summon Cleo again to load changes. Native Swift changes do need a new signed build. Use `npm run desktop:build -- --stage-only` to verify a staged build without replacing or restarting the working app. Alternate app names are rejected.
 
 Local development does not require paid Apple Developer Program enrollment. A free Apple Account signed into Xcode provides a Personal Team; Xcode manages its development certificates. Configure `CLEO_CODESIGN_IDENTITY` with the installed Apple Development identity, retaining the bundle ID and install path. Changing from ad-hoc to certificate signing can require one new permission grant; certificate renewal or identity changes can still affect grants. Developer ID/notarization for distribution is a separate paid-program concern. See [Apple account options](https://developer.apple.com/help/account/basics/about-your-developer-account/) and [Apple's explanation of ad-hoc screen-permission resets](https://developer.apple.com/forums/thread/819406).
 
 ## Data and behavior
 
-During voice sessions, microphone audio and bounded visible OCR text go to OpenAI. Screen images stay in memory on the Mac. The notepad labels OpenAI/AI voice and the sharing boundary. The app does not save audio recordings or transcripts. Audition scripts intentionally save generated samples under ignored `output/voice-previews`.
+During voice sessions, microphone audio and bounded visible OCR text go to OpenAI. Screen images stay in memory on the Mac. The app does not save audio recordings or transcripts. Audition scripts intentionally save generated samples under ignored `output/voice-previews`.
 
 The native side validates opaque snapshot/line IDs, current window position, image changes and fresh target OCR before marking. Scrolling, clicking or switching apps invalidates screen marks. Independent notes remain. OCR can misread or miss text; this is not browser accessibility-tree integration or authoritative document identity.
 
@@ -34,9 +33,9 @@ Voice tools can read, mark, show a note and perform a bounded read-only clause r
 
 The voice agent now searches and reads the same 115-entry hash-verified legal workflow library as the document backend. It loads applicable guidance rather than putting every workflow into the system prompt. Deeper reviews use the risk-review workflow plus up to two chosen specialist references and only the selected excerpt. References do not provide current-law verification or make the voice agent a document editor.
 
-The default clause-explanation flow is guidance → precise mark → notepad → 20–40 spoken words, then listening. This is model policy, not a guaranteed word-count limit. The upgraded native renderer draws individual line outlines or underlines and rejects distant lines, separate columns and oversized OCR blocks. Until that binary is installed, the Node runtime limits older native builds to one circled line per request, preserving their existing permissions.
+The default clause-explanation flow is guidance → precise mark → sketchbook → 20–40 spoken words, then listening. This is model policy, not a guaranteed word-count limit. Short phrases receive an exact highlight; wrapped sentences receive a faint tint and dashed frame, and circle/underline remain available on request. Stale, ambiguous and oversized targets are rejected rather than broadened.
 
-Notepads support concise text and up to four connected explanation steps. The older Drawing demo remains explicitly labelled as a sample. Generated freehand/3D explanations and precise alignment of strokes to spoken words are future work.
+The sketchbook opens automatically for a visual explanation and retains completed objects across follow-ups. The status pill shows “Opening the sketchbook”, then “Sketching”. Renderer lifecycle events keep that status active while the drawing completes, even if speech finishes first. A spoken preamble ending does not return the UI to listening while tools are still running. Interruption cancels unfinished strokes and retains completed ones. The companion returns to its parked position when ready to listen again. Sketch geometry and the accepted visual design are unchanged.
 
 ## Validation
 
@@ -44,4 +43,4 @@ Notepads support concise text and up to four connected explanation steps. The ol
 
 Native acceptance: open a synthetic agreement, press Control-C, approve microphone access yourself, hover over a clause and ask about it. Check that Cleo waits, points correctly, explains aloud and uses the notepad when useful. Interrupt, ask a follow-up, scroll during a reply, then stop and confirm the microphone indicator disappears. These device checks remain distinct from automated/provider checks.
 
-The bot artwork is original. Public MIT Clicky mouse-tracking code and the historical Glide notice retain their licences. No proprietary recovered HeyClicky code, prompts or artwork are included.
+The bot artwork is original. The retired Clicky mouse-tracking adaptation and historical Glide increment retain their licence notices; the automatic tracker itself has been removed. No proprietary recovered HeyClicky code, prompts or artwork are included.

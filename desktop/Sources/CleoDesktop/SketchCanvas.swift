@@ -8,6 +8,7 @@ final class SketchCanvas: NSObject, WKNavigationDelegate {
     let view: WKWebView
     private let index: URL
     private var ready = false
+    var onActivity: (String, Int) -> Void = { _, _ in }
     init(root: String) {
         index = URL(fileURLWithPath: root).appendingPathComponent("desktop/NotepadWeb/index.html").standardizedFileURL
         let configuration = WKWebViewConfiguration()
@@ -15,6 +16,7 @@ final class SketchCanvas: NSObject, WKNavigationDelegate {
         configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
         view = WKWebView(frame: .zero, configuration: configuration)
         super.init()
+        configuration.userContentController.add(SketchActivityHandler(owner: self), name: "sketchActivity")
         view.navigationDelegate = self
         view.loadFileURL(index, allowingReadAccessTo: index.deletingLastPathComponent())
     }
@@ -38,5 +40,20 @@ final class SketchCanvas: NSObject, WKNavigationDelegate {
                 arguments: ["method": method, "payload": payload], in: nil, contentWorld: .page) as? [String: Any]
                 ?? ["error": "Notepad did not return a drawing receipt"]
         } catch { return ["error": "Notepad renderer unavailable"] }
+    }
+}
+
+// WKWebView retains its message handlers, so the handler must not retain the
+// canvas. Only the trusted main-frame renderer can report bounded lifecycle data.
+@MainActor
+private final class SketchActivityHandler: NSObject, WKScriptMessageHandler {
+    weak var owner: SketchCanvas?
+    init(owner: SketchCanvas) { self.owner = owner }
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard message.frameInfo.isMainFrame,
+              let data = message.body as? [String: Any],
+              let phase = data["phase"] as? String, ["queued", "drawing", "idle"].contains(phase),
+              let epoch = data["epoch"] as? Int else { return }
+        owner?.onActivity(phase, epoch)
     }
 }

@@ -12,9 +12,6 @@ final class BotPanel {
     private let window: NSPanel
     private var greeting: Task<Void, Never>?
     private var movement: Task<Void, Never>?
-    var onNotepad: () -> Void = {}
-    var onStop: () -> Void = {}
-    var onDismiss: () -> Void = {}
 
     init() {
         window = BotWindow(contentRect: NSRect(x: 0, y: 0, width: 390, height: 60),
@@ -34,10 +31,7 @@ final class BotPanel {
 
     func show() {
         cancelMotion()
-        let mouse = NSEvent.mouseLocation
-        if let screen = NSScreen.screens.first(where: { $0.frame.contains(mouse) }) {
-            place(near: CGPoint(x: mouse.x + 18, y: mouse.y - 70), on: screen, animated: false)
-        }
+        park()
         NSApp.unhide(nil)
         window.orderFrontRegardless()
         guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { state.gaze = 0; return }
@@ -50,19 +44,10 @@ final class BotPanel {
         }
     }
 
-    func follow(_ mouse: CGPoint, on screen: NSScreen) {
-        let area = screen.visibleFrame.insetBy(dx: 10, dy: 10)
-        var target = CGPoint(x: min(max(mouse.x + 18, area.minX), area.maxX - window.frame.width),
-                             y: max(mouse.y - 70, area.minY))
-        // At the bottom edge, place above the mouse so the bot never covers its own target.
-        if CGRect(origin: target, size: window.frame.size).insetBy(dx: -6, dy: -6).contains(mouse) {
-            target.y = min(mouse.y + 18, area.maxY - window.frame.height)
-        }
-        target.y = min(target.y, area.maxY - window.frame.height)
-        let previous = window.frame.origin
-        let blend: CGFloat = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 1 : 0.24
-        window.setFrameOrigin(CGPoint(x: previous.x + (target.x - previous.x) * blend,
-                                      y: previous.y + (target.y - previous.y) * blend))
+    func park() {
+        guard let screen = NSScreen.screens.first(where: { $0.frame.contains(window.frame.origin) }) ?? NSScreen.main else { return }
+        let area = screen.visibleFrame
+        place(near: CGPoint(x: area.minX + 20, y: area.minY + 20), on: screen, animated: false)
     }
 
     func place(near point: CGPoint, on screen: NSScreen, animated: Bool, arrival: @escaping () -> Void = {}) {

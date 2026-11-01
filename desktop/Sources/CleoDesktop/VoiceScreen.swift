@@ -15,6 +15,8 @@ final class VoiceScreen {
     private var signature: FrameSignature?
     private var watch: Task<Void, Never>?
     var isCurrent: (Int) -> Bool = { _ in false }
+    var onSketchOpening: () -> Void = {}
+    var onSketchFailure: () -> Void = {}
 
     init(bot: BotPanel, ink: ScreenInk, notepad: NotepadPanel) {
         self.bot = bot; self.ink = ink; self.notepad = notepad
@@ -46,17 +48,20 @@ final class VoiceScreen {
         case "refresh_screen": return await read(epoch: epoch)
         case "mark_passage": return await mark(args, epoch: epoch)
         case "read_notepad":
+            onSketchOpening()
             notepad.show(on: surface?.screen ?? NSScreen.main, activate: false)
             var receipt = await notepad.sketch.call("read")
+            if receipt["error"] != nil { onSketchFailure() }
             receipt["windowVisible"] = notepad.frame != nil
             return receipt
         case "sketch_notepad":
+            onSketchOpening()
             _ = await notepad.sketch.call("read")
             guard isCurrent(epoch) else { return ["error": "Turn interrupted"] }
             var receipt = await notepad.sketch.call("stage", payload: ["patch": args, "epoch": epoch])
             if receipt["ok"] as? Bool == true {
                 notepad.show(on: surface?.screen ?? NSScreen.main, activate: false)
-            }
+            } else { onSketchFailure() }
             receipt["windowVisible"] = notepad.frame != nil
             return receipt
         default: return ["error": "Unknown action"]

@@ -62,6 +62,34 @@ hash is updated; imported vendor references and licenses are unchanged.
 
 ## November 1 investigation evidence
 
+### Follow-up: progress labels and passive hovering
+
+The user confirmed drawings appeared, but the companion said “listening” during
+tool work and spoke internal “queued” status. The retired mic-off hover demo also
+kept following and circling text without a spoken request.
+
+The automatic cursor tracker and its read/point/watch path are removed. Opening
+or reopening Cleo now parks it without capturing or marking a document. A real
+spoken request still uses the existing precise native marking path. The bot
+returns to its parked position when the complete reply is ready to listen again.
+
+The sidecar now distinguishes an intermediate spoken preamble from the end of a
+complete tool/reply turn. Native playback takes precedence over delayed provider
+status updates. The existing status pill displays “Opening the sketchbook” and
+“Sketching”; trusted renderer events keep drawing status active until completion
+or interruption. The voice policy asks for natural explanations rather than
+announcing that a drawing is queued. There are no new panels or manual openers.
+
+Verification: 78 Node tests, TypeScript, syntax checks, native presentation/audio
+checks and a changed signed build passed. A live scripted native run completed
+4 then 6 objects while preserving its first drawing; native logs showed both new
+progress labels and the spoken transcript contained no “queued” wording. The
+new signed build independently captured real microphone samples and a real
+2880-by-1800 screen image with the existing grants. Scripted device evidence is
+distinct from the user's next natural voice interaction.
+
+### Earlier capability and signing checks
+
 The original installed app, independently launched with `open`, completed the
 synthetic two-turn native sketch check (7 then 9 objects, previous objects
 retained). This exercises native drawing and speaker playback, not spoken input.

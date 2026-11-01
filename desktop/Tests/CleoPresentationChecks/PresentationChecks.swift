@@ -3,6 +3,20 @@ import CleoPresentation
 
 @MainActor
 func presentationChecks() async throws {
+    var activity = CompanionActivity()
+    activity.setVoice("Thinking · mic on")
+    activity.sketch = .opening
+    activity.setVoice("Cleo speaking")
+    precondition(activity.label == "Opening the sketchbook" && activity.isBusy)
+    activity.sketch = .drawing
+    activity.setVoice("Listening · mic on")
+    precondition(activity.label == "Sketching" && !activity.isIdle,
+                 "Audio finishing must not hide an in-progress sketch")
+    activity.sketch = nil
+    precondition(activity.label == "Listening · mic on" && activity.isIdle)
+    activity.sketch = .opening
+    activity.setVoice("Listening · mic on")
+    precondition(activity.sketch == nil, "A read-only canvas check must not leave opening stuck")
     // An external display above/left of the primary display exercises non-zero origins.
     let display = CGRect(x: -1440, y: 600, width: 1440, height: 900)
     let region = CGRect(x: -1200, y: 900, width: 600, height: 200)

@@ -164,6 +164,9 @@ const svgNS = 'http://www.w3.org/2000/svg', drawing = document.querySelector('#d
 const colors = { ink: '#303b35', mint: '#26856a', red: '#bc5951', blue: '#5279a5' };
 let generation = 0, startedAt = 0, speechEnd = 0, clipID = 0;
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+function reportActivity(phase, epoch) {
+  if (Number.isInteger(epoch)) window.webkit?.messageHandlers?.sketchActivity?.postMessage({phase, epoch});
+}
 function element(tag, attrs = {}) {
   const node = document.createElementNS(svgNS, tag);
   for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, String(value));
@@ -247,13 +250,14 @@ async function draw(plan, token) {
     svgLabel();
   }
   book.finish(plan.revision); document.querySelector('#status').textContent='Keep going — we can add to this.';
+  reportActivity('idle', plan.epoch);
 }
 window.cleoSketch = {
   read: () => book.snapshot(),
-  stage: ({patch,epoch}) => { try { const result=book.stage(patch,epoch); document.querySelector('#status').textContent='Ready to sketch with the explanation'; return result; } catch(error) {return {error:error.message};} },
-  begin: ({epoch}) => { const plan=book.begin(epoch); if(plan) { startedAt=performance.now();speechEnd=0;const token=++generation; draw(plan,token).catch(()=>{if(token===generation)window.cleoSketch.pause();}); } return {started:!!plan}; },
+  stage: ({patch,epoch}) => { try { const result=book.stage(patch,epoch); document.querySelector('#status').textContent='Preparing your sketch…'; reportActivity('queued',epoch); return result; } catch(error) {return {error:error.message};} },
+  begin: ({epoch}) => { const plan=book.begin(epoch); if(plan) { startedAt=performance.now();speechEnd=0;const token=++generation; reportActivity('drawing',epoch); draw(plan,token).catch(()=>{if(token===generation)window.cleoSketch.pause();}); } return {started:!!plan}; },
   pace: ({seconds}) => { if(book.active && Number.isFinite(seconds) && seconds>0 && seconds<120) speechEnd=startedAt+seconds*1000;return {ok:true}; },
-  pause: () => { generation++; book.pause(); sync(); pen.setAttribute('visibility','hidden'); document.querySelector('#status').textContent='Listening — your sketch stays here.'; return book.snapshot(); }
+  pause: () => { const epoch=book.active?.epoch ?? book.pending?.epoch; generation++; book.pause(); sync(); pen.setAttribute('visibility','hidden'); document.querySelector('#status').textContent='Your sketch stays here.'; reportActivity('idle',epoch); return book.snapshot(); }
 };
 
 })();

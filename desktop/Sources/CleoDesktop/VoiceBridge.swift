@@ -12,6 +12,7 @@ final class VoiceBridge {
     private var generation = UUID()
     private var epoch = 0
     private var microphoneEnabled = true
+    private var playingResponses = Set<String>()
     private let writes = DispatchQueue(label: "dev.vdfrz.cleo.voice-input")
     private let logger = Logger(subsystem: "dev.vdfrz.cleo.source-preview", category: "voice-audio")
     var onState: (String) -> Void = { _ in }
@@ -79,9 +80,13 @@ final class VoiceBridge {
                 let audio = VoiceAudio()
                 audio.onInput = { [weak self] data in self?.send(["type": "audio", "data": data.base64EncodedString()]) }
                 audio.onPlayback = { [weak self] id, started in
-                    if started, let self { self.onPlaybackStart(self.epoch) }
-                    self?.send(["type": started ? "playback_started" : "playback_finished", "id": id])
-                    self?.onState(started ? "Cleo speaking" : (self?.microphoneEnabled == true ? "Listening · mic on" : "Sketch check · mic off"))
+                    guard let self else { return }
+                    if started { self.playingResponses.insert(id); self.onPlaybackStart(self.epoch) }
+                    else { self.playingResponses.remove(id) }
+                    self.send(["type": started ? "playback_started" : "playback_finished", "id": id])
+                    // Playback can be only a preamble to tools. The sidecar
+                    // decides when the complete turn is ready to listen again.
+                    self.onState(self.playingResponses.isEmpty ? "Thinking · mic on" : "Cleo speaking")
                 }
                 self.audio = audio
                 do { try audio.start(captureInput: self.microphoneEnabled); self.onState(self.microphoneEnabled ? "Listening · mic on" : "Sketch check · mic off") }
@@ -93,9 +98,14 @@ final class VoiceBridge {
             }
         case "speech_started":
             epoch = message["epoch"] as? Int ?? epoch + 1
+            playingResponses.removeAll()
             audio?.interrupt(); onSpeech(); onState("Listening · mic on")
         case "speech_stopped": onState("Thinking · mic on")
-        case "interrupt": audio?.interrupt(); onSpeech()
+        case "turn_state":
+            guard let turn = message["epoch"] as? Int, isCurrent(turn), playingResponses.isEmpty else { return }
+            if message["state"] as? String == "thinking" { onState("Thinking · mic on") }
+            else { onState(microphoneEnabled ? "Listening · mic on" : "Sketch check · mic off") }
+        case "interrupt": playingResponses.removeAll(); audio?.interrupt(); onSpeech()
         case "audio":
             if let id = message["id"] as? String, let encoded = message["data"] as? String,
                let data = Data(base64Encoded: encoded) { audio?.enqueue(data, id: id) }
@@ -124,6 +134,7 @@ final class VoiceBridge {
     func stop() {
         let wasActive = isActive
         generation = UUID(); epoch = 0
+        playingResponses.removeAll()
         audio?.stop(); audio = nil
         output?.readabilityHandler = nil; try? output?.close(); output = nil
         try? input?.close(); input = nil

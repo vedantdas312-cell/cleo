@@ -13,6 +13,27 @@ class Session extends EventEmitter {
 }
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
+test('a spoken preamble stays thinking through its tools and only listens after the final playback', () => {
+  const events = [], voice = new CleoVoice({ apiKey: 'test-only', emit: e => events.push(e), Session });
+  const state = () => events.filter(e => e.type === 'turn_state').at(-1)?.state;
+  try {
+    voice.event({ type: 'input_audio_buffer.speech_started', item_id: 'speech' });
+    voice.event({ type: 'input_audio_buffer.speech_stopped' });
+    voice.event({ type: 'response.created', response: { id: 'preamble' } });
+    voice.turns.audioQueued('preamble'); voice.audio.add('preamble');
+    voice.input({ type: 'playback_started', id: 'preamble' });
+    voice.event({ type: 'response.done', response: { id: 'preamble', status: 'completed', output: [{ type: 'function_call' }] } });
+    voice.input({ type: 'playback_finished', id: 'preamble' });
+    assert.equal(state(), 'thinking');
+    voice.event({ type: 'response.created', response: { id: 'answer' } });
+    voice.turns.audioQueued('answer'); voice.audio.add('answer');
+    voice.input({ type: 'playback_started', id: 'answer' });
+    voice.event({ type: 'response.done', response: { id: 'answer', status: 'completed', output: [] } });
+    voice.input({ type: 'playback_finished', id: 'answer' });
+    assert.equal(state(), 'listening');
+  } finally { voice.close(); }
+});
+
 test('native startup probes the actual renderer before connecting, without inventing availability on older apps', async () => {
   for (const [receipt, status] of [[{ protocolVersion: 1, sketch: 'ready', buildID: '0123456789abcdef' }, 'ready'],
     [{ protocolVersion: 1, sketch: 'unavailable' }, 'unavailable'], [{ error: 'Unknown action' }, 'unknown']]) {
