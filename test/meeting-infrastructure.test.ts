@@ -3,6 +3,10 @@ import assert from 'node:assert/strict';
 import { EventEmitter, once } from 'node:events';
 import { createHmac } from 'node:crypto';
 import { createServer } from 'node:http';
+import { spawn } from 'node:child_process';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { WebSocket } from 'ws';
 import { RealtimeSession } from '@openai/agents/realtime';
@@ -211,4 +215,32 @@ test('HTTP routes reject model-controlled grants and require signed direct Meet-
     response = await fetch(base + '/tools/meeting_status', { method: 'POST', headers: {...signedHeaders, 'x-keiki-signature':'sha256=' + createHmac('sha256',secret).update(timestamp + '.' + wrongChannel).digest('hex')}, body: wrongChannel });
     assert.equal(response.status, 401, 'Even a signed tool needs the configured private line binding');
   } finally { await f.transport.close(); await new Promise<void>(r => server.close(() => r())); f.sessions.close(); }
+});
+
+test('the actual startup entrypoint enables meeting routes with synthetic credentials and shuts down cleanly', async () => {
+  const dir = await mkdtemp(join(tmpdir(),'cleo-meeting-start-'));
+  const reservation = createServer(); reservation.listen(0,'127.0.0.1'); await once(reservation,'listening');
+  const port = (reservation.address() as {port:number}).port;
+  await new Promise<void>(resolve => reservation.close(() => resolve()));
+  const child = spawn(process.execPath,['scripts/start.ts'], { env: {
+    PATH: process.env.PATH, PORT: String(port), PUBLIC_URL: 'https://cleo.example',
+    KEIKI_WEBHOOK_KEY: 'fixture-webhook-key-123456', DOWNLOAD_SIGNING_SECRET: 'fixture-secret-12345678901234567890',
+    ALLOWED_IMESSAGE_SENDERS: 'fixture-owner', KEIKI_ATTACHMENT_ORIGINS: 'https://media.example',
+    CLEO_LOCAL_DB: join(dir,'documents.sqlite'), CLEO_MEETINGS_ENABLED: 'true', CLEO_MEETING_DB: join(dir,'meetings.sqlite'),
+    ATTENDEE_API_KEY: 'fixture-not-a-real-key', OPENAI_API_KEY: 'fixture-not-a-real-key',
+    KEIKI_AGENT_ID: 'fixture-agent', KEIKI_IDENTITY_SECRET: 'fixture-identity-secret-12345678901234567890', KEIKI_IMESSAGE_LINE: 'fixture-line',
+  }, stdio: ['ignore','pipe','pipe'] });
+  let logs = ''; child.stdout.on('data',chunk=>{logs+=chunk.toString();}); child.stderr.on('data',chunk=>{logs+=chunk.toString();});
+  const exited = once(child,'exit');
+  try {
+    let ready = false;
+    for(let attempt=0;attempt<80;attempt++) {
+      if(child.exitCode!==null) break;
+      try { const response=await fetch(`http://127.0.0.1:${port}/health`); ready=response.ok; } catch { /* Startup only. */ }
+      if(ready)break;await delay(50);
+    }
+    assert.equal(ready,true,logs);
+    const response=await fetch(`http://127.0.0.1:${port}/meeting/presentation-data`); assert.equal(response.status,403);
+    child.kill('SIGTERM'); const [code]=await exited; assert.equal(code,0,logs);
+  } finally { if(child.exitCode===null){child.kill('SIGTERM');await exited;} await rm(dir,{recursive:true,force:true}); }
 });
