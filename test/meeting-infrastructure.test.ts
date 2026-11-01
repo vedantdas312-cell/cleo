@@ -493,14 +493,14 @@ test('natural invitations bind the exact verified link and exclude Keiki attachm
 
 test('shared-line join accepts natural authenticated invitation and keeps duplicate attendance quiet',async()=>{
  const f=fixture({intent:{resolve:async()=>({addressed:false,command:{action:'note'}}),authorizeInvitation:async()=>true}});
- const workflow={config:{webhookKey:'fixture-webhook-key-123456',publicUrl:'https://cleo.example'},owner:(body:any)=>{if(body.context.phone!=='fixture-owner')throw new Error('wrong owner');return 'owner';},meetingDocument:async()=>document} as unknown as Workflow;
+ const workflow={config:{webhookKey:'fixture-webhook-key-123456',publicUrl:'https://cleo.example'},owner:(body:any)=>{if(body.context.phone!=='fixture-owner')throw new Error('wrong owner');return 'owner';},meetingOutputId:(_o:string,_s:string,id?:string)=>{assert.equal(id,undefined);return 'saved-review';},meetingDocument:async(_o:string,_s:string,id?:string)=>{assert.equal(id,'saved-review');return document;},meetingGoogleDocument:async(_o:string,_s:string,id?:string)=>{assert.equal(id,'saved-review');return 'verified-google-doc';}} as unknown as Workflow;
  const routes=new MeetingRoutes(f.transport,workflow,{secret:'fixture-identity-secret-12345678901234567890',agentId:'fixture-agent',line:'fixture-line'});
  const server=createApp(workflow,undefined,routes);server.listen(0,'127.0.0.1');await once(server,'listening');
  try{
   const url=`http://127.0.0.1:${(server.address() as {port:number}).port}/tools/join_meeting`;
   const body={input:{source_id:'source',meeting_url:meetingUrl,request_id:'model-id'},context:{phone:'fixture-owner',agentId:'fixture-agent',channel:{channel:'sms',provider:'blooio',gateway:'fixture-line',userId:'fixture-owner',isDirect:true,messageId:'natural-invitation',inboundText:`Join this meeting\n${meetingUrl}\n\n[Attachment; attachment_id=fixture: [Unreadable attachment]]`}}};
   const send=()=>fetch(url,{method:'POST',headers:{'content-type':'application/json','x-orchid-api-key':workflow.config.webhookKey},body:JSON.stringify(body)});
-  let response=await send();assert.equal(response.status,200);const result=await response.json();assert.equal(result.status,'joining');assert.equal(result.speaking,false);assert.equal(result.sharing,false);
+  let response=await send();assert.equal(response.status,200);const result=await response.json();assert.equal(result.status,'joining');assert.equal(result.output_id,'saved-review');assert.equal(result.saved_redlines,1);assert.equal(result.presentation,'google_doc');assert.equal(result.speaking,false);assert.equal(result.sharing,false);
   response=await send();assert.equal(response.status,200);assert.equal(f.calls.filter(c=>c.url.endsWith('/bots')).length,1);
   body.context.channel.inboundText='The model invented the meeting link.';body.context.channel.messageId='no-link';response=await send();assert.equal(response.status,422);assert.equal(f.calls.filter(c=>c.url.endsWith('/bots')).length,1);
  }finally{await f.transport.close();await new Promise<void>(r=>server.close(()=>r()));f.sessions.close();}

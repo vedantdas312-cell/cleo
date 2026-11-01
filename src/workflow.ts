@@ -86,6 +86,9 @@ export class Workflow {
     // File names and comment reasons can contain private strategy; keep both out of the public surface.
     return publicDocument({title:'Contract review',paragraphs:inspected.paragraphs.map(p=>({id:p.id,text:p.text})),redlines});
   }
+  meetingOutputId(owner:string,sourceId:string,outputId?:string) {
+    return outputId??this.matter?.meetingReview(owner,sourceId);
+  }
   async meetingControl(owner: string, sourceId: string, sessionId: string, event: OwnerMeetingEvent, interpreted?:import('./meeting-session.ts').MeetingCommand) {
     if (!this.meetings) return {status:'not_configured'};
     if (event.owner!==owner || !await this.store.getSource(sourceId,owner)) throw new DocumentError('Meeting owner and contract do not match.');

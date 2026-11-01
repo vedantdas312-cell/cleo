@@ -91,6 +91,11 @@ export class MatterContext {
   exportState(owner: string, source: string, plan: string) {
     return this.db.prepare('SELECT status,doc FROM exports WHERE owner=? AND source=? AND plan=?').get(owner,source,plan);
   }
+  meetingReview(owner:string,source:string) {
+    const rows=this.db.prepare("SELECT plan FROM exports WHERE owner=? AND source=? AND status='verified' AND doc IS NOT NULL LIMIT 2").all(owner,source);
+    if(rows.length>1)throw new DocumentError('This contract has multiple saved reviews. Choose the review to bring to the meeting.');
+    return rows[0]?.plan as string|undefined;
+  }
   exportProgress(owner: string, source: string, plan: string, status: string, doc: string) {
     this.db.prepare('UPDATE exports SET status=?,doc=? WHERE owner=? AND source=? AND plan=?').run(status,doc,owner,source,plan);
   }
