@@ -462,3 +462,15 @@ test('Cleo waits for the room to finish speaking before answering a natural requ
   await f.transport.webhook(token,{bot_id:'bot_fixture',idempotency_key:'person-stop',trigger:'participant_events.speech_start_stop',data:{participant_uuid:'attendee',event_type:'speech_stop',timestamp_ms:start+2}});await tick();assert.equal(spoken,1);
  }finally{await f.transport.close();await new Promise<void>(r=>server.close(()=>r()));f.sessions.close();}
 });
+
+test('a newer spoken handoff waits for concurrent private guidance instead of being lost',async()=>{
+ let finishPrivate!:(result:any)=>void,roomRequests=0;
+ const f=fixture({intent:{resolve:async(input:any)=>input.channel==='imessage'?new Promise(r=>finishPrivate=r):(roomRequests++,{addressed:true,command:{action:'quiet'}})}});
+ try{
+  await f.transport.join(f.session);f.sessions.control(f.session,f.event('take over'));
+  const pending=f.transport.control(f.session,f.event('Keep our fallback private.'));await tick();
+  const token=new URL(f.calls[0].body.webhooks[0].url).pathname.split('/').at(-1)!;
+  await f.transport.webhook(token,{bot_id:'bot_fixture',idempotency_key:'concurrent-handoff',trigger:'transcript.update',data:{speaker_uuid:'participant',timestamp_ms:Date.parse(f.event('clock').at),transcription:{transcript:'Thanks Cleo, I can handle the rest.'}}});await tick();assert.equal(roomRequests,0);
+  finishPrivate({addressed:true,command:{action:'note'}});await pending;await tick();assert.equal(roomRequests,1);assert.equal(f.sessions.get(f.session).speak,false);
+ }finally{await f.transport.close();f.sessions.close();}
+});

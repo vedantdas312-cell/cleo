@@ -46,6 +46,7 @@ export class MeetingTransport {
   private closed = false;
   private intents=new Map<string,{controller:AbortController;channel:'meeting'|'imessage'}>();
   private intentErrors=new Set<string>();
+  private queuedRoom=new Map<string,Transcript>();
   private roomClock=new Map<string,number>();
   private roomSpeakers=new Map<string,Set<string>>();
   private roomActivityClock=new Map<string,number>();
@@ -133,7 +134,7 @@ export class MeetingTransport {
         result=this.sessions.resolveControl(binding,revision,intent.command);
         this.intentErrors.delete(binding.sessionId);
       }catch{if(controller.signal.aborted)return {...this.status(binding),control_status:'superseded'};this.intentErrors.add(binding.sessionId);return {...this.status(binding),action:'note' as const,understanding:'unavailable',instruction:'The message remains private. Its requested actions were not confirmed.'};}
-      finally{if(this.intents.get(binding.sessionId)?.controller===controller)this.intents.delete(binding.sessionId);}
+      finally{if(this.intents.get(binding.sessionId)?.controller===controller){this.intents.delete(binding.sessionId);const queued=this.queuedRoom.get(binding.sessionId);this.queuedRoom.delete(binding.sessionId);if(queued&&this.freshRoomEvent(binding,Date.parse(queued.at)))void this.roomRequest(binding,queued).catch(()=>{});}}
     }
     return this.finishControl(binding,result);
   }
@@ -434,7 +435,8 @@ export class MeetingTransport {
     if(this.pendingVoice.has(binding.sessionId)||this.negotiations.has(binding.sessionId)||this.walkthroughs.has(binding.sessionId)||this.intents.has(binding.sessionId))this.sessions.interruptSpeech(binding);
   }
   private async roomRequest(binding:MeetingBinding,event:Transcript) {
-    if(!this.options.intent||this.intents.get(binding.sessionId)?.channel==='imessage')return;
+    if(!this.options.intent)return;
+    if(this.intents.get(binding.sessionId)?.channel==='imessage'){this.queuedRoom.set(binding.sessionId,event);return;}
     const revision=this.sessions.get(binding).revision,controller=new AbortController();
     this.intents.set(binding.sessionId,{controller,channel:'meeting'});
     try {
@@ -468,7 +470,7 @@ export class MeetingTransport {
   }
   async close() {
     this.closed = true; this.removeListener(); this.shares.clear();
-    for(const {controller} of this.intents.values())controller.abort();this.intents.clear();this.roomWaiting.clear();this.roomSpeakers.clear();
+    for(const {controller} of this.intents.values())controller.abort();this.intents.clear();this.queuedRoom.clear();this.roomWaiting.clear();this.roomSpeakers.clear();
     this.presentationDiffs.clear();
     this.walkthroughs.clear();for(const controller of this.reminders.values())controller.abort();
     for (const timer of this.expirations.values()) clearTimeout(timer);
