@@ -11,6 +11,7 @@ export interface Store {
   getSource(id: string, owner: string): Promise<Source | undefined>;
   saveOutput(output: Output): Promise<void>;
   getOutput(id: string, owner: string): Promise<Output | undefined>;
+  listOutputIds?(owner: string, sourceId: string): Promise<string[]>;
   saveDraft(draft: Draft): Promise<void>;
   getDraft(id: string, owner: string): Promise<Draft | undefined>;
 }
@@ -54,6 +55,9 @@ export class PostgresStore implements Store {
   }
   async getOutput(id: string, owner: string): Promise<Output | undefined> {
     return (await this.pool.query('SELECT id, owner, source_id AS "sourceId", bytes, filename, plan, output_sha256 AS "outputSha256", preview_bytes AS "previewBytes", preview_sha256 AS "previewSha256" FROM cleo_redlines WHERE id=$1 AND owner=$2', [id, owner])).rows[0];
+  }
+  async listOutputIds(owner:string,sourceId:string) {
+    return (await this.pool.query('SELECT id FROM cleo_redlines WHERE owner=$1 AND source_id=$2 ORDER BY id', [owner,sourceId])).rows.map(row=>String(row.id));
   }
   async saveDraft(d: Draft) {
     await this.pool.query('INSERT INTO cleo_drafts(id, owner, bytes, filename, input, output_sha256) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING', [d.id, d.owner, d.bytes, d.filename, d.input, d.outputSha256]);

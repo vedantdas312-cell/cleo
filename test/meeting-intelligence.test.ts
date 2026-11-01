@@ -16,33 +16,32 @@ function fixture() {
 }
 test('freeform reply uses public evidence only; private decisions cannot supply public words',async()=>{
   const f=fixture();f.control('speak');const calls:any[]=[];
-  const replies=[{direction:'explore_compromise',private_text:'PRIVATE_SENTINEL'},
-    {respond:true,text:'Could we explore forty-five days as a provisional alternative, subject to approval?'},{allow:true,text:'PRIVATE_SENTINEL'}];
+  const replies=[{respond:true,text:'Could we explore forty-five days as a provisional alternative, subject to approval?'},{allow:true}];
   const engine=new MeetingIntelligence(f.sessions,async(instructions,input)=>{calls.push({instructions,input});return JSON.stringify(replies.shift());});
   const speech=await engine.reply(f.binding,new AbortController().signal);
   assert.ok(speech);assert.match(speech.text,/forty-five/);assert.doesNotMatch(speech.text,/PRIVATE_SENTINEL/);
-  assert.match(JSON.stringify(calls[0].input),/PRIVATE_SENTINEL/);
-  assert.doesNotMatch(JSON.stringify(calls[1].input),/PRIVATE_SENTINEL|owner|source|sessionId/);
-  assert.match(JSON.stringify(calls[2].input),/PRIVATE_SENTINEL/);
+  assert.doesNotMatch(JSON.stringify(calls[0].input),/PRIVATE_SENTINEL|owner|source|sessionId/);
+  assert.match(JSON.stringify(calls[1].input),/PRIVATE_SENTINEL/);
+  assert.equal(calls.length,2);
   assert.equal(f.sessions.get(f.binding).share,false);f.sessions.close();
 });
-test('no model calls while quiet; private rejection, commitments and malformed direction fail closed',async()=>{
+test('no model calls while quiet; private rejection, commitments and malformed answers fail closed',async()=>{
   const f=fixture();let calls=0;const engine=new MeetingIntelligence(f.sessions,async()=>{calls++;return '{}';});
   await assert.rejects(engine.reply(f.binding,new AbortController().signal));assert.equal(calls,0);
   f.control('speak');assert.equal(await engine.reply(f.binding,new AbortController().signal),undefined);assert.equal(calls,1);
   for (const [candidate,allow] of [['We agree to forty-five days.',true],['Could we discuss forty-five days?',false]] as const) {
-    const values=[{direction:'explain'},{respond:true,text:candidate},{allow}];
+    const values=[{respond:true,text:candidate},{allow}];
     const e=new MeetingIntelligence(f.sessions,async()=>JSON.stringify(values.shift()));
     assert.equal(await e.reply(f.binding,new AbortController().signal),undefined);
   }
   f.sessions.close();
 });
-test('new private guidance and stop revoke a reply already being generated',async()=>{
-  for (const command of ['New private guidance: do not discuss payment.', 'quiet']) {
+test('stop revokes a reply already being generated',async()=>{
+  for (const command of ['quiet']) {
     const f=fixture();f.control('speak');let release!:(s:string)=>void;
     const engine=new MeetingIntelligence(f.sessions,()=>new Promise(resolve=>{release=resolve;}));
     const pending=engine.reply(f.binding,new AbortController().signal);
-    f.control(command);release('{"direction":"explain"}');
+    f.control(command);release('{"respond":true,"text":"Hello."}');
     await assert.rejects(pending,/revoked|authorized/);f.sessions.close();
   }
 });

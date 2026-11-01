@@ -17,6 +17,7 @@ import { KeikiPrivateMessenger } from '../src/keiki.mjs';
 import { MeetingIntelligence, openAIMeetingReasoner } from '../src/meeting-intelligence.ts';
 import {RealtimeMeetingIntent} from '../src/meeting-intent.ts';
 import {MaritimeMeetingPresenter} from '../src/meeting-computer.ts';
+import {MeetingTrace} from '../src/meeting-trace.ts';
 
 const required = (key: string) => { const value = process.env[key]; if (!value) throw new Error(`Set ${key} before starting Cleo.`); return value; };
 const config = {
@@ -36,6 +37,7 @@ const meet = process.env.CLEO_CONTEXT_DB && (process.env.GOOGLE_ACCESS_TOKEN || 
 const workflow = new Workflow(store, config, fetch, matter, google, meet);
 if (store instanceof PostgresStore) await store.migrate();
 let meetings: MeetingRoutes | undefined, sessions: MeetingSessions | undefined, coaching: MeetingCoaching | undefined;
+let meetingTrace: MeetingTrace | undefined, meetingIntelligence: MeetingIntelligence | undefined;
 if (process.env.CLEO_MEETINGS_ENABLED === 'true') {
   const path = required('CLEO_MEETING_DB');
   const attendeeKey = required('ATTENDEE_API_KEY'), openaiKey = required('OPENAI_API_KEY');
@@ -44,13 +46,18 @@ if (process.env.CLEO_MEETINGS_ENABLED === 'true') {
   sessions = new MeetingSessions(path); workflow.meetings = sessions;
   const recipients = new Map(config.allowedSenders.map(phone => [workflow.owner({input:{},context:{phone,channel:'imessage'}}),phone]));
   const planner = new MeetingIntelligence(sessions, openAIMeetingReasoner(openaiKey), matter);
+  meetingIntelligence = planner; meetingTrace = new MeetingTrace(path);
   const messenger = process.env.KEIKI_NOTICE_API_KEY ? new KeikiPrivateMessenger({ apiKey: process.env.KEIKI_NOTICE_API_KEY, agentId: identity.agentId,
     resolveRecipient: owner => recipients.get(owner) }) : undefined;
   coaching = new MeetingCoaching(sessions, { matter, planner, messenger });
   const transport = new MeetingTransport(sessions, { path, publicUrl: config.publicUrl, attendee: new Attendee(attendeeKey), openaiKey,
+    diagnose: (binding,event) => { try { meetingTrace?.record(binding,event); } catch { /* Diagnostics cannot disrupt a live turn. */ } },
     webhookSecret: process.env.ATTENDEE_WEBHOOK_SECRET, intelligence: planner, intent:new RealtimeMeetingIntent(openaiKey),messenger,
     presenter:process.env.MARITIME_COMPUTERS_KEY?new MaritimeMeetingPresenter(process.env.MARITIME_COMPUTERS_KEY):undefined,
-    onTranscript: (binding, event) => coaching!.onTranscript(binding,event),
+    onTranscript: (binding, event) => {
+      void planner.director.warmBackground(binding,binding.owner,event.text).catch(() => {});
+      return coaching!.onTranscript(binding,event);
+    },
     applyControl: async (binding,event,interpreted) => {
       const result = await workflow.meetingControl(binding.owner,binding.sourceId,binding.sessionId,event,interpreted);
       if (!('session' in result)) throw new Error('Meeting control is not configured.');
@@ -66,7 +73,9 @@ let stopping = false;
 async function shutdown() {
   if (stopping) return; stopping = true;
   coaching?.close();
+  meetingIntelligence?.close();
   await meetings?.transport.close();
+  meetingTrace?.close();
   server.close(() => { sessions?.close(); meet?.close(); matter?.close(); if (store instanceof PostgresStore) void store.pool.end(); else store.db.close(); });
 }
 process.on('SIGTERM', () => { void shutdown(); });

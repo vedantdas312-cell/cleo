@@ -39,6 +39,7 @@ export class MeetingRoutes {
     if (!url.pathname.startsWith('/meeting/')) return false;
     const json = (status: number, value: unknown) => { response.writeHead(status, { 'Content-Type': 'application/json' }); response.end(JSON.stringify(value)); return true; };
     response.setHeader('Referrer-Policy', 'no-referrer');
+    response.setHeader('Cache-Control', 'no-store');
     if (request.method === 'GET' && url.pathname === '/meeting/presentation') {
       response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': presentationCsp,
         'Permissions-Policy': 'camera=(), microphone=(), display-capture=()', 'X-Frame-Options': 'DENY' });
@@ -49,9 +50,39 @@ export class MeetingRoutes {
       const view = token ? this.transport.presentation(token) : undefined;
       return view ? json(200, view) : json(403, { active: false });
     }
+    if (request.method === 'GET' && url.pathname === '/meeting/presentation-events') {
+      const token = /^Bearer ([\w-]{43})$/.exec(request.headers.authorization ?? '')?.[1];
+      if (!token || !this.transport.presentation(token)) return json(403, { active: false });
+      response.writeHead(200, { 'Content-Type': 'text/event-stream', 'X-Accel-Buffering': 'no' });
+      response.flushHeaders();
+      let closed = false;
+      let unsubscribe = () => {};
+      const finish = () => { if (closed) return; closed = true; clearInterval(heartbeat); unsubscribe(); response.end(); };
+      const notify = () => {
+        if (closed) return;
+        const active = !!this.transport.presentation(token);
+        // Only state notifications cross this stream. Contract content stays
+        // behind the independently authorized presentation-data request.
+        response.write(`event: ${active ? 'refresh' : 'revoked'}\ndata: {}\n\n`);
+        if (!active) finish();
+      };
+      const heartbeat = setInterval(() => {
+        if (!this.transport.presentation(token)) notify();
+        else response.write(': keepalive\n\n');
+      }, 15000);
+      heartbeat.unref();
+      unsubscribe = this.transport.sessions.onRevoke((_binding, scopes) => {
+        if (!scopes || scopes.some(scope => ['share','presentation','end'].includes(scope))) notify();
+      });
+      response.on('close', finish);
+      notify();
+      return true;
+    }
     if (request.method === 'GET' && url.pathname === '/meeting/presentation-frame') {
       const token=/^Bearer ([\w-]{43})$/.exec(request.headers.authorization??'')?.[1];
-      const frame=token?await this.transport.presentationFrame(token):undefined;
+      const selection=request.headers['x-cleo-redline'];
+      if(selection!==undefined&&(typeof selection!=='string'||! /^(?:none|r[1-9]\d{0,2})$/.test(selection)))return json(400,{active:false});
+      const frame=token?await this.transport.presentationFrame(token,selection==='none'?null:selection as string|undefined):undefined;
       response.setHeader('Cache-Control','no-store');
       if(!frame)return json(403,{active:false});
       response.writeHead(200,{'Content-Type':frame.mimeType});response.end(Buffer.from(frame.imageB64,'base64'));return true;
@@ -85,8 +116,8 @@ export class MeetingRoutes {
             else if ('action' in result && result.action !== 'note') reply = result.action==='combined'
               ? 'Your combined requests were applied to the current meeting. Speech and screen delivery remain subject to the connection status.'
               : result.action==='walkthrough' ? 'I will walk through the saved redlines when meeting audio is connected.'
-              : result.action === 'speak' || result.action === 'explain'
-              ? 'Speaking permission received. I will discuss the selected saved redline when meeting audio is connected. Screen sharing is a separate permission.'
+              : ['speak','explain','takeover','greet','propose'].includes(result.action)
+              ? 'I received your request to speak in the meeting. Audio delivery is not confirmed yet.'
               : result.action === 'share' ? 'Contract sharing requested. Only the dedicated public contract view can be shown.'
               : result.action === 'stop' ? 'Public output stopped. Leaving the meeting was requested.'
               : result.action === 'quiet' ? 'Public speech stopped.'
@@ -116,14 +147,14 @@ export class MeetingRoutes {
       const channel = body.context.channel as Record<string, unknown> | undefined;
       const requestId = typeof channel === 'object' && typeof channel.messageId === 'string' ? channel.messageId : input.request_id;
       await this.transport.requireJoinIntent(owner, input.meeting_url, requestId);
-      const outputId=this.workflow.meetingOutputId?.(owner,input.source_id,input.output_id as string|undefined)??input.output_id as string|undefined;
+      const outputId=await this.workflow.meetingOutputId?.(owner,input.source_id,input.output_id as string|undefined)??input.output_id as string|undefined;
       const document = await this.workflow.meetingDocument(owner, input.source_id, outputId);
       const session = this.transport.sessions.create({ owner, sourceId: input.source_id, meetingUrl: input.meeting_url,
         requestId, publicDocument: document });
       const googleDocument=await this.workflow.meetingGoogleDocument?.(owner,input.source_id,outputId);
       if(googleDocument)this.transport.sessions.bindGoogleDocument(session,googleDocument);
       const result = await this.transport.join(session);
-      return { ...result, source_id: session.sourceId, output_id:outputId, saved_redlines:document.redlines.length, presentation:googleDocument?'google_doc':'saved_contract_view', instruction: meetingCommandHelp(),
+      return { ...result, source_id: session.sourceId, output_id:outputId, saved_redlines:document.redlines.length, presentation:'saved_contract_view', instruction: meetingCommandHelp(),
         private_coaching: 'Provider captions are sent to private coaching; any iMessage notice delivery must be checked separately.' };
     }
     const session = this.transport.sessions.active(owner);

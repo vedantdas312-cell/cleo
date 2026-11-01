@@ -21,6 +21,10 @@ export class LocalStore implements Store {
   getSource(id: string,owner: string): Promise<Source|undefined> { return this.get('source',id,owner); }
   saveOutput(value: Output) { return this.put('output',value); }
   getOutput(id: string,owner: string): Promise<Output|undefined> { return this.get('output',id,owner); }
+  async listOutputIds(owner:string,sourceId:string) {
+    return this.db.prepare("SELECT id FROM files WHERE kind='output' AND owner=? AND json_extract(data,'$.sourceId')=? ORDER BY id")
+      .all(owner,sourceId).map(row=>String(row.id));
+  }
   saveDraft(value: Draft) { return this.put('draft',value); }
   getDraft(id: string,owner: string): Promise<Draft|undefined> { return this.get('draft',id,owner); }
 }
