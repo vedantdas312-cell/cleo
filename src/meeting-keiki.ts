@@ -11,9 +11,12 @@ export function meetingCommandHelp(session: Pick<MeetingSession,'sessionId'>) {
 // inboundText. A model may request this tool but cannot supply its command text.
 export function verifiedKeikiToolEvent(body: any, agentId: string, line: string, owner: string, now = Date.now()): OwnerMeetingEvent {
   const context = body?.context, channel = context?.channel;
+  // Keiki's shared Blooio line stamps gateway; its dedicated Photon line
+  // stamps teamId. Both are provider fields outside model-supplied input.
+  const providerLine = channel?.provider === 'blooio' ? channel.gateway : channel?.teamId;
   if (context?.agentId !== agentId || context.internal === true || !channel || typeof channel !== 'object' ||
     !['sms','imessage'].includes(channel.channel) || !['photon','blooio'].includes(channel.provider) ||
-    channel.isDirect !== true || channel.teamId !== line || channel.userId !== context.phone ||
+    channel.isDirect !== true || providerLine !== line || channel.userId !== context.phone ||
     typeof channel.messageId !== 'string' || !/^[\w:.-]{1,200}$/.test(channel.messageId) ||
     typeof channel.inboundText !== 'string' || !channel.inboundText.trim() || channel.inboundText.length > 6000) {
     throw new DocumentError('Meeting controls need a verified direct message from the paired owner.');
