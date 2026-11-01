@@ -4,8 +4,8 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createHmac } from 'node:crypto';
-import { MeetingSessions, publicDocument, type PublicDocument, type OwnerMeetingEvent } from '../src/meeting-session.ts';
-import { verifyKeikiMeetingIdentity, meetingCommandToken } from '../src/meeting-keiki.ts';
+import { MeetingSessions, publicDocument, parseMeetingCommand, type PublicDocument, type OwnerMeetingEvent } from '../src/meeting-session.ts';
+import { verifyKeikiMeetingIdentity, meetingCommandHelp } from '../src/meeting-keiki.ts';
 import { MeetingCoaching } from '../src/meeting-coaching.ts';
 import { MatterContext } from '../src/matter-context.ts';
 
@@ -14,6 +14,37 @@ const make=(s:MeetingSessions,requestId='join-1')=>s.create({owner:'owner-a',sou
 let now=Date.parse('2026-11-01T10:00:00Z');
 function event(text:string, id=`m-${++now}`):OwnerMeetingEvent {return {owner:'owner-a',id,text,at:new Date(++now).toISOString(),channel:'imessage',isDirect:true};}
 
+test('natural owner requests preserve separate permissions and leave ambiguous or quoted text private',()=>{
+ const cases = {
+  speak: ['take over', 'Cleo, could you please take over?', 'Please take over for me!', 'Can you jump in please?', 'walk us through the redlines', 'negotiate with them'],
+  share: ['share your screen', 'Hey Cleo, can you share your screen?', 'please show us the contract', 'start sharing your screen now'],
+  quiet: ['let me speak', 'Cleo, please stop talking!', "don't speak", 'please be quiet', 'let me take over'],
+  stop_share: ['please stop sharing', 'could you stop sharing your screen?', 'do not share your screen'],
+  stop: ['leave the meeting', 'please leave the call', 'stop'],
+  note: ['They asked you to take over', '“take over”', 'do not take over', 'could you take over later?', 'if they agree, share your screen', 'take over and do not share your screen', 'my limit is private; please advise me', 'can you explain what take over means?'],
+ };
+ for(const [action,phrases] of Object.entries(cases))for(const phrase of phrases)assert.equal(parseMeetingCommand(phrase).action,action,phrase);
+ assert.doesNotMatch(meetingCommandHelp(),/#/);
+ const sessions=new MeetingSessions(':memory:',{now:()=>now}),s=make(sessions);
+ sessions.control(s,event('Cleo, could you please take over?'));
+ assert.equal(sessions.get(s).speak,true);assert.equal(sessions.get(s).share,false);
+ sessions.control(s,event('Please share your screen'));
+ assert.equal(sessions.get(s).share,true);
+ sessions.control(s,event('let me speak'));
+ assert.equal(sessions.get(s).speak,false);assert.equal(sessions.get(s).share,true);
+ sessions.control(s,event('please stop sharing'));
+ assert.equal(sessions.get(s).share,false);sessions.close();
+});
+test('pre-meeting ingress cannot become fresh permission when a webhook is retried',()=>{
+ const sessions=new MeetingSessions(':memory:',{now:()=>now});
+ const early=event('take over');sessions.recordIngress(early);now+=100;
+ const s=make(sessions);now+=100;
+ const retried=sessions.recordIngress({...early,at:new Date(now).toISOString()});
+ assert.equal(retried.at,early.at);assert.throws(()=>sessions.control(s,retried));
+ assert.equal(sessions.get(s).speak,false);
+ assert.throws(()=>sessions.recordIngress({...early,text:'share your screen',at:new Date(now).toISOString()}));
+ sessions.close();
+});
 test('quiet join; separate grants; revocation invalidates all pending frames, including a rapid re-grant',()=>{
  const sessions=new MeetingSessions(':memory:',{now:()=>now}),s=make(sessions);let cancelled=0;sessions.onRevoke(()=>cancelled++);
  assert.equal(s.speak,false);assert.equal(s.share,false);
@@ -67,17 +98,16 @@ test('restart retains owner notes, provider binding and delivery claims but revo
  assert.throws(()=>sessions.create({owner:s.owner,sourceId:s.sourceId,meetingUrl:'https://meet.google.com/abc-defg-hij',publicDocument:{...doc,title:'changed'},requestId:'join-1'}));
  sessions.close();rmSync(dir,{recursive:true,force:true});
 });
-test('signed official Keiki identity requires bought-line DM evidence and session-bound grants',()=>{
+test('signed official Keiki identity requires dedicated-line DM evidence for natural controls',()=>{
  const sessions=new MeetingSessions(':memory:',{now:()=>now}),s=make(sessions);now+=2000;
  const secret='test-identity-secret-with-at-least-32-characters';
  const payload=(text:string)=>({agent:{id:'agent-a',externalRef:null},sender:{channel:'photon',teamId:'line-a',userId:'owner-phone',addressing:{isDm:true}},conversation:{id:'conversation-a'},messages:[{id:'provider-1',text}]});
- function verify(body:any,patch:any={}) {const rawBody=JSON.stringify(body),timestamp=String(now);return verifyKeikiMeetingIdentity({rawBody,timestamp,signature:'sha256='+createHmac('sha256',secret).update(`${timestamp}.${rawBody}`).digest('hex'),secret,agentId:'agent-a',line:'line-a',resolveOwner:p=>p==='owner-phone'?'owner-a':undefined,sessionForOwner:o=>sessions.active(o),now,...patch});}
- const blocked=verify(payload('speak'));assert.equal(blocked.events.length,0);assert.equal(blocked.grantNeedsSessionToken,true);
- const verified=verify(payload(`speak #${meetingCommandToken(s)}`));assert.equal(verified.events.length,1);sessions.control(s,verified.events[0]);assert.equal(sessions.get(s).speak,true);
+ function verify(body:any,patch:any={}) {const rawBody=JSON.stringify(body),timestamp=String(now);return verifyKeikiMeetingIdentity({rawBody,timestamp,signature:'sha256='+createHmac('sha256',secret).update(`${timestamp}.${rawBody}`).digest('hex'),secret,agentId:'agent-a',line:'line-a',resolveOwner:p=>p==='owner-phone'?'owner-a':undefined,now,...patch});}
+ const verified=verify(payload('Cleo, can you take over please?')); assert.equal(verified.events.length,1);sessions.control(s,verified.events[0]);assert.equal(sessions.get(s).speak,true);
  assert.throws(()=>verify(payload('quiet'),{signature:'sha256='+'0'.repeat(64)}));
  for(const patch of [{channel:'sms'},{teamId:'other-line'},{userId:'attendee'},{addressing:{isDm:false}}])assert.throws(()=>verify({...payload('speak'),sender:{...payload('speak').sender,...patch}}));
  assert.throws(()=>verify({...payload('speak'),messages:[{text:'speak'}]}));
- const next=make(sessions,'join-next');const wrong=verify(payload(`speak #${meetingCommandToken(s)}`));assert.equal(wrong.events.length,0);assert.equal(sessions.get(next).speak,false);
+ const next=make(sessions,'join-next');assert.throws(()=>sessions.control(next,verified.events[0]));assert.equal(sessions.get(next).speak,false);
  assert.equal(verify(payload('quiet')).events.length,1);sessions.close();
 });
 test('private coaching uses private recall only, never grants public permission, and never treats notice acceptance as delivery',async()=>{

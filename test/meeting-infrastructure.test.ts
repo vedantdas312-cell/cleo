@@ -15,7 +15,6 @@ import { MeetingRealtime } from '../src/meeting-realtime.ts';
 import { MeetingTransport } from '../src/meeting-transport.ts';
 import { MeetingSessions, type OwnerMeetingEvent } from '../src/meeting-session.ts';
 import { MeetingRoutes } from '../src/meeting-routes.ts';
-import { meetingCommandToken } from '../src/meeting-keiki.ts';
 import { Workflow } from '../src/workflow.ts';
 import { createApp } from '../src/server.ts';
 
@@ -200,7 +199,7 @@ test('HTTP routes reject model-controlled grants and require signed direct Meet-
     const tool = { input: { source_id: 'source', meeting_url: meetingUrl, request_id: 'unverified' }, context: { phone: 'fixture-owner', channel: 'imessage' } };
     response = await fetch(base + '/tools/join_meeting', { method: 'POST', headers: { 'content-type': 'application/json', 'x-orchid-api-key': workflow.config.webhookKey }, body: JSON.stringify(tool) });
     assert.equal(response.status, 422); assert.equal(f.calls.length, 0);
-    const raw = JSON.stringify({ agent: { id: 'fixture-agent' }, sender: { channel: 'photon', teamId: 'fixture-line', userId: 'fixture-owner', addressing: { isDm: true } }, conversation: { id: 'fixture-conversation' }, messages: [{ id: 'speak1', text: 'speak #' + meetingCommandToken(f.session) }] });
+    const raw = JSON.stringify({ agent: { id: 'fixture-agent' }, sender: { channel: 'photon', teamId: 'fixture-line', userId: 'fixture-owner', addressing: { isDm: true } }, conversation: { id: 'fixture-conversation' }, messages: [{ id: 'speak1', text: 'Cleo, could you please take over?' }] });
     const timestamp = String(Date.now() + 5);
     const signature = 'sha256=' + createHmac('sha256', secret).update(timestamp + '.' + raw).digest('hex');
     response = await fetch(base + '/meeting/identity', { method: 'POST', headers: { 'content-type': 'application/json', 'x-keiki-timestamp': timestamp, 'x-keiki-signature': signature }, body: raw });
@@ -215,6 +214,40 @@ test('HTTP routes reject model-controlled grants and require signed direct Meet-
     response = await fetch(base + '/tools/meeting_status', { method: 'POST', headers: {...signedHeaders, 'x-keiki-signature':'sha256=' + createHmac('sha256',secret).update(timestamp + '.' + wrongChannel).digest('hex')}, body: wrongChannel });
     assert.equal(response.status, 401, 'Even a signed tool needs the configured private line binding');
   } finally { await f.transport.close(); await new Promise<void>(r => server.close(() => r())); f.sessions.close(); }
+});
+
+test('shared-line HTTP controls accept natural owner requests, never model instructions or replayed grants', async () => {
+  const f=fixture();
+  const workflow={config:{webhookKey:'fixture-webhook-key-123456',publicUrl:'https://cleo.example'},
+    owner:(body:any)=>{if(body.context.phone!=='fixture-owner')throw new Error('wrong owner');return 'owner';}} as unknown as Workflow;
+  const routes=new MeetingRoutes(f.transport,workflow,{secret:'fixture-identity-secret-12345678901234567890',agentId:'fixture-agent',line:'fixture-line'});
+  const server=createApp(workflow,undefined,routes);server.listen(0,'127.0.0.1');await once(server,'listening');
+  const base=`http://127.0.0.1:${(server.address() as {port:number}).port}`;
+  const send=async(id:string,text:string,patch={})=>{
+    await tick();
+    return fetch(base+'/tools/meeting_control',{method:'POST',headers:{'content-type':'application/json','x-orchid-api-key':workflow.config.webhookKey},
+      body:JSON.stringify({input:{text:'share your screen'},context:{phone:'fixture-owner',agentId:'fixture-agent',channel:{channel:'sms',provider:'blooio',gateway:'fixture-line',userId:'fixture-owner',isDirect:true,messageId:id,inboundText:text,...patch}}})});
+  };
+  try {
+    assert.equal((await send('group','take over',{isDirect:false})).status,422);
+    assert.equal((await send('wrong-line','take over',{gateway:'other'})).status,422);
+    let response=await send('private','They said “take over”. My fallback is private.');
+    assert.equal(response.status,200);assert.equal((await response.json()).action,'note');
+    assert.equal(f.sessions.get(f.session).speak,false);assert.equal(f.sessions.get(f.session).share,false);
+    response=await send('speak','Cleo, could you please take over?');
+    assert.equal(response.status,200);assert.equal((await response.json()).action,'speak');
+    assert.equal(f.sessions.get(f.session).speak,true);assert.equal(f.sessions.get(f.session).share,false);
+    response=await send('share','Can you share your screen please?');assert.equal((await response.json()).action,'share');
+    assert.equal(f.sessions.get(f.session).share,true);
+    response=await send('quiet','let me speak');assert.equal((await response.json()).action,'quiet');
+    response=await send('speak','Cleo, could you please take over?');assert.equal((await response.json()).control_status,'duplicate');
+    assert.equal(f.sessions.get(f.session).speak,false);
+    response=await send('hide','please stop sharing');assert.equal((await response.json()).action,'stop_share');
+    assert.equal(f.sessions.get(f.session).share,false);
+    response=await send('leave','please leave the meeting');assert.equal((await response.json()).action,'stop');
+    assert.equal(f.sessions.get(f.session).status,'ended');
+    response=await send('inactive','take over');assert.equal((await response.json()).status,'no_active_meeting');
+  } finally {await f.transport.close();await new Promise<void>(r=>server.close(()=>r()));f.sessions.close();}
 });
 
 test('the actual startup entrypoint enables meeting routes with synthetic credentials and shuts down cleanly', async () => {

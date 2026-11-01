@@ -3,8 +3,7 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 import { DocumentError } from './docx.ts';
 import { Workflow, type ToolRequest } from './workflow.ts';
 import { MeetingTransport } from './meeting-transport.ts';
-import { meetingCommandHelp, meetingCommandToken, verifiedKeikiToolEvent, verifyKeikiMeetingIdentity } from './meeting-keiki.ts';
-import { parseMeetingCommand } from './meeting-session.ts';
+import { meetingCommandHelp, verifiedKeikiToolEvent, verifyKeikiMeetingIdentity } from './meeting-keiki.ts';
 import { presentationCsp, presentationHtml } from './meeting-presentation.ts';
 
 async function rawBody(request: IncomingMessage, limit: number) {
@@ -66,15 +65,13 @@ export class MeetingRoutes {
         verified = verifyKeikiMeetingIdentity({ ...this.identity, rawBody: await rawBody(request, 64000),
           timestamp: String(request.headers['x-keiki-timestamp'] ?? ''), signature: String(request.headers['x-keiki-signature'] ?? ''),
           resolveOwner: phone => this.workflow.config.allowedSenders.includes(phone) ? this.workflow.owner({ input: {}, context: { phone, channel: 'imessage' } }) : undefined,
-          sessionForOwner: owner => this.transport.sessions.active(owner),
         });
       } catch { return json(401, { error: 'Unverified meeting identity.' }); }
-      for (const event of verified.events) this.transport.sessions.recordIngress(event);
+      const events = verified.events.map(event => this.transport.sessions.recordIngress(event));
       const session = this.transport.sessions.active(verified.owner);
       let reply: string | undefined;
       if (session) {
-        if (verified.grantNeedsSessionToken) reply = meetingCommandHelp(session);
-        for (const event of verified.events) {
+        for (const event of events) {
           try {
             const result = await this.transport.control(session, event);
             if ('action' in result && result.action !== 'note') reply = result.action === 'speak'
@@ -94,16 +91,10 @@ export class MeetingRoutes {
   async tool(path: string, body: ToolRequest) {
     const owner = this.workflow.owner(body), input = body.input as Record<string, unknown>;
     if (path === '/tools/meeting_control' || path === '/tools/join_meeting') {
-      const event = verifiedKeikiToolEvent(body,this.identity.agentId,this.identity.line,owner);
-      this.transport.sessions.recordIngress(event);
+      const event = this.transport.sessions.recordIngress(verifiedKeikiToolEvent(body,this.identity.agentId,this.identity.line,owner));
       if (path === '/tools/meeting_control') {
         const session = this.transport.sessions.active(owner);
         if (!session) return { status:'no_active_meeting' };
-        const suffix=/\s+#([a-f0-9]{12})\s*$/i.exec(event.text);
-        const action=parseMeetingCommand(suffix?event.text.slice(0,suffix.index):event.text).action;
-        if (['speak','share','select','approve'].includes(action) && suffix?.[1].toLowerCase()!==meetingCommandToken(session)) {
-          return {status:'needs_current_meeting_command',instruction:meetingCommandHelp(session)};
-        }
         const result=await this.transport.control(session,event);
         return {...result,instruction:'action' in result && result.action==='note'?'Recorded privately. Do not repeat this instruction publicly.':'Report the actual permissions, not confirmed playback or screen delivery.'};
       }
@@ -118,7 +109,7 @@ export class MeetingRoutes {
       const session = this.transport.sessions.create({ owner, sourceId: input.source_id, meetingUrl: input.meeting_url,
         requestId, publicDocument: document });
       const result = await this.transport.join(session);
-      return { ...result, source_id: session.sourceId, instruction: meetingCommandHelp(session),
+      return { ...result, source_id: session.sourceId, instruction: meetingCommandHelp(),
         private_coaching: 'Provider captions are sent to private coaching; any iMessage notice delivery must be checked separately.' };
     }
     const session = this.transport.sessions.active(owner);
