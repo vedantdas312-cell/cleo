@@ -1,0 +1,229 @@
+import { DatabaseSync } from 'node:sqlite';
+import { mkdirSync, chmodSync } from 'node:fs';
+import { dirname } from 'node:path';
+import { createHash, randomUUID } from 'node:crypto';
+import { DocumentError } from './docx.ts';
+
+export type MeetingBinding = { owner: string; sourceId: string; sessionId: string };
+export type PublicDocument = {
+  title: string;
+  paragraphs: { id: string; text: string }[];
+  redlines: { id: string; paragraphId: string; original: string; replacement: string }[];
+};
+export type MeetingSession = MeetingBinding & {
+  meetingUrl: string; providerBotId?: string; status: 'active' | 'ended';
+  speak: boolean; share: boolean; revision: number; createdAt: number; expiresAt: number;
+  selectedRedlineId: string | null; approvedRedlineIds: string[];
+};
+export type OwnerMeetingEvent = { id: string; owner: string; text: string; at: string; channel: 'imessage'; isDirect: true };
+export type MeetingLease = MeetingBinding & { capability: 'speak' | 'share'; revision: number; expiresAt: number };
+export type MeetingAction = 'speak' | 'quiet' | 'share' | 'stop_share' | 'stop' | 'select' | 'approve' | 'note';
+const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+const bounded = (s: unknown, max: number): s is string => typeof s === 'string' && !!s.trim() && s.length <= max;
+const idOK = (s: unknown): s is string => typeof s === 'string' && /^[\w:.-]{1,200}$/.test(s);
+
+// Explicit reconstruction: unknown keys (including comments and private rationale) never survive.
+export function publicDocument(input: PublicDocument): PublicDocument {
+  if (!input || !bounded(input.title, 300) || !Array.isArray(input.paragraphs) || !input.paragraphs.length
+    || input.paragraphs.length > 3000 || !Array.isArray(input.redlines) || input.redlines.length > 200) throw new DocumentError('Invalid public contract material.');
+  const ids = new Set<string>();
+  const paragraphs = input.paragraphs.map(p => {
+    if (!p || !idOK(p.id) || ids.has(p.id) || typeof p.text !== 'string' || p.text.length > 16000) throw new DocumentError('Invalid public paragraph.');
+    ids.add(p.id); return { id: p.id, text: p.text };
+  });
+  if (paragraphs.reduce((n,p)=>n+p.text.length,0) > 300000) throw new DocumentError('Public contract is too large.');
+  const redlineIds = new Set<string>();
+  const redlines = input.redlines.map(r => {
+    const p = paragraphs.find(p=>p.id===r.paragraphId);
+    if (!r || !idOK(r.id) || redlineIds.has(r.id) || !p || !bounded(r.original,16000)
+      || typeof r.replacement !== 'string' || r.replacement.length > 16000 || r.original === r.replacement
+      || !p.text.includes(r.original) || p.text.indexOf(r.original) !== p.text.lastIndexOf(r.original)) throw new DocumentError('Public redline must match one exact passage in the saved contract.');
+    redlineIds.add(r.id);
+    return { id: r.id, paragraphId: r.paragraphId, original: r.original, replacement: r.replacement };
+  });
+  return { title: input.title, paragraphs, redlines };
+}
+export function parseMeetingCommand(text: string): { action: MeetingAction; redlineId?: string } {
+  const command = text.trim().toLowerCase().replace(/^cleo[, :]\s*/, '').replace(/[.!]$/, '');
+  if (['speak', 'speak now', 'take over', 'you can speak', 'please speak', 'walk us through the redline'].includes(command)) return { action:'speak' };
+  if (['quiet', 'be quiet', 'stop speaking', 'stop talking', 'mute'].includes(command)) return { action:'quiet' };
+  if (['share screen', 'share your screen', 'show the contract', 'start sharing'].includes(command)) return { action:'share' };
+  if (['stop sharing', 'stop screen share', 'hide the contract'].includes(command)) return { action:'stop_share' };
+  if (['stop', 'stop everything', 'leave meeting', 'end meeting'].includes(command)) return { action:'stop' };
+  const select = /^(?:select|show|walk through) (r[1-9]\d{0,2})$/.exec(command);
+  if (select) return {action:'select',redlineId:select[1]};
+  const approve = /^approve proposal (r[1-9]\d{0,2})$/.exec(command);
+  if (approve) return {action:'approve',redlineId:approve[1]};
+  return {action:'note'};
+}
+
+export class MeetingSessions {
+  db: DatabaseSync; now: () => number;
+  private listeners = new Set<(binding: MeetingBinding) => void>();
+  constructor(path: string, options: {now?:()=>number} = {}) {
+    this.now=options.now ?? Date.now;
+    if (path!==':memory:') mkdirSync(dirname(path),{recursive:true,mode:0o700});
+    this.db=new DatabaseSync(path);
+    if (path!==':memory:') chmodSync(path,0o600);
+    this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;
+      CREATE TABLE IF NOT EXISTS meeting_sessions(id TEXT PRIMARY KEY,owner TEXT NOT NULL,source TEXT NOT NULL,request TEXT,
+        data TEXT NOT NULL,document TEXT NOT NULL,last_control INTEGER NOT NULL DEFAULT 0, UNIQUE(owner,request));
+      CREATE TABLE IF NOT EXISTS meeting_events(owner TEXT,event TEXT,session TEXT,fingerprint TEXT,text TEXT,at INTEGER,PRIMARY KEY(owner,event));
+      CREATE TABLE IF NOT EXISTS meeting_ingress(owner TEXT,event TEXT,text TEXT,at INTEGER,PRIMARY KEY(owner,event));
+      CREATE TABLE IF NOT EXISTS meeting_deliveries(session TEXT,event TEXT,status TEXT,PRIMARY KEY(session,event));
+      CREATE TABLE IF NOT EXISTS meeting_transcripts(session TEXT,event TEXT,text TEXT,at INTEGER,PRIMARY KEY(session,event));`);
+    // Never resume a public output grant after process restart or reconstruct queued audio.
+    for (const row of this.db.prepare('SELECT id,data FROM meeting_sessions').all()) {
+      const s = JSON.parse(String(row.data)) as MeetingSession;
+      if (s.speak || s.share) { s.speak=false;s.share=false;s.revision++;this.save(s); }
+    }
+  }
+  recordIngress(event:OwnerMeetingEvent) {
+    const at=Date.parse(event.at);
+    if(!idOK(event.owner)||!idOK(event.id)||!bounded(event.text,6000)||event.channel!=='imessage'||event.isDirect!==true||!Number.isFinite(at)||Math.abs(this.now()-at)>300000)throw new DocumentError('Invalid verified owner ingress.');
+    const old=this.db.prepare('SELECT text FROM meeting_ingress WHERE owner=? AND event=?').get(event.owner,event.id);
+    if(old&&old.text!==event.text)throw new DocumentError('Conflicting owner message ID.');
+    this.db.prepare('INSERT INTO meeting_ingress VALUES(?,?,?,?) ON CONFLICT DO NOTHING').run(event.owner,event.id,event.text,at);
+  }
+  requireJoinIntent(owner:string,meetingUrl:string,eventId:string) {
+    const row=this.db.prepare('SELECT text,at FROM meeting_ingress WHERE owner=? AND event=?').get(owner,eventId);
+    const match=row&&/^(?:cleo[, :]\s*)?(?:join(?: me)?(?: quietly)?\s+)?(https:\/\/meet\.google\.com\/[a-z]{3}-[a-z]{4}-[a-z]{3})[.!]?$/i.exec(String(row.text).trim());
+    if(!match||match[1]!==meetingUrl)throw new DocumentError('A verified direct user meeting link is required before joining.');
+    const existing=this.db.prepare('SELECT 1 FROM meeting_sessions WHERE owner=? AND request=?').get(owner,eventId);
+    if(!existing&&Number(row!.at)<this.now()-300000)throw new DocumentError('The meeting invitation is stale; send the link again.');
+    return true;
+  }
+  private save(s: MeetingSession) { this.db.prepare('UPDATE meeting_sessions SET data=? WHERE id=?').run(JSON.stringify(s),s.sessionId); }
+  private revoke(b: MeetingBinding) { for (const fn of this.listeners) { try { fn({owner:b.owner,sourceId:b.sourceId,sessionId:b.sessionId}); } catch { /* Gates are already revoked even if a transport cancellation fails. */ } } }
+  onRevoke(fn: (binding: MeetingBinding)=>void) { this.listeners.add(fn);return ()=>{this.listeners.delete(fn);}; }
+  create(input: {owner:string;sourceId:string;meetingUrl:string;publicDocument:PublicDocument;requestId?:string}): MeetingSession {
+    if (!idOK(input.owner)||!idOK(input.sourceId)||(input.requestId!==undefined&&!idOK(input.requestId))) throw new DocumentError('Bind the meeting to an authenticated owner and imported contract.');
+    let url: URL;
+    try { url=new URL(input.meetingUrl); } catch { throw new DocumentError('Provide a Google Meet link.'); }
+    if (url.origin!=='https://meet.google.com'||!/^\/[a-z]{3}-[a-z]{4}-[a-z]{3}$/.test(url.pathname)||url.username||url.password||url.search||url.hash) throw new DocumentError('Provide a plain Google Meet link.');
+    const doc=publicDocument(input.publicDocument);
+    if (input.requestId) {
+      const old=this.db.prepare('SELECT data,document FROM meeting_sessions WHERE owner=? AND request=?').get(input.owner,input.requestId);
+      if (old) {
+        const s=JSON.parse(String(old.data)) as MeetingSession;
+        if (s.sourceId!==input.sourceId||s.meetingUrl!==url.href||digest(JSON.parse(String(old.document)))!==digest(doc)) throw new DocumentError('Meeting request ID was already used for different material.');
+        return s;
+      }
+    }
+    const previous=this.db.prepare('SELECT data FROM meeting_sessions WHERE owner=?').all(input.owner).map(r=>JSON.parse(String(r.data)) as MeetingSession).filter(s=>s.status==='active');
+    const now=this.now();
+    const s:MeetingSession={owner:input.owner,sourceId:input.sourceId,sessionId:randomUUID(),meetingUrl:url.href,status:'active',speak:false,share:false,revision:1,createdAt:now,expiresAt:now+6*60*60*1000,selectedRedlineId:doc.redlines[0]?.id??null,approvedRedlineIds:[]};
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      for (const p of previous) {p.speak=false;p.share=false;p.status='ended';p.revision++;this.save(p);}
+      this.db.prepare('INSERT INTO meeting_sessions(id,owner,source,request,data,document) VALUES(?,?,?,?,?,?)').run(s.sessionId,s.owner,s.sourceId,input.requestId??null,JSON.stringify(s),JSON.stringify(doc));
+      this.db.exec('COMMIT');
+    } catch(e) { this.db.exec('ROLLBACK');throw e; }
+    previous.forEach(p=>this.revoke(p));return s;
+  }
+  get(b: MeetingBinding): MeetingSession {
+    const row=this.db.prepare('SELECT data FROM meeting_sessions WHERE id=? AND owner=? AND source=?').get(b.sessionId,b.owner,b.sourceId);
+    if (!row) throw new DocumentError('Meeting not found for this owner and contract.');
+    return JSON.parse(String(row.data));
+  }
+  active(owner:string): MeetingSession | undefined {
+    return this.db.prepare('SELECT data FROM meeting_sessions WHERE owner=? ORDER BY rowid DESC').all(owner).map(r=>JSON.parse(String(r.data)) as MeetingSession).find(s=>s.status==='active'&&s.expiresAt>this.now());
+  }
+  private requireActive(b:MeetingBinding) { const s=this.get(b);if(s.status!=='active'||s.expiresAt<=this.now())throw new DocumentError('Meeting is ended or expired.');return s; }
+  bindProvider(b: MeetingBinding, providerBotId: string) {
+    const s=this.requireActive(b);
+    if (!idOK(providerBotId)) throw new DocumentError('Invalid provider bot ID.');
+    const existing=this.byProvider(providerBotId);
+    if ((existing&&existing.sessionId!==s.sessionId)||(s.providerBotId&&s.providerBotId!==providerBotId)) throw new DocumentError('Provider bot is already bound.');
+    s.providerBotId=providerBotId;this.save(s);return s;
+  }
+  byProvider(id:string): MeetingSession | undefined {
+    return this.db.prepare('SELECT data FROM meeting_sessions').all().map(r=>JSON.parse(String(r.data)) as MeetingSession).find(s=>s.providerBotId===id);
+  }
+  publicView(b: MeetingBinding) {
+    const s=this.requireActive(b);
+    const row=this.db.prepare('SELECT document FROM meeting_sessions WHERE id=? AND owner=? AND source=?').get(b.sessionId,b.owner,b.sourceId)!;
+    const doc=publicDocument(JSON.parse(String(row.document)));
+    return { ...doc, selectedRedlineId:s.selectedRedlineId,
+      annotations:doc.redlines.filter(r=>r.id===s.selectedRedlineId).map(r=>({redlineId:r.id,status:s.approvedRedlineIds.includes(r.id)?'approved_proposal' as const:'proposed' as const})) };
+  }
+  control(b: MeetingBinding, event: OwnerMeetingEvent) {
+    this.db.exec('BEGIN IMMEDIATE');
+    let result: ReturnType<MeetingSessions['applyControl']>;
+    try {result=this.applyControl(b,event);this.db.exec('COMMIT');}
+    catch(error){this.db.exec('ROLLBACK');throw error;}
+    if(result.status==='applied'&&result.action!=='note')this.revoke(result.session);
+    return result;
+  }
+  private applyControl(b: MeetingBinding, event: OwnerMeetingEvent) {
+    const s=this.get(b),at=Date.parse(event.at);
+    if (event.owner!==s.owner||event.channel!=='imessage'||event.isDirect!==true||!idOK(event.id)||!bounded(event.text,6000)||!Number.isFinite(at)) throw new DocumentError('Only a verified direct owner message can control this meeting.');
+    const fingerprint=digest([event.owner,event.text,event.channel,event.isDirect]);
+    const old=this.db.prepare('SELECT session,fingerprint FROM meeting_events WHERE owner=? AND event=?').get(s.owner,event.id);
+    if (old) {
+      if (old.session!==s.sessionId||old.fingerprint!==fingerprint) throw new DocumentError('Message replay or conflicting event ID.');
+      return {status:'duplicate' as const,session:s,action:'note' as MeetingAction};
+    }
+    const last=Number(this.db.prepare('SELECT last_control FROM meeting_sessions WHERE id=?').get(s.sessionId)?.last_control);
+    if (at<s.createdAt||at<this.now()-300000||at>this.now()+30000||at<=last) throw new DocumentError('Meeting control message is stale or out of order.');
+    this.requireActive(b);
+    const suffix=/\s+#([a-f0-9]{12})\s*$/i.exec(event.text);
+    if(suffix&&suffix[1].toLowerCase()!==createHash('sha256').update(s.sessionId).digest('hex').slice(0,12))throw new DocumentError('This command names a different meeting.');
+    const command=parseMeetingCommand(suffix?event.text.slice(0,suffix.index):event.text);
+    if (command.redlineId&&!this.publicView(b).redlines.some(r=>r.id===command.redlineId)) throw new DocumentError('Choose an existing saved redline ID.');
+    switch(command.action) {
+      case 'speak': s.speak=true;break;
+      case 'quiet': s.speak=false;break;
+      case 'share': s.share=true;break;
+      case 'stop_share': s.share=false;break;
+      case 'stop': s.speak=false;s.share=false;s.status='ended';break;
+      case 'select': s.selectedRedlineId=command.redlineId!;break;
+      case 'approve': if(!s.approvedRedlineIds.includes(command.redlineId!))s.approvedRedlineIds.push(command.redlineId!);break;
+    }
+    if(command.action!=='note')s.revision++;
+    this.db.prepare('INSERT INTO meeting_events VALUES(?,?,?,?,?,?)').run(s.owner,event.id,s.sessionId,fingerprint,event.text,at);
+    this.save(s);
+    this.db.prepare('UPDATE meeting_sessions SET last_control=? WHERE id=?').run(at,s.sessionId);
+    return {status:'applied' as const,session:s,action:command.action};
+  }
+  end(b:MeetingBinding) {const s=this.get(b);s.speak=false;s.share=false;s.status='ended';s.revision++;this.save(s);this.revoke(s);return s;}
+  lease(b:MeetingBinding,capability:'speak'|'share'):MeetingLease {
+    const s=this.requireActive(b);
+    if (!['speak','share'].includes(capability)||!s[capability]) throw new DocumentError('The owner has not authorized this public output.');
+    return {owner:s.owner,sourceId:s.sourceId,sessionId:s.sessionId,capability,revision:s.revision,expiresAt:Math.min(this.now()+30000,s.expiresAt)};
+  }
+  assertLease(lease:MeetingLease) {
+    const s=this.requireActive(lease);
+    if (!['speak','share'].includes(lease.capability)||!s[lease.capability]||s.revision!==lease.revision||lease.expiresAt<=this.now()||lease.expiresAt>this.now()+30000) throw new DocumentError('Public output permission was revoked or expired.');
+    return true;
+  }
+  publicSpeech(b:MeetingBinding) {
+    const lease=this.lease(b,'speak'),view=this.publicView(b);
+    const r=view.redlines.find(r=>r.id===view.selectedRedlineId);
+    if(!r)throw new DocumentError('No saved redline is selected for walkthrough.');
+    // Only source-backed wording; neither a transcript nor private model output can supply speech.
+    const text=`For redline ${r.id}, the current wording is: “${r.original}”. The proposed wording is: “${r.replacement}”. This is a proposal for discussion, not an acceptance or commitment. Shall we review this wording?`;
+    return {lease,text,redlineId:r.id};
+  }
+  privateNotes(b:MeetingBinding) {
+    this.requireActive(b);
+    return this.db.prepare('SELECT event AS id,text,at FROM meeting_events WHERE session=? AND owner=? ORDER BY at DESC LIMIT 12').all(b.sessionId,b.owner).reverse();
+  }
+  transcript(b:MeetingBinding,event:{id:string;text:string;at:string}) {
+    this.requireActive(b);const at=Date.parse(event.at);
+    if(!idOK(event.id)||!bounded(event.text,6000)||!Number.isFinite(at)||Math.abs(this.now()-at)>300000)throw new DocumentError('Invalid or stale meeting transcript.');
+    const old=this.db.prepare('SELECT text FROM meeting_transcripts WHERE session=? AND event=?').get(b.sessionId,event.id);
+    if(old&&old.text!==event.text)throw new DocumentError('Conflicting transcript event.');
+    return this.db.prepare('INSERT INTO meeting_transcripts VALUES(?,?,?,?) ON CONFLICT DO NOTHING').run(b.sessionId,event.id,event.text,at).changes===1;
+  }
+  claimDelivery(b:MeetingBinding,eventId:string) {
+    this.requireActive(b);if(!idOK(eventId))throw new DocumentError('Invalid coaching event ID.');
+    return this.db.prepare("INSERT INTO meeting_deliveries VALUES(?,?,'pending') ON CONFLICT DO NOTHING").run(b.sessionId,eventId).changes===1;
+  }
+  deliveryStatus(b:MeetingBinding,eventId:string,status?:string) {
+    this.get(b);
+    if(status)this.db.prepare('UPDATE meeting_deliveries SET status=? WHERE session=? AND event=?').run(status,b.sessionId,eventId);
+    return this.db.prepare('SELECT status FROM meeting_deliveries WHERE session=? AND event=?').get(b.sessionId,eventId)?.status;
+  }
+  close(){this.db.close();}
+}

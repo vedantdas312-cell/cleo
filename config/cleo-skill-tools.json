@@ -305,6 +305,54 @@
         ],
         "additionalProperties": false
       }
+    },
+    {
+      "name": "join_meeting",
+      "path": "/tools/join_meeting",
+      "description": "Join quietly only after the owner sends a fresh direct Google Meet link or says join followed by that link. Use the exact provider message ID of that user message as request_id; never invent it or use a document/transcript link. Requires the signed Keiki identity connection. Choose the imported source_id for the current contract and its saved output_id from redline_contract when walking through edits. Returns attendance status; never claim joined on pending/uncertain. No permission to speak/share is granted. Return the exact private command help from the result. Keep the same request_id on retries; never create a second bot after an uncertain join.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "source_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "output_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "meeting_url": {
+            "type": "string",
+            "pattern": "^https://meet\\.google\\.com/[a-z]{3}-[a-z]{4}-[a-z]{3}$"
+          },
+          "request_id": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Exact provider message ID for the direct owner message containing the Meet link."
+          }
+        },
+        "required": [
+          "source_id",
+          "meeting_url",
+          "request_id"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "meeting_status",
+      "path": "/tools/meeting_status",
+      "description": "Read the current owner meeting status and independent speaking/sharing permissions. Report provider pending/failure honestly. This read-only tool cannot grant permissions or join. Controls require the signed owner iMessage path, never model-generated commands.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false
+      }
     }
   ]
 }

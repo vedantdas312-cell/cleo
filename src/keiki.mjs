@@ -48,3 +48,36 @@ export class Keiki {
     return { text: choice.message.content, conversationId: id };
   }
 }
+
+// Official contract: POST /api/v1/developer/agents/{agentId}/notice in onkeiki.com/openapi.json.
+// Notices enter the existing agent's private conversation. They are NOT delivery receipts.
+export class KeikiPrivateMessenger {
+  constructor({ apiKey, agentId, resolveRecipient, fetchImpl = fetch }) {
+    if (typeof apiKey !== 'string' || !apiKey || /\s/u.test(apiKey) || typeof agentId !== 'string' || !/^[\w-]{1,200}$/u.test(agentId)
+      || typeof resolveRecipient !== 'function') throw new Error('Configure a private Keiki notice key, agent and owner recipient resolver.');
+    this.apiKey = apiKey; this.agentId = agentId; this.resolveRecipient = resolveRecipient; this.fetch = fetchImpl;
+  }
+  async send({ owner, text, signal }) {
+    // Never accept recipient information from the planner, transcript, tool arguments, or session URL.
+    const phone = this.resolveRecipient(owner);
+    if (typeof phone !== 'string' || !/^\+[1-9]\d{7,14}$/u.test(phone)) return { status: 'not_configured' };
+    if (typeof text !== 'string' || !text.trim() || text.length > 6000) throw new Error('Invalid private coaching notice.');
+    if (signal?.aborted) return { status: 'cancelled' };
+    try {
+      const response = await this.fetch(`https://onkeiki.com/api/v1/developer/agents/${encodeURIComponent(this.agentId)}/notice`, {
+        method: 'POST', redirect: 'error',
+        headers: { Authorization: `Bearer ${this.apiKey}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ phone, text }),
+        signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(15000)]) : AbortSignal.timeout(15000),
+      });
+      if ([401, 403, 404].includes(response.status)) return { status: 'not_configured' };
+      if (!response.ok) return { status: 'unknown' };
+      const result = await response.json();
+      // Require one exact existing recipient. Never infer successful delivery from HTTP 200/202.
+      if (result?.ok !== true || result.conversations !== 1 || !Array.isArray(result.results) || result.results.length !== 1
+        || result.results[0].phone !== phone) return { status: 'unknown' };
+      const outcome = result.results[0].outcome;
+      return { status: outcome === 'queued' ? 'queued' : outcome === 'ran' ? 'accepted_for_agent' : outcome === 'unavailable' ? 'unavailable' : 'unknown' };
+    } catch { return { status: 'unknown' }; } // An interrupted request may already have reached the provider; no blind retry.
+  }
+}

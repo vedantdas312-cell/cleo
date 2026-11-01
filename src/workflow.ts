@@ -9,6 +9,7 @@ import { MatterContext, type ContextEvent } from './matter-context.ts';
 import type { GoogleMeet } from './google-meet.ts';
 import type { GoogleRedline } from './google-redline.ts';
 import { GoogleEditing, type DocEdit } from './google-editing.ts';
+import { publicDocument, type PublicDocument, type MeetingSessions, type OwnerMeetingEvent } from './meeting-session.ts';
 
 export type ToolAttachment = { filename?: string | null; url?: string; sha256?: string; mime_type?: string };
 const MIME_EXTENSIONS: Record<string, string> = {
@@ -31,7 +32,7 @@ export function attachmentFilename(file: ToolAttachment) {
   throw new DocumentError('The attachment format could not be identified. Supported files: DOCX, DOC, PDF, HTML, HTM, PPTX, PPT, TXT and MD.');
 }
 export type ToolRequest = {
-  input: { attachment_id?: string; source_id?: string; source_sha256?: string; offset?: number; changes?: Replacement[]; query?: string; skill_id?: string; draft?: unknown; events?: ContextEvent[]; before?: number; document_id?: string; request_id?: string;revision_id?:string;paragraph_id?:string;original?:string;replacement?:string };
+  input: { meeting_url?: string; output_id?: string; session_id?: string; attachment_id?: string; source_id?: string; source_sha256?: string; offset?: number; changes?: Replacement[]; query?: string; skill_id?: string; draft?: unknown; events?: ContextEvent[]; before?: number; document_id?: string; request_id?: string;revision_id?:string;paragraph_id?:string;original?:string;replacement?:string };
   context: { phone?: string; channel?: string | { channel?: string; isDirect?: boolean }; internal?: boolean; attachments?: Record<string, ToolAttachment> };
 };
 export type Config = { webhookKey: string; downloadSecret: string; publicUrl: string; allowedSenders: string[]; attachmentOrigins: string[]; localOnly?: boolean; desktopToken?: string; desktopSender?: string };
@@ -41,7 +42,7 @@ export function equalSecret(a: string, b: string) {
 }
 
 export class Workflow {
-  store: Store; config: Config; fetch: typeof fetch; matter?: MatterContext; google?: GoogleRedline; meet?: GoogleMeet; editing?:GoogleEditing;
+  store: Store; config: Config; fetch: typeof fetch; matter?: MatterContext; google?: GoogleRedline; meet?: GoogleMeet; editing?:GoogleEditing; meetings?:MeetingSessions;
   constructor(store: Store, config: Config, fetchImpl = fetch, matter?: MatterContext, google?: GoogleRedline, meet?: GoogleMeet) {
     if (config.webhookKey.length < 24 || config.downloadSecret.length < 32 || !config.allowedSenders.length || !config.attachmentOrigins.length) throw new Error('Configure webhook authentication, download secret, allowed sender and attachment origins before starting.');
     const base = new URL(config.publicUrl);
@@ -68,6 +69,35 @@ export class Workflow {
   async meeting(request: ToolRequest) {
     const owner = this.owner(request);
     return this.meet ? this.meet.create(owner,request.input) : {status:'not_configured',instruction:'Google Meet is not connected.'};
+  }
+  async meetingDocument(owner: string, sourceId: string, outputId?: string): Promise<PublicDocument> {
+    const source = await this.store.getSource(sourceId,owner);
+    if (!source) throw new DocumentError('Contract not found for this meeting owner.');
+    const inspected = await inspectDocx(source.bytes);
+    let redlines: PublicDocument['redlines'] = [];
+    if (outputId) {
+      const output = await this.store.getOutput(outputId,owner);
+      if (!output || output.sourceId !== sourceId || sha256(output.bytes) !== output.outputSha256
+        || output.plan.sourceSha256 !== inspected.sourceSha256) throw new DocumentError('Saved redline does not match this owner and contract.');
+      // Revalidate the persisted plan against the original bytes. No model-supplied replacement is accepted here.
+      await redlineDocx(source.bytes,output.plan);
+      redlines=output.plan.changes.map((r,i)=>({id:`r${i+1}`,paragraphId:r.paragraphId,original:r.original,replacement:r.replacement}));
+    }
+    // File names and comment reasons can contain private strategy; keep both out of the public surface.
+    return publicDocument({title:'Contract review',paragraphs:inspected.paragraphs.map(p=>({id:p.id,text:p.text})),redlines});
+  }
+  async meetingControl(owner: string, sourceId: string, sessionId: string, event: OwnerMeetingEvent) {
+    if (!this.meetings) return {status:'not_configured'};
+    if (event.owner!==owner || !await this.store.getSource(sourceId,owner)) throw new DocumentError('Meeting owner and contract do not match.');
+    const result=this.meetings.control({owner,sourceId,sessionId},event);
+    if (result.status==='applied' && this.matter) {
+      const source=await this.store.getSource(sourceId,owner);
+      this.matter.register(owner,sourceId,source!.filename);
+      this.matter.append(owner,sourceId,{id:`meeting:${sha256(JSON.stringify([sessionId,event.id]))}`,text:event.text,role:'user',channel:'imessage',at:event.at});
+      // The durable local event is authoritative. Private memory failure must not undo stop/revocation.
+      void this.matter.sync(owner,sourceId).catch(()=>{});
+    }
+    return result;
   }
   async read(request: ToolRequest) {
     const owner = this.owner(request);
@@ -153,7 +183,7 @@ export class Workflow {
     }
     const expires = Math.floor(Date.now() / 1000) + 900;
     const signature = this.sign(id, owner, expires);
-    return { google_doc, status: 'verified_tracked_changes', verification_scope:'accepted_and_rejected_text_integrity', visual_review:'not_performed', professional_quality:'not_verified', import: source.metadata ?? { format: 'docx', converted: false }, filename: output.filename, output_sha256: output.outputSha256, change_count: output.plan.changes.length, comment_count: output.plan.changes.length,
+    return { output_id: output.id, google_doc, status: 'verified_tracked_changes', verification_scope:'accepted_and_rejected_text_integrity', visual_review:'not_performed', professional_quality:'not_verified', import: source.metadata ?? { format: 'docx', converted: false }, filename: output.filename, output_sha256: output.outputSha256, change_count: output.plan.changes.length, comment_count: output.plan.changes.length,
       download_url: `${this.config.publicUrl.replace(/\/$/, '')}/files/${id}?owner=${owner}&expires=${expires}&signature=${signature}`,
       preview_filename: 'Cleo-redline-review.pdf', preview_sha256: output.previewSha256,
       preview_download_url: `${this.config.publicUrl.replace(/\/$/, '')}/previews/${id}?owner=${owner}&expires=${expires}&signature=${this.sign('preview:' + id, owner, expires)}`,
