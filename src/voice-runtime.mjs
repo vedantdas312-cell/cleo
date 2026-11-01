@@ -3,6 +3,7 @@ import { RealtimeAgent, RealtimeSession, tool, backgroundResult, setSensitiveDat
 import { VoiceTurns } from './voice-turns.mjs';
 import { VoiceReviews, reviewWithOpenAI } from './voice-review.mjs';
 import { cleoVoiceInstructions } from './voice-policy.mjs';
+import { LegalSkillLibrary } from './legal-skills.ts';
 
 const string = { type: 'string' };
 const schema = properties => ({ type: 'object', properties, required: Object.keys(properties), additionalProperties: false });
@@ -10,12 +11,12 @@ const schema = properties => ({ type: 'object', properties, required: Object.key
 export class CleoVoice {
   turns = new VoiceTurns(); pending = new Map(); calls = new Map(); audio = new Set();
   epoch = 0; ready = false; closed = false; snapshot = null; reading = Promise.resolve(null);
-  constructor({ apiKey, emit, diagnose = () => {}, Session = RealtimeSession, review = reviewWithOpenAI }) {
+  constructor({ apiKey, emit, diagnose = () => {}, Session = RealtimeSession, review = reviewWithOpenAI, skills = new LegalSkillLibrary() }) {
     setSensitiveDataLoggingEnabled(false);
     this.emit = emit;
     this.diagnose = diagnose;
     this.inputSamples = 0; this.inputPeak = 0; this.lastInputReport = 0;
-    this.reviews = new VoiceReviews((question, snapshot, signal) => review(apiKey, question, snapshot, signal),
+    this.reviews = new VoiceReviews((question, snapshot, signal, skillIDs) => review(apiKey, question, snapshot, signal, skillIDs),
       (id, result) => { this.turns.queueResult(id, result); this.deliver(); });
     const make = (name, description, properties, execute) => tool({ name, description, parameters: schema(properties),
       execute: async (args, _context, details) => {
@@ -25,15 +26,29 @@ export class CleoVoice {
         return this.closed || epoch !== this.epoch ? backgroundResult({ error: 'Turn interrupted.' }) : result;
       } });
     const tools = [
+      make('list_review_skills', 'Search the approved legal workflow references. Load only those relevant to the actual task.',
+        { query: string, offset: { type: 'integer', minimum: 0 } }, async args => {
+          try { return await skills.list(args); } catch { return { error: 'Legal workflow catalog unavailable.' }; }
+        }),
+      make('get_review_skill', 'Load a verified legal workflow reference. Guidance only; does not perform a review or grant new capabilities.',
+        { skill_id: string }, async args => {
+          try { return await skills.get(args, 'voice'); } catch { return { error: 'Legal workflow unavailable or failed integrity check.' }; }
+        }),
       make('refresh_screen', 'Read the current visible clause. No document edits.', {}, async () => {
         this.snapshot = await this.request('refresh_screen', {}); return this.snapshot;
       }),
-      make('mark_passage', 'Glide to and outline exact visible line IDs. Rejects stale screen targets.',
-        { snapshotID: string, lineIDs: { type: 'array', items: string, maxItems: 12 } }, args => this.request('mark_passage', args)),
+      make('mark_passage', 'Glide to and circle or underline a compact passage, normally 1-3 exact visible lines. Older installed builds support one circled line only; the receipt reports any fallback.',
+        { snapshotID: string, lineIDs: { type: 'array', items: string, minItems: 1, maxItems: 6 },
+          style: { type: 'string', enum: ['circle', 'underline'] } }, args => this.mark(args)),
       make('show_notepad', 'Display a concise explanation with up to four linked diagram labels. Text only; no code or HTML.',
         { title: string, body: string, steps: { type: 'array', items: string, maxItems: 4 } }, args => this.request('show_notepad', args)),
-      make('review_clause', 'Start a longer read-only review of the current excerpt; returns an accepted task ID.',
-        { question: string }, args => this.reviews.start(args.question, this.snapshot)),
+      make('review_clause', 'Start a deeper read-only review of selected clause lines using the shared risk workflow and up to two applicable specialist skill IDs. Include known party/objective in question. Returns an accepted task ID.',
+        { question: string, lineIDs: { type: 'array', items: string, minItems: 1, maxItems: 12 },
+          skillIDs: { type: 'array', items: string, maxItems: 2 } }, args => {
+          const lines = args.lineIDs.map(id => this.snapshot?.lines?.find(line => line.id === id));
+          if (!lines.length || lines.some(line => !line) || new Set(args.lineIDs).size !== lines.length) return { error: 'Choose exact current clause line IDs.' };
+          return this.reviews.start(args.question, { ...this.snapshot, lines }, args.skillIDs);
+        }),
       make('task_status', 'Get the actual state or result of an accepted review.', { id: string }, args => this.reviews.status(args.id)),
       make('cancel_review', 'Cancel a review only when the user explicitly asks.', { id: string }, args => {
         this.turns.pending.delete(args.id); return this.reviews.cancel(args.id);
@@ -73,6 +88,18 @@ export class CleoVoice {
       const timer = setTimeout(() => { this.pending.delete(id); resolve({ error: 'Native action timed out.' }); }, 7000);
       this.pending.set(id, { resolve, timer }); this.emit({ type: 'action', id, action, args, epoch: this.epoch });
     });
+  }
+  async mark(args) {
+    if (args.snapshotID !== this.snapshot?.snapshotID || args.lineIDs.some(id => !this.snapshot.lines?.some(line => line.id === id))) {
+      return { error: 'Choose exact line IDs from refresh_screen first.' };
+    }
+    // Keep the permission-granted development binary useful while native upgrades
+    // are staged. It unions rectangles, so never pass it multiple lines.
+    const modern = this.snapshot.markStyles?.includes(args.style);
+    const forwarded = modern ? args : { ...args, lineIDs: args.lineIDs.slice(0, 1), style: 'circle' };
+    const result = await this.request('mark_passage', forwarded);
+    return result.ok && !modern ? { ...result, markedLineIDs: forwarded.lineIDs, style: 'circle',
+      limitation: 'This installed native build circles only the first requested line; underline and multiple precise marks need the newer native build.' } : result;
   }
   input(message) {
     if (this.closed) return;

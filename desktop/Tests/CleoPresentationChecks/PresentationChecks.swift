@@ -54,6 +54,19 @@ func presentationChecks() async throws {
     precondition(PassageGeometry.line(near: CGPoint(x: 600, y: 208), in: hoverLines) == nil)
     precondition(PassageGeometry.line(near: CGPoint(x: 180, y: 100), in: hoverLines) == nil)
 
+    let page = CGRect(x: 0, y: 0, width: 900, height: 700)
+    precondition(PassageGeometry.markRects(hoverLines, in: page)?.count == 2,
+                 "A wrapped clause must keep two precise line shapes instead of one large union")
+    let distant = PassageLine(text: "Unrelated footer", bounds: CGRect(x: 100, y: 20, width: 300, height: 20))
+    precondition(PassageGeometry.markRects([hoverLines[0], distant], in: page) == nil)
+    let column = PassageLine(text: "Other column", bounds: CGRect(x: 500, y: 170, width: 200, height: 20))
+    precondition(PassageGeometry.markRects([hoverLines[0], column], in: page) == nil)
+    let block = PassageLine(text: "Bad OCR block", bounds: CGRect(x: 20, y: 200, width: 800, height: 350))
+    precondition(PassageGeometry.markRects([block], in: page) == nil, "Half-screen OCR regions must be rejected")
+    precondition(PassageGeometry.markRects([hoverLines[0], hoverLines[0]], in: page) == nil)
+    let shiftedLines = hoverLines.map { PassageLine(text: $0.text, bounds: $0.bounds.offsetBy(dx: -1440, dy: 600)) }
+    precondition(PassageGeometry.markRects(shiftedLines, in: page.offsetBy(dx: -1440, dy: 600))?.count == 2)
+
     let image = makeTextImage("Notice is sixty days.")
     let lines = try await Task.detached { try TextRecognition.lines(in: image, region: region) }.value
     precondition(lines.contains(where: { $0.text.contains("Notice is sixty days.") }), "Real Vision recognition did not return the fixture")

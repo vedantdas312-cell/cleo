@@ -7,6 +7,26 @@ public struct PassageLine: Equatable, Sendable {
 }
 
 public enum PassageGeometry {
+    /// Mark a compact run of text, not the empty rectangle between unrelated lines.
+    /// Bounds stay in AppKit screen points, including displays with negative origins.
+    public static func markRects(_ lines: [PassageLine], in region: CGRect) -> [CGRect]? {
+        guard valid(region), !lines.isEmpty, lines.count <= 6 else { return nil }
+        let rects = lines.map(\.bounds).sorted { $0.midY > $1.midY }
+        guard rects.allSatisfy({ valid($0) && region.contains($0)
+            && $0.height <= min(64, region.height * 0.12)
+            && $0.width <= min(1100, region.width * 0.95) }) else { return nil }
+        let union = rects.reduce(CGRect.null) { $0.union($1) }
+        guard union.height <= min(220, region.height * 0.30),
+              union.width * union.height <= region.width * region.height * 0.22 else { return nil }
+        for (upper, lower) in zip(rects, rects.dropFirst()) {
+            let overlap = min(upper.maxX, lower.maxX) - max(upper.minX, lower.minX)
+            guard upper.midY - lower.midY >= min(upper.height, lower.height) * 0.6,
+                  upper.minY - lower.maxY <= max(upper.height, lower.height) * 1.6,
+                  overlap >= min(upper.width, lower.width) * 0.45 else { return nil }
+        }
+        return rects
+    }
+
     /// Pick only nearby text, never a distant line across blank document space.
     public static func line(near point: CGPoint, in lines: [PassageLine]) -> Int? {
         let candidates = lines.indices.filter { lines[$0].bounds.insetBy(dx: -10, dy: -8).contains(point) }

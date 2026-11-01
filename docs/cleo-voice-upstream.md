@@ -42,6 +42,20 @@ Cross-checked the public MIT Clicky implementation at the existing pinned commit
 
 ## Runtime boundaries
 
+### Concise legal explanations and precise marks (1 November)
+
+The user confirmed working voice and screen outlines, while reporting verbose speech, missing notepad use and occasional oversized circles. The voice policy now leads with a short answer, calls for a notepad on initial clause explanations, avoids spoken preambles for quick tools, and distinguishes wording, practical effects and proposed changes. It targets 20–40 spoken words unless more depth is requested.
+
+Desktop voice now exposes `list_review_skills` and `get_review_skill` from the existing allowlisted, SHA-256-verified legal library with voice-specific capability boundaries. Background excerpt review always loads `cleo-contract-risk-review`, optionally supplemented by up to two selected specialist references. It does not invent a represented party or silently review the entire captured window.
+
+Live Keiki inspection confirmed Cleo's instruction text matches `config/cleo-instructions.md` and both skill tools are enabled. Calls to the registered Maritime endpoints using Cleo's agent webhook credential returned HTTP 200, a 115-entry catalog and the risk-review reference. An older local verification script used the developer-management credential and received 401; those are different credentials. No Keiki configuration was changed and no iMessage was sent.
+
+The oversized mark came from unioning all requested line bounds, including distant text. Native validation now accepts only compact neighboring lines within bounded screen area, then draws each line separately. Underlining is also supported. Geometry regressions cover separate columns, distant footers, oversized OCR regions, duplicates and external-display origins. The currently installed binary is deliberately preserved; the runtime limits that older renderer to one line per mark. The updated native app is staged at `output/Cleo-next.app`, not installed over `output/Cleo.app`. Its actual device rendering still needs acceptance after stable signing is configured.
+
+All 70 Node tests, TypeScript and syntax checks, Swift compilation, real Vision OCR checks and native audio conversion regressions passed. A live synthetic Realtime test with the final prompt retrieved legal guidance, called `mark_passage` and `show_notepad`, and generated a 34-word, 11.1-second answer without a preamble. Native receipts were simulated, so this is provider/prompt validation, not a new device acceptance result. Earlier prompt versions produced 58/64 words including preambles; one test timed out. The final harness supplies screen context before the question, matching the app's speech-start capture flow.
+
+Prompt/runtime/reference changes require a new voice session, not a native rebuild or permission reset. No valid signing identity was installed at inspection time. Free Xcode Personal Team development signing is available without paid enrollment; the user must sign into their own Apple Account. No certificate was created, privacy grant reset or paid membership purchased. GitHub authentication still blocks synchronization/publication of the local voice branch; no push, PR, merge or deployment is claimed.
+
 - The native app owns capture, OCR, coordinates, microphone I/O, speaker playback and windows. A child Node process communicates through private stdin/stdout pipes; no local network listener is opened.
 - The official OpenAI SDK owns the Realtime connection, tool invocation and audio protocol. Current voice is Marin. Qwen's imported modules own turn correlation and the announcement window; Cleo adds a bounded result queue and native playback receipts.
 - The microphone starts only after an explicit Control-C/menu action and a configured connection. Stop, dismiss, process failure and the ten-minute session limit end it. Speech interruption stops output while the microphone remains available for the next turn.

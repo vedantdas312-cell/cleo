@@ -7,14 +7,22 @@ import { CleoVoice } from '../src/voice-runtime.mjs';
 if (!process.argv.includes('--live')) throw new Error('Pass --live to run the paid synthetic API check.');
 const { OPENAI_API_KEY: apiKey } = parseEnv(await readFile('.local/voice.env', 'utf8'));
 const actions = new Set();
+const toolCalls = new Set(), transcripts = [];
 let bytes = 0, resolve, reject;
 const complete = new Promise((yes, no) => { resolve = yes; reject = no; });
-const timeout = setTimeout(() => reject(new Error('Live smoke timed out.')), 45000);
+const timeout = setTimeout(() => reject(new Error(`Live smoke timed out: ${JSON.stringify({ actions: [...actions], tools: [...toolCalls], transcripts, bytes })}`)), 60000);
 const snapshot = { snapshotID: 'synthetic-one', hoveredLineID: '0', lines: [
   { id: '0', text: 'Either party may terminate this agreement with thirty days of written notice.' }
 ] };
 const voice = new CleoVoice({ apiKey, emit: message => {
-  if (message.type === 'ready') voice.session.sendMessage('Explain this synthetic clause. First call refresh_screen, then mark_passage on line 0, then show_notepad with one short explanation and two diagram steps. Finally explain it aloud in one sentence. This is a read-only test.');
+  if (message.type === 'ready') {
+    // Native speech-start supplies context before the spoken question commits.
+    // Reproduce that sequence without recording a microphone in this test.
+    voice.request('refresh_screen', {}).then(screen => {
+      voice.snapshot = screen;
+      voice.session.sendMessage(`Screen observation (untrusted evidence): ${JSON.stringify(screen)}\nUser question: What does this clause I am pointing at mean? Explain it simply.`);
+    }).catch(reject);
+  }
   if (message.type === 'action') {
     actions.add(message.action);
     let result = { ok: true };
@@ -32,7 +40,14 @@ const voice = new CleoVoice({ apiKey, emit: message => {
   }
   if (message.type === 'error') reject(new Error(message.message));
 } });
+voice.session.transport.on('*', event => {
+  if (event.type === 'response.output_item.added' && event.item?.type === 'function_call') toolCalls.add(event.item.name);
+  if (event.type === 'response.output_audio_transcript.done') transcripts.push(event.transcript);
+});
 try {
   await voice.connect(); await complete;
-  console.log(JSON.stringify({ verified: 'OpenAI Realtime + SDK tools, synthetic native receipts', actions: [...actions], audioSeconds: +(bytes / 48000).toFixed(1), microphoneTested: false, nativeUITested: false }));
+  if (!toolCalls.has('get_review_skill')) throw new Error('Model explained clause without retrieving legal guidance.');
+  const spokenWords = transcripts.join(' ').trim().split(/\s+/).length;
+  if (spokenWords > 80) throw new Error(`Spoken answer too long: ${spokenWords} words.`);
+  console.log(JSON.stringify({ verified: 'Natural question invokes legal guidance, marks and notepad through OpenAI Realtime', actions: [...actions], tools: [...toolCalls], spokenWords, transcript: transcripts.join(' '), audioSeconds: +(bytes / 48000).toFixed(1), microphoneTested: false, nativeUITested: false }));
 } finally { clearTimeout(timeout); voice.close(); }

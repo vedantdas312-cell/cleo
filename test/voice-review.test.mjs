@@ -1,6 +1,24 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { VoiceReviews } from '../src/voice-review.mjs';
+import { VoiceReviews, reviewWithOpenAI } from '../src/voice-review.mjs';
+
+test('deeper review uses verified legal guidance and cancellation prevents a provider request', async () => {
+  let body;
+  const request = async (_url, options) => {
+    body = JSON.parse(options.body);
+    return { ok: true, json: async () => ({ status: 'completed', output: [{ content: [{ type: 'output_text', text: 'Finding' }] }] }) };
+  };
+  const snapshot = { lines: [{ id: '2', text: 'Either party may terminate on thirty days notice.' }] };
+  assert.equal(await reviewWithOpenAI('test-only', 'Explain the risk neutrally', snapshot, new AbortController().signal,
+    ['cleo-negotiation-prep'], { request }), 'Finding');
+  const input = JSON.parse(body.input);
+  assert.deepEqual(input.workflowReferences.map(x => x.id), ['cleo-contract-risk-review', 'cleo-negotiation-prep']);
+  assert.deepEqual(input.visibleExcerpt, snapshot.lines);
+  assert.equal(body.store, false);
+  const controller = new AbortController(); controller.abort();
+  await assert.rejects(reviewWithOpenAI('test-only', 'Explain', snapshot, controller.signal, [],
+    { request: () => assert.fail('Cancelled review reached provider') }), { name: 'AbortError' });
+});
 
 test('accepted review deduplicates, reports actual completion and cancellation suppresses results', async () => {
   let finish;

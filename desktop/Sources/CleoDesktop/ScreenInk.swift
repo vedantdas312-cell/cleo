@@ -7,6 +7,10 @@ final class ScreenInk {
     private let stroke = CAShapeLayer()
 
     func circle(_ target: CGRect, on screen: NSScreen) {
+        mark([target], style: "circle", on: screen)
+    }
+
+    func mark(_ targets: [CGRect], style: String, on screen: NSScreen) {
         clear()
         let panel = BotWindow(contentRect: screen.frame, styleMask: [.borderless, .nonactivatingPanel],
                               backing: .buffered, defer: false)
@@ -20,9 +24,19 @@ final class ScreenInk {
         panel.isReleasedWhenClosed = false
         let view = NSView(frame: CGRect(origin: .zero, size: screen.frame.size))
         view.wantsLayer = true
-        let local = target.offsetBy(dx: -screen.frame.minX, dy: -screen.frame.minY).insetBy(dx: -7, dy: -5)
-        stroke.path = CGPath(roundedRect: local, cornerWidth: min(18, local.height / 2),
-                             cornerHeight: min(18, local.height / 2), transform: nil)
+        let path = CGMutablePath()
+        for target in targets {
+            let local = target.offsetBy(dx: -screen.frame.minX, dy: -screen.frame.minY)
+            if style == "underline" {
+                path.move(to: CGPoint(x: local.minX, y: local.minY - 3))
+                path.addLine(to: CGPoint(x: local.maxX, y: local.minY - 3))
+            } else {
+                let outline = local.insetBy(dx: -5, dy: -3)
+                path.addRoundedRect(in: outline, cornerWidth: min(14, outline.height / 2),
+                                    cornerHeight: min(14, outline.height / 2))
+            }
+        }
+        stroke.path = path
         stroke.strokeColor = NSColor.systemMint.cgColor
         stroke.fillColor = NSColor.clear.cgColor
         stroke.lineWidth = 2.5

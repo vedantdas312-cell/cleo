@@ -20,6 +20,10 @@ Opening the app alone keeps the microphone off and currently retains the earlier
 
 The app is ad-hoc signed by default. A changed build can invalidate the previous screen grant even while its switch appears on. An installed Apple Development identity configured through `CLEO_CODESIGN_IDENTITY` provides stable signing; the build does not create certificates or change privacy settings. Control-C is reserved globally while Cleo runs, including Terminal. Quit Cleo to restore Terminal's normal interrupt.
 
+The voice prompt (`src/voice-policy.mjs`), Node runtime and legal references load from the workspace at the start of each voice session. Changing them does **not** rebuild or re-sign the native app. End the current session and summon Cleo again to load changes. Native Swift changes do need a new signed build. Stage those separately with `CLEO_BUILD_APP_NAME=Cleo-next.app npm run desktop:build` when preserving a working permission-granted binary.
+
+Local development does not require paid Apple Developer Program enrollment. A free Apple Account signed into Xcode provides a Personal Team; Xcode manages its development certificates. Configure `CLEO_CODESIGN_IDENTITY` with the installed Apple Development identity, retaining the bundle ID and install path. Changing from ad-hoc to certificate signing can require one new permission grant; certificate renewal or identity changes can still affect grants. Developer ID/notarization for distribution is a separate paid-program concern. See [Apple account options](https://developer.apple.com/help/account/basics/about-your-developer-account/) and [Apple's explanation of ad-hoc screen-permission resets](https://developer.apple.com/forums/thread/819406).
+
 ## Data and behavior
 
 During voice sessions, microphone audio and bounded visible OCR text go to OpenAI. Screen images stay in memory on the Mac. The notepad labels OpenAI/AI voice and the sharing boundary. The app does not save audio recordings or transcripts. Audition scripts intentionally save generated samples under ignored `output/voice-previews`.
@@ -27,6 +31,10 @@ During voice sessions, microphone audio and bounded visible OCR text go to OpenA
 The native side validates opaque snapshot/line IDs, current window position, image changes and fresh target OCR before marking. Scrolling, clicking or switching apps invalidates screen marks. Independent notes remain. OCR can misread or miss text; this is not browser accessibility-tree integration or authoritative document identity.
 
 Voice tools can read, mark, show a note and perform a bounded read-only clause review. They cannot edit documents, sign, send messages or execute code. Review jobs survive speech interruptions but end with the session; they are not persistent Maritime work. The separate DOCX/iMessage backend is unchanged.
+
+The voice agent now searches and reads the same 115-entry hash-verified legal workflow library as the document backend. It loads applicable guidance rather than putting every workflow into the system prompt. Deeper reviews use the risk-review workflow plus up to two chosen specialist references and only the selected excerpt. References do not provide current-law verification or make the voice agent a document editor.
+
+The default clause-explanation flow is guidance → precise mark → notepad → 20–40 spoken words, then listening. This is model policy, not a guaranteed word-count limit. The upgraded native renderer draws individual line outlines or underlines and rejects distant lines, separate columns and oversized OCR blocks. Until that binary is installed, the Node runtime limits older native builds to one circled line per request, preserving their existing permissions.
 
 Notepads support concise text and up to four connected explanation steps. The older Drawing demo remains explicitly labelled as a sample. Generated freehand/3D explanations and precise alignment of strokes to spoken words are future work.
 

@@ -59,6 +59,7 @@ final class VoiceScreen {
             notepad.state.lines = found; notepad.state.isCurrent = false
             notepad.state.notice = "Visible text shared with OpenAI for this conversation. OCR may contain errors."
             return ["snapshotID": id.uuidString,
+                    "markStyles": ["circle", "underline"],
                     "hoveredLineID": PassageGeometry.line(near: point, in: found).map(String.init) ?? "",
                     "lines": found.enumerated().map { ["id": String($0.offset), "text": String($0.element.text.prefix(1000))] }]
         } catch { return ["error": "Screen access unavailable. Do not claim to see the clause."] }
@@ -66,10 +67,16 @@ final class VoiceScreen {
 
     private func mark(_ args: [String: Any], epoch: Int) async -> [String: Any] {
         guard let snapshotID = args["snapshotID"] as? String, snapshotID == id.uuidString,
-              let ids = args["lineIDs"] as? [String], !ids.isEmpty, ids.count <= 12,
+              let ids = args["lineIDs"] as? [String], !ids.isEmpty, ids.count <= 6,
               let surface, let region, let anchor, let signature else { return ["error": "Stale target; refresh_screen first"] }
         let indices = ids.compactMap(Int.init)
-        guard indices.count == ids.count, indices.allSatisfy({ lines.indices.contains($0) }) else { return ["error": "Unknown line ID"] }
+        guard indices.count == ids.count, Set(indices).count == indices.count,
+              indices.allSatisfy({ lines.indices.contains($0) }) else { return ["error": "Unknown or repeated line ID"] }
+        guard let targets = PassageGeometry.markRects(indices.map { lines[$0] }, in: region) else {
+            return ["error": "Choose 1-3 nearby lines from one clause. The selection is too large or crosses separate text blocks."]
+        }
+        let style = args["style"] as? String ?? "circle"
+        guard ["circle", "underline"].contains(style) else { return ["error": "Unknown drawing style"] }
         let token = id
         guard let current = HoverSurface.under(anchor), current.id == surface.id, current.bounds == surface.bounds else {
             invalidate(); return ["error": "Window moved or was covered; refresh_screen first"]
@@ -87,17 +94,16 @@ final class VoiceScreen {
                 line.text == lines[index].text && abs(line.bounds.midX - lines[index].bounds.midX) < 3
                     && abs(line.bounds.midY - lines[index].bounds.midY) < 3
             } }) else { invalidate(); return ["error": "Wording moved; refresh_screen first"] }
-            let target = indices.reduce(CGRect.null) { $0.union(lines[$1].bounds) }
-            guard target.height < 500, target.width < 1400 else { return ["error": "Choose a smaller passage"] }
+            let target = targets.reduce(CGRect.null) { $0.union($1) }
             let above = CGPoint(x: target.minX - 8, y: target.maxY + 10)
             let position = above.y + 60 <= surface.screen.visibleFrame.maxY ? above : CGPoint(x: target.minX - 8, y: target.minY - 70)
             bot.place(near: position, on: surface.screen, animated: true) { [weak self] in
                 guard let self, self.id == token, self.isCurrent(epoch) else { return }
-                self.ink.circle(target, on: surface.screen)
+                self.ink.mark(targets, style: style, on: surface.screen)
             }
             try await Task.sleep(for: .milliseconds(400))
             guard id == token, isCurrent(epoch) else { return ["error": "Turn interrupted"] }
-            return ["ok": true, "outlinedLineIDs": ids]
+            return ["ok": true, "markedLineIDs": ids, "style": style]
         } catch { return ["error": "Could not verify screen target"] }
     }
 }
