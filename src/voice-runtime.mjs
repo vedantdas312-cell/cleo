@@ -36,8 +36,6 @@ export class CleoVoice {
       } });
     const tools = [
       ...(context ? [
-        make('create_meeting_link', 'Create an open Google Meet link only when asked. Reuse request_id for retries. Does not invite, schedule, join or record.',
-          {request_id:string}, async args => { try { return await context.createMeeting(args.request_id); } catch { return {status:'needs_inspection',instruction:'Outcome uncertain. Reuse the same request_id; never silently create another meeting.'}; } }),
         make('list_contracts', 'List this paired user’s imported contracts. Names alone do not establish which document is on screen.', {}, async () => { try { return await context.list(); } catch { return {error:'Shared contract context is unavailable.'}; } }),
         make('open_contract_context', 'Open a contract explicitly identified by the user or a verified Google Doc mapping. Never guess from similar wording.',
           { source_id: string, query: string }, async args => { try { return await context.open(args.source_id,args.query); } catch { return {error:'Could not open this contract context.'}; } }),

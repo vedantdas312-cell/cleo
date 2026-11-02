@@ -5,7 +5,7 @@ const clientPath = process.env.CLEO_GOOGLE_CLIENT || '.local/google-client.json'
 const client = JSON.parse(await readFile(clientPath,'utf8')).installed;
 if (!client?.client_id || !client.client_secret) throw new Error('Use a Google Desktop app OAuth client JSON.');
 await chmod(clientPath,0o600);
-const scopes = ['https://www.googleapis.com/auth/drive.file', ...(process.argv.includes('--meet') ? ['https://www.googleapis.com/auth/meetings.space.created'] : [])];
+const scopes = ['https://www.googleapis.com/auth/drive.file'];
 const state = randomBytes(32).toString('base64url'), verifier = randomBytes(48).toString('base64url');
 let redirect, authorization, processing = false;
 const server = createServer(async (req,res) => {
@@ -41,5 +41,5 @@ server.listen(0,'127.0.0.1',()=>{
     scope:scopes.join(' '),access_type:'offline',prompt:'consent',state,
     code_challenge:createHash('sha256').update(verifier).digest('base64url'),code_challenge_method:'S256'}).toString();
   authorization = url.href;
-  console.log(`Open http://127.0.0.1:${port}/start to connect Google Docs${process.argv.includes('--meet') ? ' and Meet' : ''}. No whole-Drive or Calendar access is requested.`);
+  console.log(`Open http://127.0.0.1:${port}/start to connect Google Docs. No whole-Drive or Calendar access is requested.`);
 });

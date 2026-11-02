@@ -28,6 +28,15 @@ export class Attendee {
     if (!audioUrl.startsWith('wss://') || !webhookUrl.startsWith('https://')) throw new Error('Meeting callbacks require HTTPS.');
     const bot = await this.request('/bots', 'POST', {
       meeting_url: meetingUrl, bot_name: 'Cleo', deduplication_key: deduplicationKey,
+      // Provider-enforced limits also apply if our backend loses its connection.
+      automatic_leave_settings: {
+        only_participant_in_meeting_timeout_seconds: 30,
+        silence_activate_after_seconds: 300,
+        silence_timeout_seconds: 600,
+        waiting_room_timeout_seconds: 300,
+        wait_for_host_to_start_meeting_timeout_seconds: 300,
+        max_uptime_seconds: 7200,
+      },
       recording_settings: { format: 'none' }, debug_settings: { create_debug_recording: false },
       transcription_settings: { meeting_closed_captions: {} },
       websocket_settings: { audio: { url: audioUrl, sample_rate: 24000 } },

@@ -32,6 +32,14 @@ test('Attendee uses real bidirectional PCM and reserved live-browser share, with
   await provider.join({ meetingUrl, audioUrl: 'wss://cleo.example/audio/fixture', webhookUrl: 'https://cleo.example/events/fixture', deduplicationKey: 'fixture' });
   const create = JSON.parse(String(calls[0].init.body));
   assert.deepEqual(create.voice_agent_settings, { reserve_resources: true });
+  assert.deepEqual(create.automatic_leave_settings, {
+    only_participant_in_meeting_timeout_seconds: 30,
+    silence_activate_after_seconds: 300,
+    silence_timeout_seconds: 600,
+    waiting_room_timeout_seconds: 300,
+    wait_for_host_to_start_meeting_timeout_seconds: 300,
+    max_uptime_seconds: 7200,
+  });
   assert.equal(create.websocket_settings.audio.sample_rate, 24000);
   assert.equal(create.recording_settings.format, 'none');
   assert.equal(create.bot_chat_message, undefined);
