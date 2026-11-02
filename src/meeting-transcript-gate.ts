@@ -1,5 +1,6 @@
 export type MeetingTranscript = { id: string; text: string; at: string };
-type Turn = { id: string; startedAt: number; stopped: boolean; winner?: 'direct'|'caption'; captions: MeetingTranscript[]; timer?: ReturnType<typeof setTimeout> };
+type MeetingCaption = MeetingTranscript & {speakerId?:string;durationMs?:number};
+type Turn = { id: string; startedAt: number; stopped: boolean; winner?: 'direct'|'caption'; captions: MeetingCaption[]; timer?: ReturnType<typeof setTimeout> };
 
 // Captions and direct transcription describe the same room audio with different
 // wording and segmentation. Choose one source per detected turn, not by text.
@@ -31,11 +32,21 @@ export class MeetingTranscriptGate {
     this.emit(event,'direct');
   }
   // False means no usable audio turn exists: retain the ordinary caption path.
-  caption(event:MeetingTranscript):boolean {
+  caption(event:MeetingCaption):boolean {
     const turn=this.turn;if(!turn||this.now()-turn.startedAt>30000)return false;
     // A delayed caption from before the current VAD turn must not start it over.
     if(Date.parse(event.at)<turn.startedAt-1000||turn.winner)return true;
-    if(!turn.captions.some(c=>c.id===event.id))turn.captions.push(event);
+    if(turn.captions.some(c=>c.id===event.id))return true;
+    // Attendee upserts closed captions, then sends a fresh delivery ID. The
+    // speaker and original start remain stable across cumulative/corrected text.
+    // Different starts/speakers are separate utterances, even with equal words.
+    const index=turn.captions.findIndex(c=>c.speakerId===event.speakerId&&c.at===event.at);
+    if(index>=0){
+      const previous=turn.captions[index];
+      if(event.durationMs!==undefined&&previous.durationMs!==undefined&&event.durationMs<previous.durationMs)return true;
+      turn.captions[index]=event;
+    }else turn.captions.push(event);
+    turn.captions.sort((a,b)=>Date.parse(a.at)-Date.parse(b.at));
     turn.captions=turn.captions.slice(-12);
     if(turn.stopped)this.schedule(turn);
     return true;
@@ -47,7 +58,7 @@ export class MeetingTranscriptGate {
       if(this.turn!==turn||turn.winner||!turn.captions.length)return;
       turn.winner='caption';
       const last=turn.captions.at(-1)!;
-      this.emit({...last,text:[...new Set(turn.captions.map(c=>c.text))].join(' ').slice(-6000)},'caption');
+      this.emit({id:last.id,at:last.at,text:turn.captions.map(c=>c.text).join(' ').slice(-6000)},'caption');
       turn.captions=[];
     },this.fallbackMs);turn.timer.unref();
   }

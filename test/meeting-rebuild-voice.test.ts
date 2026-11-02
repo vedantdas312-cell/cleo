@@ -97,6 +97,19 @@ test('sharing token survives notes, human interruption and navigation; stop revo
   f.sessions.control(f.binding,f.event('stop sharing'));assert.equal(f.transport.presentation(token),undefined);
  }finally{await f.close();}
 });
+test('caption fallback routes the latest cumulative utterance once and keeps separate fragments',async()=>{
+ const f=await transportFixture({directTranscriptFallbackMs:30});
+ try{
+  f.voice().onSpeechStart('audio-turn');const at=f.now();
+  const caption=async(id:string,text:string,start:number,duration:number)=>f.transport.webhook(f.token,{bot_id:'bot_fixture',idempotency_key:id,trigger:'transcript.update',data:{speaker_uuid:'participant',timestamp_ms:start,duration_ms:duration,transcription:{transcript:text}}});
+  await caption('snapshot-1','Cleo, explain',at,100);
+  await caption('snapshot-2','Cleo, explain the payment change.',at,300);
+  await caption('fragment-2','And the notice period.',at+400,100);
+  await caption('reordered-snapshot','Cleo, explain',at,100);
+  f.voice().onSpeechStop('audio-turn');await delay(60);
+  assert.equal(f.inputs.length,1);assert.equal(f.inputs[0].text,'Cleo, explain the payment change. And the notice period.');
+ }finally{await f.close();}
+});
 test('slow presentation and failed navigation do not block a public greeting or blank saved comparison',async()=>{
  let release!:()=>void;const f=await transportFixture({presenter:{prepare:async()=>{await new Promise<void>(r=>release=r);throw new Error('unavailable');},close:async()=>{},frame:async()=>undefined}});
  try{

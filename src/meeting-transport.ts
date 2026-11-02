@@ -499,7 +499,9 @@ export class MeetingTransport {
       if (speaker?.is_bot === true || /^cleo$/i.test(String(payload.data?.speaker_name ?? speaker?.full_name ?? speaker?.name ?? ''))) return true;
       if(!this.freshRoomEvent(binding,payload.data.timestamp_ms)||typeof payload.data.speaker_uuid!=='string'||!payload.data.speaker_uuid)return true;
       const event={id:payload.idempotency_key,text,at:new Date(payload.data.timestamp_ms).toISOString()};
-      if(this.transcriptGates.get(binding.sessionId)?.caption(event))return true;
+      const duration=payload.data.duration_ms;
+      if(this.transcriptGates.get(binding.sessionId)?.caption({...event,speakerId:payload.data.speaker_uuid,
+        ...(Number.isFinite(duration)&&duration>=0?{durationMs:duration}:{})}))return true;
       // Direct audio transcription wins the normal latency path. Captions remain
       // a short-delay fallback and are deduplicated against that same utterance.
       const timer=setTimeout(()=>{this.captionTimers.delete(timer);void this.acceptTranscript(binding,event,'caption').catch(()=>{});},this.options.captionFallbackMs??500);timer.unref();this.captionTimers.add(timer);

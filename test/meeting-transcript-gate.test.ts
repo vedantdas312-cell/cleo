@@ -22,10 +22,42 @@ test('missing direct transcription uses captions once; late transcription cannot
   t.mock.timers.enable({apis:['setTimeout','Date'],now:10000});
   const emitted:any[]=[];const gate=new MeetingTranscriptGate((event,source)=>emitted.push({event,source}));
   const event=(id:string,text:string)=>({id,text,at:new Date().toISOString()});
-  gate.start('one');gate.caption(event('c1','Cleo, explain'));gate.caption(event('c2','the saved change.'));gate.stop('one');
+  gate.start('one');gate.caption(event('c1','Cleo, explain'));t.mock.timers.tick(1);gate.caption(event('c2','the saved change.'));gate.stop('one');
   t.mock.timers.tick(1499);assert.equal(emitted.length,0);t.mock.timers.tick(1);
   assert.equal(emitted.length,1);assert.equal(emitted[0].source,'caption');assert.equal(emitted[0].event.text,'Cleo, explain the saved change.');
   gate.direct('one',event('d1','Cleo, explain the saved edit.'));assert.equal(emitted.length,1);gate.close();
+});
+
+test('cumulative caption updates replace the same utterance instead of repeating its prefix',t=>{
+  t.mock.timers.enable({apis:['setTimeout','Date'],now:10000});
+  const emitted:any[]=[];const gate=new MeetingTranscriptGate((event,source)=>emitted.push({event,source}));
+  const at=new Date().toISOString();gate.start('one');
+  gate.caption({id:'update-1',text:'Cleo, explain',at,speakerId:'person',durationMs:200});
+  gate.caption({id:'update-2',text:'Cleo, explain the payment change',at,speakerId:'person',durationMs:600});
+  gate.stop('one');t.mock.timers.tick(1500);
+  assert.equal(emitted.length,1);assert.equal(emitted[0].event.text,'Cleo, explain the payment change');gate.close();
+});
+
+test('caption corrections replace old words and reordered older snapshots cannot overwrite them',t=>{
+  t.mock.timers.enable({apis:['setTimeout','Date'],now:10000});
+  const emitted:any[]=[];const gate=new MeetingTranscriptGate((event)=>emitted.push(event));
+  const at=new Date().toISOString();gate.start('one');
+  gate.caption({id:'update-1',text:'The term is thirty days.',at,speakerId:'person',durationMs:200});
+  gate.caption({id:'update-2',text:'The term is sixty days.',at,speakerId:'person',durationMs:600});
+  gate.caption({id:'late-update',text:'The term is thirty days.',at,speakerId:'person',durationMs:200});
+  gate.stop('one');t.mock.timers.tick(1500);
+  assert.equal(emitted[0].text,'The term is sixty days.');gate.close();
+});
+
+test('separate utterances keep chronological order and repeated words, including different speakers',t=>{
+  t.mock.timers.enable({apis:['setTimeout','Date'],now:10000});
+  const emitted:any[]=[];const gate=new MeetingTranscriptGate((event)=>emitted.push(event));
+  gate.start('one');
+  gate.caption({id:'later',text:'Cleo, explain the payment change.',at:new Date(10200).toISOString(),speakerId:'person'});
+  gate.caption({id:'earlier',text:'Cleo, explain',at:new Date(10000).toISOString(),speakerId:'person'});
+  gate.caption({id:'other-speaker',text:'Cleo, explain',at:new Date(10000).toISOString(),speakerId:'other-person'});
+  gate.stop('one');t.mock.timers.tick(1500);
+  assert.equal(emitted[0].text,'Cleo, explain Cleo, explain Cleo, explain the payment change.');gate.close();
 });
 
 test('new room speech supersedes old work, and a lost audio stream retains caption fallback',t=>{
