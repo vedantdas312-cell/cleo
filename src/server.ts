@@ -7,6 +7,7 @@ import { DocumentError } from './docx.ts';
 import { Workflow, equalSecret, type ToolRequest } from './workflow.ts';
 import { LegalSkillLibrary } from './legal-skills.ts';
 import type { MeetingRoutes } from './meeting-routes.ts';
+import { serveLanding } from './landing.ts';
 
 async function readJson(request: IncomingMessage): Promise<{body: ToolRequest; raw: string}> {
   const chunks: Buffer[] = []; let bytes = 0;
@@ -29,6 +30,7 @@ export function createApp(workflow: Workflow, skills = new LegalSkillLibrary(), 
     try {
       const url = new URL(request.url ?? '/', workflow.config.publicUrl);
       if (request.method === 'GET' && url.pathname === '/health') return json(200, { ok: true, service: 'cleo-redlines', revision: process.env.CLEO_BUILD_SHA ?? 'development' });
+      if (await serveLanding(request, response, url)) return;
       if (meetings && await meetings.handle(request, response, url)) return;
       if (request.method === 'GET' && (url.pathname.startsWith('/files/') || url.pathname.startsWith('/drafts/') || url.pathname.startsWith('/previews/'))) {
         const file = await workflow.download(url);

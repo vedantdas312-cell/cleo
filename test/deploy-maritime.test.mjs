@@ -59,7 +59,7 @@ test('deployment ZIP includes only tracked backend inputs and the requested revi
   const head = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
   const zip = await JSZip.loadAsync(await sourceArchive(head));
   for (const name of Object.keys(zip.files)) {
-    assert.match(name, /^(Dockerfile|package(?:-lock)?\.json|src\/|skills\/|scripts\/(?:$|start\.ts|container-entrypoint\.sh|container-run\.sh))/);
+    assert.match(name, /^(Dockerfile|package(?:-lock)?\.json|src\/|skills\/|web\/|scripts\/(?:$|start\.ts|container-entrypoint\.sh|container-run\.sh))/);
     assert.ok(!name.includes('.env') && !name.startsWith('.local/'));
   }
   assert.ok((await zip.file('Dockerfile').async('string')).endsWith(`ENV CLEO_BUILD_SHA=${head}\n`));

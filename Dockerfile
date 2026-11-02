@@ -1,3 +1,10 @@
+FROM node:24-bookworm-slim AS landing
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN npm ci --ignore-scripts
+COPY web ./web
+RUN npm run web:build
+
 FROM node:24-bookworm-slim
 ARG CLEO_BUILD_SHA=development
 ENV CLEO_BUILD_SHA=${CLEO_BUILD_SHA}
@@ -6,6 +13,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts
 COPY src ./src
+COPY --from=landing /app/dist/landing ./dist/landing
 COPY skills ./skills
 COPY scripts/start.ts ./scripts/start.ts
 COPY scripts/container-entrypoint.sh scripts/container-run.sh ./scripts/
