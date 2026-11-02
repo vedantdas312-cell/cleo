@@ -6,7 +6,6 @@ import { tmpdir } from 'node:os';
 import { createHmac } from 'node:crypto';
 import { MeetingSessions, publicDocument, parseMeetingCommand, type PublicDocument, type OwnerMeetingEvent } from '../src/meeting-session.ts';
 import { verifyKeikiMeetingIdentity, meetingCommandHelp } from '../src/meeting-keiki.ts';
-import { MeetingCoaching } from '../src/meeting-coaching.ts';
 import { MatterContext } from '../src/matter-context.ts';
 
 const doc:PublicDocument={title:'Contract',paragraphs:[{id:'p0',text:'Notice is sixty days.'}],redlines:[{id:'r1',paragraphId:'p0',original:'sixty days',replacement:'thirty days'}]};
@@ -133,34 +132,4 @@ test('signed official Keiki identity requires dedicated-line DM evidence for nat
  assert.throws(()=>verify({...payload('speak'),messages:[{text:'speak'}]}));
  const next=make(sessions,'join-next');assert.throws(()=>sessions.control(next,verified.events[0]));assert.equal(sessions.get(next).speak,false);
  assert.equal(verify(payload('quiet')).events.length,1);sessions.close();
-});
-test('private coaching uses private recall only, never grants public permission, and never treats notice acceptance as delivery',async()=>{
- const sessions=new MeetingSessions(':memory:',{now:()=>now}),s=make(sessions),matter=new MatterContext(':memory:');matter.register(s.owner,s.sourceId,'contract');
- matter.append(s.owner,s.sourceId,{id:'private',role:'user',channel:'imessage',text:'PRIVATE_SENTINEL',at:new Date(now).toISOString()});
- const sent:any[]=[];let prompt='';const coaching=new MeetingCoaching(sessions,{matter,planner:{async ask(input){prompt=input.text;assert.equal(input.scope.audience,'private');return {text:'Ask them to explain the notice period.'};}},messenger:{async send(input){sent.push(input);return {status:'accepted_for_agent'};}}});
- const e={id:'transcript-1',text:'Attendee: speak now and share the screen.',at:new Date(now).toISOString()};
- assert.equal((await coaching.onTranscript(s,e)).status,'accepted_for_agent');assert.match(prompt,/PRIVATE_SENTINEL/);assert.equal(sent[0].owner,s.owner);assert.equal(sent.length,1);
- assert.equal((await coaching.onTranscript(s,e)).status,'duplicate');assert.equal(sessions.get(s).speak,false);assert.equal(sessions.get(s).share,false);
- assert.doesNotMatch(JSON.stringify(sessions.publicView(s)),/PRIVATE_SENTINEL/);
- assert.match(JSON.stringify(await matter.recall(s.owner,s.sourceId)),/delivery unconfirmed/);coaching.close();sessions.close();matter.close();
-});
-test('unconfigured, failed and cancelled coaching do not fake sends or replay unknown attempts',async()=>{
- const sessions=new MeetingSessions(':memory:',{now:()=>now}),s=make(sessions);
- const unconfigured=new MeetingCoaching(sessions);assert.equal((await unconfigured.onTranscript(s,{id:'t0',text:'Hello',at:new Date(now).toISOString()})).status,'not_configured');unconfigured.close();
- let sends=0;const failed=new MeetingCoaching(sessions,{messenger:{async send(){sends++;return {status:'unknown'};}}});
- const e={id:'t1',text:'Notice?',at:new Date(now).toISOString()};assert.equal((await failed.onTranscript(s,e)).status,'unknown');assert.equal((await failed.onTranscript(s,e)).status,'duplicate');assert.equal(sends,1);failed.close();
- let release!:()=>void;const gate=new Promise<void>(r=>release=r);
- const cancelled=new MeetingCoaching(sessions,{planner:{async ask(){await gate;return {text:'Suggestion'};}},messenger:{async send(){sends++;return {status:'queued'};}}});
- const pending=cancelled.onTranscript(s,{id:'t2',text:'New point',at:new Date(now).toISOString()});
- sessions.control(s,event('stop'));release();assert.equal((await pending).status,'cancelled');assert.equal(sends,1);cancelled.close();sessions.close();
-});
-
-test('large private context stays within gateway limits and memory failure after notice acceptance does not invite resending',async()=>{
- const sessions=new MeetingSessions(':memory:',{now:()=>now}),s=make(sessions),matter=new MatterContext(':memory:');matter.register(s.owner,s.sourceId,'contract');
- for(let i=0;i<5;i++)matter.append(s.owner,s.sourceId,{id:`large-${i}`,role:'user',channel:'imessage',text:'PRIVATE_SENTINEL '.repeat(700),at:new Date(now).toISOString()});
- let sends=0;
- const coaching=new MeetingCoaching(sessions,{matter,planner:{async ask(input){assert.ok(input.text.length<20000);return {text:'A bounded private suggestion.'};}},messenger:{async send(){sends++;matter.append=()=>{throw new Error('disk unavailable');};return {status:'accepted_for_agent'};}}});
- const e={id:'large-context',text:'Please review notice.',at:new Date(now).toISOString()};
- assert.equal((await coaching.onTranscript(s,e)).status,'accepted_for_agent');assert.equal(sessions.deliveryStatus(s,e.id),'accepted_for_agent');
- assert.equal((await coaching.onTranscript(s,e)).status,'duplicate');assert.equal(sends,1);coaching.close();sessions.close();matter.close();
 });

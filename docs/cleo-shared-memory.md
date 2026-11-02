@@ -39,16 +39,16 @@ npm run local:contract -- redline SOURCE_ID .local/plan.json
 
 ## Google authorization
 
-1. In a personal Google Cloud project enable the Google Docs and Drive APIs (and Meet API for meeting links) and configure an OAuth app in testing mode. Add the intended Google account as a test user.
+1. In a personal Google Cloud project enable the Google Docs and Drive APIs and configure an OAuth app in testing mode. Add the intended Google account as a test user. The Meet API is not required because Cleo joins user-provided links but does not create meeting links.
 2. Create a **Desktop app** OAuth client; save its downloaded JSON as `.local/google-client.json`.
-3. Run `npm run google:authorize -- --meet` for Docs plus Meet, or omit `--meet` for Docs only. Open the printed loopback URL and approve the specific-file access requested by Cleo. The command uses PKCE and state checking; it requests `drive.file` and, with `--meet`, `meetings.space.created`, with no whole-Drive or Calendar access, and saves the refresh token to `.local/google-oauth.json` with mode 600.
+3. Run `npm run google:authorize`. Open the printed loopback URL and approve the specific-file access requested by Cleo. The command uses PKCE and state checking; it requests only `drive.file`, with no whole-Drive, Meet or Calendar access, and saves the refresh token to `.local/google-oauth.json` with mode 600.
 4. Restart the local backend after authorization. The Google account owns generated Docs. Testing-mode refresh tokens may need renewed authorization. Generated review copies are anyone-with-link Viewer, as requested.
 
 If authorization is absent, the workflow returns verified Word/PDF outputs with a truthful Google status. `needs_inspection` indicates that a request may already have reached Google: inspect that document before any recovery. The current release intentionally has no automatic reset/replay for uncertain writes.
 
 ## Hosted follow-up
 
-The live iMessage line now uses backend revision `c034551`, deployed on 1 November 2026. The code now includes a authenticated desktop bridge for context and meeting creation (`/desktop/list`, `/desktop/resolve`, `/desktop/recall`, `/desktop/remember`, `/desktop/meeting`). For hosted use, set `CLEO_CONTEXT_DB` to a persistent path (for example `/data/cleo-context.sqlite` on a single instance), configure a fresh `CLEO_DESKTOP_TOKEN` and bind `CLEO_DESKTOP_SENDER` to an already allowed tester. Put only that token and the HTTPS backend origin in the Mac's `.local/context.env`. Register the three added Keiki tools and updated instructions. These settings and tool registrations were applied and read back in the authorized hosted follow-up; the Mac pairing now targets the hosted HTTPS backend.
+The live iMessage line now uses backend revision `c034551`, deployed on 1 November 2026. The code now includes an authenticated desktop bridge for contract context (`/desktop/list`, `/desktop/resolve`, `/desktop/recall`, `/desktop/remember`). Meeting creation is not exposed through this bridge. For hosted use, set `CLEO_CONTEXT_DB` to a persistent path (for example `/data/cleo-context.sqlite` on a single instance), configure a fresh `CLEO_DESKTOP_TOKEN` and bind `CLEO_DESKTOP_SENDER` to an already allowed tester. Put only that token and the HTTPS backend origin in the Mac's `.local/context.env`. Register the three added Keiki tools and updated instructions. These settings and tool registrations were applied and read back in the authorized hosted follow-up; the Mac pairing now targets the hosted HTTPS backend.
 
 The context SQLite store supports the single-instance prototype; use a shared database adapter before horizontally scaling. The existing document store can remain PostgreSQL. Never distribute hosted master/provider secrets to the desktop. Rotate the dedicated pairing token to revoke desktop context access.
 
@@ -79,9 +79,11 @@ Semantic recall is supporting evidence, not an authoritative source for contract
 
 ## Google Meet links
 
-`create_meeting_link` is available in the local authenticated webhook and paired voice tools. It calls [Meet spaces.create](https://developers.google.com/workspace/meet/api/reference/rest/v2/spaces/create) with OPEN access, then reads back the actual space and URL. Anyone with the join link can enter without knocking. Only request IDs are stored alongside the returned result; no contract text or meeting participants are submitted. A stable request ID prevents duplicate creation across retries and restarts. Ambiguous outcomes stay unresolved rather than creating a second meeting. This creates a meeting space, not a scheduled calendar event; no invitations, attendance, recording or transcription are implemented.
+Cleo does not create Google Meet links. When asked to generate one, voice replies: “cant generate one myself, send over the link and ill hop on”. The retired `create_meeting_link` webhook and `/desktop/meeting` routes return 404, and Google authorization no longer requests the `meetings.space.created` scope.
 
-The Google account belongs to the configured single tester. This prototype is not multi-user Google OAuth. The desktop credential now authorizes requested meeting creation in addition to contract context; it still cannot export contracts, access originals or impersonate another owner. The shared-file offline voice adapter reports meetings as not configured.
+A user can provide an existing Google Meet link through the verified direct-owner invitation flow. `join_meeting` asks Attendee to join that exact link quietly; joining grants neither speaking nor sharing. It does not schedule a calendar event, send invitations or create a meeting space.
+
+The Google account belongs to the configured single tester. This prototype is not multi-user Google OAuth. The desktop credential authorizes contract context only; it cannot create meeting links, export contracts, access originals or impersonate another owner. The shared-file offline voice adapter has no meeting-link creation tool.
 
 ## Shared agent instructions and hosted authorization
 

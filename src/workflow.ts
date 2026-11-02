@@ -6,7 +6,6 @@ import { extname } from 'node:path';
 import { createDraftDocx, validateDraft } from './draft-docx.ts';
 import { createReviewPdf } from './review-pdf.ts';
 import { MatterContext, type ContextEvent } from './matter-context.ts';
-import type { GoogleMeet } from './google-meet.ts';
 import type { GoogleRedline } from './google-redline.ts';
 import { GoogleEditing, type DocEdit } from './google-editing.ts';
 import { type PublicDocument, type MeetingSessions, type OwnerMeetingEvent } from './meeting-session.ts';
@@ -44,8 +43,8 @@ export function equalSecret(a: string, b: string) {
 }
 
 export class Workflow {
-  store: Store; config: Config; fetch: typeof fetch; matter?: MatterContext; google?: GoogleRedline; meet?: GoogleMeet; editing?:GoogleEditing; meetings?:MeetingSessions;
-  constructor(store: Store, config: Config, fetchImpl = fetch, matter?: MatterContext, google?: GoogleRedline, meet?: GoogleMeet) {
+  store: Store; config: Config; fetch: typeof fetch; matter?: MatterContext; google?: GoogleRedline; editing?:GoogleEditing; meetings?:MeetingSessions;
+  constructor(store: Store, config: Config, fetchImpl = fetch, matter?: MatterContext, google?: GoogleRedline) {
     if (config.webhookKey.length < 24 || config.downloadSecret.length < 32 || !config.attachmentOrigins.length) throw new Error('Configure webhook authentication, download secret and attachment origins before starting.');
     if (!config.localOnly && (!config.keikiIdentity?.agentId || !config.keikiIdentity.line)) throw new Error('Configure the Keiki agent and verified messaging line before starting.');
     const base = new URL(config.publicUrl);
@@ -56,7 +55,7 @@ export class Workflow {
       if (url.protocol !== 'https:' || url.origin !== origin) throw new Error('Attachment origins must be exact HTTPS origins.');
     }
     if (config.desktopToken && (config.desktopToken.length < 32 || !config.desktopSender)) throw new Error('Desktop pairing requires a strong separate token and an explicit paired sender.');
-    this.matter=matter; this.google=google; this.meet=meet;
+    this.matter=matter; this.google=google;
     if(matter&&google&&typeof google.request==='function')this.editing=new GoogleEditing(google.request.bind(google),matter);
     this.store = store; this.config = config; this.fetch = fetchImpl;
   }
@@ -81,10 +80,6 @@ export class Workflow {
     const owner = this.owner(request);
     if (this.config.keikiIdentity) await this.store.saveSender({owner,phone:request.context.phone!,...this.config.keikiIdentity});
     return owner;
-  }
-  async meeting(request: ToolRequest) {
-    const owner = this.owner(request);
-    return this.meet ? this.meet.create(owner,request.input) : {status:'not_configured',instruction:'Google Meet is not connected.'};
   }
   async meetingPresentation(owner:string,sourceId:string,outputId?:string):Promise<PreparedPresentation> {
     const source=await this.store.getSource(sourceId,owner);
@@ -235,7 +230,6 @@ export class Workflow {
       if(!this.editing)return {status:'not_configured',instruction:'Live Google Doc editing is not connected to this backend.'};
       return action==='read_document'?this.editing.read(owner,input.document_id??'',input.offset??0):this.editing.suggest(owner,input as DocEdit);
     }
-    if (action === 'meeting') return this.meet ? this.meet.create(owner,input) : {status:'not_configured'};
     if (action === 'list') return this.matter.list(owner);
     if (action === 'resolve') {
       if (typeof input?.document_id !== 'string' || !/^[\w-]{1,200}$/.test(input.document_id)) throw new DocumentError('Provide a Google document ID.');

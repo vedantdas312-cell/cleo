@@ -13,7 +13,6 @@ export class DesktopContextClient {
     if(!response.ok)throw new Error('Shared contract context is unavailable.');
     return response.json();
   }
-  createMeeting(request_id) { return this.request('meeting',{request_id}); }
   readDocument(document_id,offset=0) { return this.request('read_document',{document_id,offset}); }
   suggestDocument(input) { return this.request('suggest_document',input); }
   list() { return this.request('list'); }
