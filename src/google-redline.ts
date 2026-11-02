@@ -5,8 +5,11 @@ const API = 'https://docs.googleapis.com/v1/documents';
 export type GooglePublishResult = {status: 'verified_suggestions'|'needs_inspection'; document_id?: string|null; url?: string; coverage?: string; sharing?: string};
 export class GoogleRedline {
   token: () => Promise<string>; context: MatterContext; fetchImpl: typeof fetch;
-  constructor(token: () => Promise<string>, context: MatterContext, fetchImpl: typeof fetch = fetch) {
+  private allowPublicReview: (owner: string) => boolean;
+  constructor(token: () => Promise<string>, context: MatterContext, fetchImpl: typeof fetch = fetch,
+    allowPublicReview: (owner: string) => boolean = () => false) {
     this.token=token; this.context=context; this.fetchImpl=fetchImpl;
+    this.allowPublicReview=allowPublicReview;
   }
   async request(path: string, body?: unknown) {
     const response = await this.fetchImpl(API + path, {
@@ -60,7 +63,7 @@ export class GoogleRedline {
         const runs = doc.tabs?.[0]?.documentTab?.body?.content?.flatMap((p: any) => (p.paragraph?.elements??[]).map((e: any)=>e.textRun).filter(Boolean)) ?? [];
         if (doc.documentId !== previous.doc || runs.filter((r:any)=>!r.suggestedInsertionIds?.length).map((r:any)=>r.content).join('') !== baseline+'\n'
           || runs.filter((r:any)=>!r.suggestedDeletionIds?.length).map((r:any)=>r.content).join('') !== expected) throw new Error('Doc changed.');
-        return this.sharedResult(String(previous.doc));
+        return this.sharedResult(String(previous.doc),owner);
       } catch { return {status:'needs_inspection',document_id:String(previous.doc)}; }
     }
     // Resolve OAuth before recording a possibly-started external operation.
@@ -97,23 +100,32 @@ export class GoogleRedline {
       if (!ids.length || !marked.length || rejected !== baseline+'\n' || accepted !== expected
         || marked.some((r: any)=>[...(r.suggestedInsertionIds??[]),...(r.suggestedDeletionIds??[])].some((id: string)=>!ids.includes(id)))) throw new Error('Suggestions failed readback.');
       this.context.exportProgress(owner,source,planId,'verified',docId);
-      return this.sharedResult(docId);
+      return this.sharedResult(docId,owner);
     } catch {
       this.context.exportProgress(owner,source,planId,'needs_inspection',docId);
       return {status:'needs_inspection',document_id:docId||null};
     }
   }
-  async sharedResult(id: string): Promise<GooglePublishResult> {
+  async sharedResult(id: string, owner: string): Promise<GooglePublishResult> {
     // Only verified, generated review copies reach this point. The user requested
     // anyone-with-link viewing; originals and private conversation are untouched.
     const endpoint = `https://www.googleapis.com/drive/v3/files/${id}/permissions`;
     const request = async (body?: unknown) => {
-      const response = await this.fetchImpl(endpoint+(body ? '?fields=id,type,role,allowFileDiscovery' : '?fields=permissions(id,type,role,allowFileDiscovery)'), {
+      const response = await this.fetchImpl(endpoint+(body ? '?fields=id,type,role,allowFileDiscovery' : '?fields=permissions(id,type,role,allowFileDiscovery),nextPageToken&pageSize=100'), {
         method:body ? 'POST':'GET',redirect:'error',signal:AbortSignal.timeout(15000),
         headers:{Authorization:`Bearer ${await this.token()}`,'Content-Type':'application/json'},...(body ? {body:JSON.stringify(body)} : {})});
       if (!response.ok) throw new Error('Sharing not verified.');
       return response.json();
     };
+    if (!this.allowPublicReview(owner)) {
+      // Never assume that a previously generated copy or an account's default
+      // permissions are private, and never widen permissions for a new user.
+      try {
+        const acl=await request();
+        const restricted=!acl.nextPageToken&&Array.isArray(acl.permissions)&&acl.permissions.every((p:any)=>p.type==='user'&&p.role==='owner');
+        return {...this.result(id),sharing:restricted?'restricted':'not_verified'};
+      } catch {return {...this.result(id),sharing:'not_verified'};}
+    }
     try {
       const before = await request();
       const anyone = before.permissions?.find((p:any)=>p.type==='anyone');

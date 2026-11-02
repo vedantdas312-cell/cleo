@@ -21,7 +21,7 @@ export function verifiedKeikiToolEvent(body: any, agentId: string, line: string,
   }
   return { id: channel.messageId, owner, text: channel.inboundText, at: new Date(now).toISOString(), channel:'imessage', isDirect:true };
 }
-export type VerifiedMeetingIdentity = {owner:string;events:OwnerMeetingEvent[]};
+export type VerifiedMeetingIdentity = {owner:string;phone:string;events:OwnerMeetingEvent[]};
 // Consumes only the official signed identity callback. Model tool input is deliberately not accepted.
 export function verifyKeikiMeetingIdentity(input:{rawBody:string;timestamp:string;signature:string;secret:string;agentId:string;line:string;
   resolveOwner:(phone:string)=>string|undefined;now?:number}):VerifiedMeetingIdentity {
@@ -41,5 +41,5 @@ export function verifyKeikiMeetingIdentity(input:{rawBody:string;timestamp:strin
     // Provider ID is stable across callback re-signing. Control keeps original text for dedupe.
     events.push({id:message.id,owner,text:message.text,at:new Date(instant).toISOString(),channel:'imessage',isDirect:true});
   }
-  return {owner,events};
+  return {owner,phone:body.sender.userId,events};
 }

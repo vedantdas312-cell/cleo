@@ -9,17 +9,17 @@ try { env=parseEnv(await readFile(path,'utf8')); }
 catch(error) {
   if(error.code!=='ENOENT') throw error;
   env={KEIKI_WEBHOOK_KEY:randomBytes(32).toString('hex'),DOWNLOAD_SIGNING_SECRET:randomBytes(32).toString('hex'),
-    ALLOWED_IMESSAGE_SENDERS:'local-tester',KEIKI_ATTACHMENT_ORIGINS:'https://media.example',PUBLIC_URL:'http://127.0.0.1:3000',PORT:'3000',
+    CLEO_DESKTOP_SENDER:'local-tester',KEIKI_ATTACHMENT_ORIGINS:'https://media.example',PUBLIC_URL:'http://127.0.0.1:3000',PORT:'3000',
     CLEO_LOCAL_DB:resolve('.local/cleo-files.sqlite'),CLEO_CONTEXT_DB:resolve('.local/cleo-context.sqlite')};
   await writeFile(path,Object.entries(env).map(([k,v])=>`${k}=${JSON.stringify(v)}`).join('\n')+'\n',{mode:0o600,flag:'wx'});
 }
-const senders=env.ALLOWED_IMESSAGE_SENDERS?.split(',').map(s=>s.trim()).filter(Boolean);
-if(senders?.length!==1) throw new Error('Local desktop pairing requires exactly one configured tester.');
+const sender=env.CLEO_DESKTOP_SENDER??'local-tester';
+env.CLEO_DESKTOP_SENDER=sender;
 if (!env.CLEO_DESKTOP_TOKEN) {
  env.CLEO_DESKTOP_TOKEN=randomBytes(32).toString('hex');
- env.CLEO_DESKTOP_SENDER=senders[0];
+ env.CLEO_DESKTOP_SENDER=sender;
  await writeFile(path,Object.entries(env).map(([k,v])=>`${k}=${JSON.stringify(v)}`).join('\n')+'\n',{mode:0o600});
 }
-const owner=createHmac('sha256',env.DOWNLOAD_SIGNING_SECRET).update(senders[0]).digest('hex');
+const owner=createHmac('sha256',env.DOWNLOAD_SIGNING_SECRET).update(sender).digest('hex');
 await writeFile('.local/context.env',`CLEO_CONTEXT_URL=${env.PUBLIC_URL}\nCLEO_DESKTOP_TOKEN=${env.CLEO_DESKTOP_TOKEN}\nCLEO_CONTEXT_OWNER=${owner}\nCLEO_CONTEXT_DB=${JSON.stringify(env.CLEO_CONTEXT_DB)}\n`,{mode:0o600});
 console.log('Local backend and desktop context paired. Local fixture identity is separate from the hosted iMessage account; no hosted configuration changed.');

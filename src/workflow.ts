@@ -11,6 +11,7 @@ import type { GoogleRedline } from './google-redline.ts';
 import { GoogleEditing, type DocEdit } from './google-editing.ts';
 import { type PublicDocument, type MeetingSessions, type OwnerMeetingEvent } from './meeting-session.ts';
 import { preparePresentation, publicPresentationMetadata, reusablePresentation, verifiedGooglePresentation, type PreparedPresentation } from './meeting-presentation-model.ts';
+import { verifiedKeikiSender, type KeikiIdentity } from './keiki-sender.ts';
 
 export type ToolAttachment = { filename?: string | null; url?: string; sha256?: string; mime_type?: string };
 const MIME_EXTENSIONS: Record<string, string> = {
@@ -34,9 +35,9 @@ export function attachmentFilename(file: ToolAttachment) {
 }
 export type ToolRequest = {
   input: { meeting_url?: string; output_id?: string; session_id?: string; attachment_id?: string; source_id?: string; source_sha256?: string; offset?: number; changes?: Replacement[]; query?: string; skill_id?: string; draft?: unknown; events?: ContextEvent[]; before?: number; document_id?: string; request_id?: string;revision_id?:string;paragraph_id?:string;original?:string;replacement?:string };
-  context: { phone?: string; channel?: string | { channel?: string; isDirect?: boolean }; internal?: boolean; attachments?: Record<string, ToolAttachment> };
+  context: { phone?: string; agentId?: string; channel?: string | { channel?: string; isDirect?: boolean; provider?: string; teamId?: string; gateway?: string; userId?: string; messageId?: string; inboundText?: string }; internal?: boolean; attachments?: Record<string, ToolAttachment> };
 };
-export type Config = { webhookKey: string; downloadSecret: string; publicUrl: string; allowedSenders: string[]; attachmentOrigins: string[]; localOnly?: boolean; desktopToken?: string; desktopSender?: string };
+export type Config = { webhookKey: string; downloadSecret: string; publicUrl: string; keikiIdentity?: KeikiIdentity; attachmentOrigins: string[]; localOnly?: boolean; desktopToken?: string; desktopSender?: string };
 export function equalSecret(a: string, b: string) {
   const left = Buffer.from(a), right = Buffer.from(b);
   return left.length === right.length && timingSafeEqual(left, right);
@@ -45,7 +46,8 @@ export function equalSecret(a: string, b: string) {
 export class Workflow {
   store: Store; config: Config; fetch: typeof fetch; matter?: MatterContext; google?: GoogleRedline; meet?: GoogleMeet; editing?:GoogleEditing; meetings?:MeetingSessions;
   constructor(store: Store, config: Config, fetchImpl = fetch, matter?: MatterContext, google?: GoogleRedline, meet?: GoogleMeet) {
-    if (config.webhookKey.length < 24 || config.downloadSecret.length < 32 || !config.allowedSenders.length || !config.attachmentOrigins.length) throw new Error('Configure webhook authentication, download secret, allowed sender and attachment origins before starting.');
+    if (config.webhookKey.length < 24 || config.downloadSecret.length < 32 || !config.attachmentOrigins.length) throw new Error('Configure webhook authentication, download secret and attachment origins before starting.');
+    if (!config.localOnly && (!config.keikiIdentity?.agentId || !config.keikiIdentity.line)) throw new Error('Configure the Keiki agent and verified messaging line before starting.');
     const base = new URL(config.publicUrl);
     const loopback = config.localOnly === true && base.protocol === 'http:' && base.hostname === '127.0.0.1';
     if ((!loopback && base.protocol !== 'https:') || base.username || base.password || base.search || base.hash || base.pathname !== '/') throw new Error('PUBLIC_URL must be an HTTPS origin.');
@@ -53,20 +55,32 @@ export class Workflow {
       const url = new URL(origin);
       if (url.protocol !== 'https:' || url.origin !== origin) throw new Error('Attachment origins must be exact HTTPS origins.');
     }
-    if (config.desktopToken && (config.desktopToken.length < 32 || !config.desktopSender || !config.allowedSenders.includes(config.desktopSender))) throw new Error('Desktop pairing requires a strong separate token and an already configured tester.');
+    if (config.desktopToken && (config.desktopToken.length < 32 || !config.desktopSender)) throw new Error('Desktop pairing requires a strong separate token and an explicit paired sender.');
     this.matter=matter; this.google=google; this.meet=meet;
     if(matter&&google&&typeof google.request==='function')this.editing=new GoogleEditing(google.request.bind(google),matter);
     this.store = store; this.config = config; this.fetch = fetchImpl;
   }
   private presentations = new Map<string,PreparedPresentation>();
+  ownerForSender(phone: string) {
+    if (typeof phone !== 'string' || !phone.trim() || phone.length > 200) throw new DocumentError('Invalid sender identity.');
+    // Preserve existing owners and their documents across the open-access migration.
+    return createHmac('sha256', this.config.downloadSecret).update(phone).digest('hex');
+  }
   owner(request: ToolRequest) {
+    if (this.config.keikiIdentity) return this.ownerForSender(verifiedKeikiSender(request,this.config.keikiIdentity));
+    // Legacy synthetic context is allowed only in explicitly local development.
     const context = request?.context;
     // Keiki's current ChannelEnvelope nests its channel name; older webhooks used a string.
     const envelope = context?.channel;
     const channel = typeof envelope === 'string' ? envelope : envelope?.channel;
     if (context?.internal || !['imessage', 'sms'].includes(channel ?? '') || (typeof envelope === 'object' && envelope?.isDirect === false)
-      || !context?.phone || !this.config.allowedSenders.includes(context.phone)) throw new DocumentError('This tool is restricted to the configured iMessage tester.');
-    return createHmac('sha256', this.config.downloadSecret).update(context.phone).digest('hex');
+      || typeof context?.phone !== 'string' || !context.phone.trim()) throw new DocumentError('This tool is restricted to direct iMessage conversations.');
+    return this.ownerForSender(context.phone);
+  }
+  async registerSender(request: ToolRequest) {
+    const owner = this.owner(request);
+    if (this.config.keikiIdentity) await this.store.saveSender({owner,phone:request.context.phone!,...this.config.keikiIdentity});
+    return owner;
   }
   async meeting(request: ToolRequest) {
     const owner = this.owner(request);
@@ -211,12 +225,12 @@ export class Workflow {
       download_url: `${this.config.publicUrl.replace(/\/$/, '')}/files/${id}?owner=${owner}&expires=${expires}&signature=${signature}`,
       preview_filename: 'Cleo-redline-review.pdf', preview_sha256: output.previewSha256,
       preview_download_url: `${this.config.publicUrl.replace(/\/$/, '')}/previews/${id}?owner=${owner}&expires=${expires}&signature=${this.sign('preview:' + id, owner, expires)}`,
-      delivery_status: 'not_sent', instruction: 'If google_doc.status is verified_suggestions, return its exact URL first as the Google Doc review copy, explaining its text-only layout. Otherwise state Google Docs is not confirmed; never invent a link. If meeting_presentation.status is unavailable, report that the meeting view is not ready; the saved review files remain available. Return BOTH files to this same conversation: Word for accepting/rejecting edits and comments; PDF for visibly marked text review on a phone. Use Keiki download_url to fetch each exact signed URL into its own relative sandbox file, then send_file to attach each original file to this conversation. These URLs are internal transfer inputs: do not paste them as the deliverable unless the user explicitly asks for links. Check the two send results separately; report failures or uncertain sends accurately and never blindly resend a successful attachment. Do not infer current upload support from an old failure. The PDF is a text comparison, not a format-preserving copy.' };
+      delivery_status: 'not_sent', instruction: 'If google_doc.status is verified_suggestions and sharing is anyone_with_link_viewer, return its exact URL as a text-only Google Doc review copy. Restricted copies are not accessible to the recipient: deliver Word/PDF attachments and use the saved meeting view instead. Never invent a Google link or claim access. If meeting_presentation.status is unavailable, report that the meeting view is not ready; the saved review files remain available. Return BOTH files to this same conversation: Word for accepting/rejecting edits and comments; PDF for visibly marked text review on a phone. Use Keiki download_url to fetch each exact signed URL into its own relative sandbox file, then send_file to attach each original file to this conversation. These URLs are internal transfer inputs: do not paste them as the deliverable unless the user explicitly asks for links. Check the two send results separately; report failures or uncertain sends accurately and never blindly resend a successful attachment. Do not infer current upload support from an old failure. The PDF is a text comparison, not a format-preserving copy.' };
   }
   async desktopContext(action: string, input: ToolRequest['input']) {
     const sender = this.config.desktopSender;
     if (!sender || !this.config.desktopToken || !this.matter) throw new DocumentError('Desktop context is not configured.');
-    const owner = this.owner({input:{},context:{phone:sender,channel:'imessage'}});
+    const owner = this.ownerForSender(sender);
     if(action==='read_document'||action==='suggest_document') {
       if(!this.editing)return {status:'not_configured',instruction:'Live Google Doc editing is not connected to this backend.'};
       return action==='read_document'?this.editing.read(owner,input.document_id??'',input.offset??0):this.editing.suggest(owner,input as DocEdit);

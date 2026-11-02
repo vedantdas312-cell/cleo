@@ -11,12 +11,13 @@ const environment = {
   ...process.env,
   KEIKI_WEBHOOK_KEY: randomBytes(32).toString('hex'),
   DOWNLOAD_SIGNING_SECRET: randomBytes(32).toString('hex'),
-  ALLOWED_IMESSAGE_SENDERS: '+15555550100',
+  KEIKI_AGENT_ID: 'ci-agent',
+  KEIKI_IMESSAGE_LINE: 'ci-line',
   KEIKI_ATTACHMENT_ORIGINS: 'https://attachments.invalid',
   PUBLIC_URL: 'https://cleo-ci.invalid',
   PORT: '18789',
 };
-const keys = ['KEIKI_WEBHOOK_KEY', 'DOWNLOAD_SIGNING_SECRET', 'ALLOWED_IMESSAGE_SENDERS', 'KEIKI_ATTACHMENT_ORIGINS', 'PUBLIC_URL', 'PORT'];
+const keys = ['KEIKI_WEBHOOK_KEY', 'DOWNLOAD_SIGNING_SECRET', 'KEIKI_AGENT_ID', 'KEIKI_IMESSAGE_LINE', 'KEIKI_ATTACHMENT_ORIGINS', 'PUBLIC_URL', 'PORT'];
 const docker = (...args) => execFileSync('docker', args, { env: environment, encoding: 'utf8', timeout: 120_000, stdio: ['ignore', 'pipe', 'pipe'] });
 let base;
 async function request(path, options) {
@@ -36,13 +37,14 @@ async function ready() {
   }
   throw new Error('The local test container did not become healthy.');
 }
-const body = JSON.stringify({
-  context: { phone: environment.ALLOWED_IMESSAGE_SENDERS, channel: 'imessage' },
+const bodyFor = (phone='+15555550100') => JSON.stringify({
+  context: { phone, agentId:environment.KEIKI_AGENT_ID, channel: {channel:'imessage',provider:'blooio',gateway:environment.KEIKI_IMESSAGE_LINE,userId:phone,isDirect:true} },
   input: { draft: { title: 'CI synthetic draft', blocks: [{ kind: 'paragraph', text: 'Synthetic test text; no customer information.' }] } },
 });
-async function draft() {
+const body=bodyFor();
+async function draft(phone) {
   const response = await request('/tools/create_legal_draft', {
-    method: 'POST', body, headers: { 'Content-Type': 'application/json', 'X-Orchid-Api-Key': environment.KEIKI_WEBHOOK_KEY },
+    method: 'POST', body:bodyFor(phone), headers: { 'Content-Type': 'application/json', 'X-Orchid-Api-Key': environment.KEIKI_WEBHOOK_KEY },
   });
   assert.equal(response.status, 200, 'Authenticated draft generation must succeed.');
   const result = await response.json();
@@ -72,9 +74,15 @@ try {
     method: 'POST', body: body.replace('+15555550100', '+15555550101'),
     headers: { 'Content-Type': 'application/json', 'X-Orchid-Api-Key': environment.KEIKI_WEBHOOK_KEY },
   });
-  assert.equal(denied.status, 422, 'Other senders must be refused.');
+  assert.equal(denied.status, 422, 'Phone mismatches must be refused, even in an authenticated webhook.');
   const first = await draft();
+  const second = await draft('+15555550101');
+  const firstUrl=new URL(first.download_url),secondUrl=new URL(second.download_url);
+  assert.notEqual(firstUrl.searchParams.get('owner'),secondUrl.searchParams.get('owner'));
+  const crossed=new URL(firstUrl);crossed.searchParams.set('owner',secondUrl.searchParams.get('owner'));
+  assert.equal((await request(crossed.pathname+crossed.search)).status,422,'A different owner invalidates a file capability.');
   await download(first);
+  await download(second);
   docker('restart', '--time', '15', name);
   // Docker may allocate a new ephemeral host port when restarting the container.
   const restartedPort = docker('port', name, '18789/tcp').trim();
@@ -82,8 +90,29 @@ try {
   base = `http://${restartedPort}`;
   await ready();
   await download(first);
+  await download(second);
   assert.equal((await draft()).output_sha256, first.output_sha256);
-  console.log('Container startup, migrations, access checks, Word checksum and PostgreSQL persistence passed. No message sent.');
+  // Real PostgreSQL readback after restart; no in-memory fixture can hide missing migrations.
+  docker('exec',name,'gosu','node','node','--input-type=module','-e',`
+    import assert from 'node:assert/strict';
+    import {PostgresStore} from './src/store.ts';
+    import {createHmac} from 'node:crypto';
+    const store=new PostgresStore('postgresql:///postgres?host=/tmp/cleo-pg&user=node');
+    try {
+      await store.migrate();await store.migrate();
+      const owners=['+15555550100','+15555550101'].map(p=>createHmac('sha256',process.env.DOWNLOAD_SIGNING_SECRET).update(p).digest('hex'));
+      for(let i=0;i<2;i++)assert.equal(await store.getSender(owners[i],'ci-agent','ci-line'),'+1555555010'+i);
+      assert.equal(await store.getSender(owners[0],'ci-agent','other-line'),undefined);
+      await assert.rejects(store.saveSender({owner:owners[0],phone:'+15555550101',agentId:'ci-agent',line:'ci-line'}),/conflict/);
+      await store.saveSource({id:'isolation-fixture',owner:owners[0],bytes:Buffer.from('A'),filename:'a.docx'});
+      assert.equal(await store.getSource('isolation-fixture',owners[1]),undefined);
+      await store.saveSource({id:'isolation-fixture',owner:owners[1],bytes:Buffer.from('B'),filename:'b.docx'});
+      assert.equal((await store.getSource('isolation-fixture',owners[0])).bytes.toString(),'A');
+      assert.equal((await store.getSource('isolation-fixture',owners[1])).bytes.toString(),'B');
+      assert.equal((await store.pool.query('SELECT count(*)::int AS n FROM cleo_drafts')).rows[0].n,2);
+    } finally {await store.pool.end();}
+  `);
+  console.log('Two-user access, isolated PostgreSQL ownership and recipients, restart persistence, and Word checksums passed. No message sent.');
 } catch (error) {
   try {
     let logs = docker('logs', '--tail', '80', name);

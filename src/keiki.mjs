@@ -59,7 +59,8 @@ export class KeikiPrivateMessenger {
   }
   async send({ owner, text, signal }) {
     // Never accept recipient information from the planner, transcript, tool arguments, or session URL.
-    const phone = this.resolveRecipient(owner);
+    let phone;
+    try { phone = await this.resolveRecipient(owner); } catch { return { status: 'unavailable' }; }
     if (typeof phone !== 'string' || !/^\+[1-9]\d{7,14}$/u.test(phone)) return { status: 'not_configured' };
     if (typeof text !== 'string' || !text.trim() || text.length > 6000) throw new Error('Invalid private coaching notice.');
     if (signal?.aborted) return { status: 'cancelled' };

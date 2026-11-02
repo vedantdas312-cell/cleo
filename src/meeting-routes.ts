@@ -5,6 +5,7 @@ import { Workflow, type ToolRequest } from './workflow.ts';
 import { MeetingTransport } from './meeting-transport.ts';
 import { meetingCommandHelp, verifiedKeikiToolEvent, verifyKeikiMeetingIdentity } from './meeting-keiki.ts';
 import { presentationCsp, presentationHtml } from './meeting-presentation.ts';
+import { verifiedKeikiSender } from './keiki-sender.ts';
 
 async function rawBody(request: IncomingMessage, limit: number) {
   const chunks: Buffer[] = []; let bytes = 0;
@@ -30,10 +31,7 @@ export class MeetingRoutes {
     if (!Number.isFinite(instant) || Math.abs(Date.now() - instant) > 300000) return false;
     const expected = createHmac('sha256', this.identity.secret).update(timestamp + '.' + raw).digest();
     if (!timingSafeEqual(expected, Buffer.from(signature.slice(7), 'hex'))) return false;
-    const channel = body?.context?.channel as Record<string, unknown> | undefined;
-    if (!channel || typeof channel !== 'object' || channel.provider !== 'photon' || channel.teamId !== this.identity.line ||
-      channel.isDirect !== true || channel.userId !== body.context.phone || !['sms','imessage'].includes(String(channel.channel))) return false;
-    try { this.workflow.owner(body); return true; } catch { return false; }
+    try { verifiedKeikiSender(body,this.identity); this.workflow.owner(body); return true; } catch { return false; }
   }
   async handle(request: IncomingMessage, response: ServerResponse, url: URL): Promise<boolean> {
     if (!url.pathname.startsWith('/meeting/')) return false;
@@ -102,9 +100,11 @@ export class MeetingRoutes {
       try {
         verified = verifyKeikiMeetingIdentity({ ...this.identity, rawBody: await rawBody(request, 64000),
           timestamp: String(request.headers['x-keiki-timestamp'] ?? ''), signature: String(request.headers['x-keiki-signature'] ?? ''),
-          resolveOwner: phone => this.workflow.config.allowedSenders.includes(phone) ? this.workflow.owner({ input: {}, context: { phone, channel: 'imessage' } }) : undefined,
+          resolveOwner: phone => /^\+[1-9]\d{7,14}$/.test(phone) ? this.workflow.ownerForSender(phone) : undefined,
         });
       } catch { return json(401, { error: 'Unverified meeting identity.' }); }
+      await this.workflow.registerSender({input:{},context:{phone:verified.phone,agentId:this.identity.agentId,
+        channel:{channel:'imessage',provider:'photon',teamId:this.identity.line,userId:verified.phone,isDirect:true}}});
       const events = verified.events.map(event => this.transport.sessions.recordIngress(event));
       const session = this.transport.sessions.active(verified.owner);
       let reply: string | undefined;

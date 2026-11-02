@@ -12,7 +12,7 @@ import {presentationLocation,verifiedGooglePresentation} from '../src/meeting-pr
 import {MaritimeMeetingPresenter} from '../src/meeting-computer.ts';
 import {presentationCsp,presentationScript} from '../src/meeting-presentation.ts';
 import {createPresentationSnapshot} from '../src/meeting-presentation-snapshot.ts';
-const config:Config={webhookKey:'test-webhook-key-123456789',downloadSecret:'test-download-secret-123456789123456789',publicUrl:'https://cleo.example',allowedSenders:['tester'],attachmentOrigins:['https://media.example']};
+const config:Config={webhookKey:'test-webhook-key-123456789',downloadSecret:'test-download-secret-123456789123456789',publicUrl:'https://cleo.example',localOnly:true,attachmentOrigins:['https://media.example']};
 const context={phone:'tester',channel:'imessage'};
 async function contract(paragraphs:string[]) {
  const zip=new JSZip();zip.file('[Content_Types].xml','<Types><Override ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>');
