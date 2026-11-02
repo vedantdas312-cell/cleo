@@ -76,6 +76,18 @@ test('direct greeting and followup bypass private intelligence; captions dedupe,
   f.voice().onTranscript({id:'five',text:'wait'});await delay(10);assert.equal(f.sessions.get(f.binding).paused,true);
  }finally{await f.close();}
 });
+test('caption fragments do not start and cancel a reply before the matching direct audio turn arrives',async()=>{
+ const f=await transportFixture({captionFallbackMs:0,directTranscriptFallbackMs:100});
+ try{
+  f.voice().onSpeechStart('audio-turn');
+  await f.transport.webhook(f.token,{bot_id:'bot_fixture',idempotency_key:'fragment',trigger:'transcript.update',data:{speaker_uuid:'participant',timestamp_ms:f.now(),transcription:{transcript:'Cleo, explain payment'}}});
+  await delay(10);assert.equal(f.inputs.length,0,'caption must not occupy the routing lane during direct speech');
+  f.voice().onSpeechStop('audio-turn');f.voice().onTranscript({id:'audio-turn',text:'Cleo, what does the saved payment change mean?'});
+  await delay(10);assert.equal(f.turns.length,1);
+  await f.transport.webhook(f.token,{bot_id:'bot_fixture',idempotency_key:'late-caption',trigger:'transcript.update',data:{speaker_uuid:'participant',timestamp_ms:f.now(),transcription:{transcript:'What does that payment change mean, Cleo?'}}});
+  await delay(120);assert.equal(f.turns.length,1);assert.equal(f.inputs.length,1);
+ }finally{await f.close();}
+});
 test('sharing token survives notes, human interruption and navigation; stop revokes immediately',async()=>{
  const f=await transportFixture();try{
   f.sessions.control(f.binding,f.event('share your screen'));await delay(10);
@@ -83,6 +95,19 @@ test('sharing token survives notes, human interruption and navigation; stop revo
   f.sessions.control(f.binding,f.event('Private guidance'));f.sessions.interruptSpeech(f.binding);f.sessions.control(f.binding,f.event('next redline'));await delay(10);
   assert.equal(f.calls.filter(c=>c?.screenshare_url).length,1);assert.equal(f.transport.presentation(token)?.selectedRedlineId,'r2');
   f.sessions.control(f.binding,f.event('stop sharing'));assert.equal(f.transport.presentation(token),undefined);
+ }finally{await f.close();}
+});
+test('caption fallback routes the latest cumulative utterance once and keeps separate fragments',async()=>{
+ const f=await transportFixture({directTranscriptFallbackMs:30});
+ try{
+  f.voice().onSpeechStart('audio-turn');const at=f.now();
+  const caption=async(id:string,text:string,start:number,duration:number)=>f.transport.webhook(f.token,{bot_id:'bot_fixture',idempotency_key:id,trigger:'transcript.update',data:{speaker_uuid:'participant',timestamp_ms:start,duration_ms:duration,transcription:{transcript:text}}});
+  await caption('snapshot-1','Cleo, explain',at,100);
+  await caption('snapshot-2','Cleo, explain the payment change.',at,300);
+  await caption('fragment-2','And the notice period.',at+400,100);
+  await caption('reordered-snapshot','Cleo, explain',at,100);
+  f.voice().onSpeechStop('audio-turn');await delay(60);
+  assert.equal(f.inputs.length,1);assert.equal(f.inputs[0].text,'Cleo, explain the payment change. And the notice period.');
  }finally{await f.close();}
 });
 test('slow presentation and failed navigation do not block a public greeting or blank saved comparison',async()=>{

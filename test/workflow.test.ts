@@ -234,21 +234,15 @@ test('desktop bridge accepts only its separate credential and ignores caller-sup
  }finally{await new Promise<void>(resolve=>server.close(()=>resolve()));matter.close();}
 });
 
-test('meeting routes require channel or paired credentials and never trust a desktop owner', async t => {
+test('retired meeting-link creation endpoints stay unavailable with valid credentials', async t => {
   const {workflow}=await setup();
-  const seen:any[]=[];
-  workflow.meet={create:async(owner:string,input:any)=>{seen.push({owner,input});return {status:'created',url:'https://meet.google.com/abc-defg-hij'};}} as any;
   const {MatterContext}=await import('../src/matter-context.ts');
   workflow.matter=new MatterContext(':memory:');
   workflow.config={...workflow.config,desktopToken:'dedicated-desktop-token-for-test-123456',desktopSender:'tester'};
   const server=createApp(workflow);server.listen(0,'127.0.0.1');await once(server,'listening');
   t.after(()=>{server.closeAllConnections();server.close();workflow.matter?.close();});
   const addr=server.address();assert.ok(addr&&typeof addr==='object');const base=`http://127.0.0.1:${addr.port}`;
-  const post=(path:string,key:string,value:string,body:any)=>fetch(base+path,{method:'POST',headers:{'content-type':'application/json',[key]:value},body:JSON.stringify(body)});
-  assert.equal((await post('/tools/create_meeting_link','x-orchid-api-key',config.webhookKey,{input:{request_id:'a'},context:{phone:'',channel:'imessage'}})).status,422);
-  assert.equal(seen.length,0);
-  assert.equal((await post('/tools/create_meeting_link','x-orchid-api-key',config.webhookKey,{input:{request_id:'a'},context:request.context})).status,200);
-  assert.equal((await post('/desktop/meeting','x-cleo-desktop-key',config.webhookKey,{input:{request_id:'b'}})).status,401);
-  assert.equal((await post('/desktop/meeting','x-cleo-desktop-key',workflow.config.desktopToken!,{input:{request_id:'b'},context:{phone:'stranger'}})).status,200);
-  assert.equal(seen.length,2);assert.equal(seen[0].owner,seen[1].owner);
+  const post=(path:string,key:string,value:string)=>fetch(base+path,{method:'POST',headers:{'content-type':'application/json',[key]:value},body:JSON.stringify({input:{request_id:'retired'},context:request.context})});
+  assert.equal((await post('/tools/create_meeting_link','x-orchid-api-key',config.webhookKey)).status,404);
+  assert.equal((await post('/desktop/meeting','x-cleo-desktop-key',workflow.config.desktopToken!)).status,404);
 });

@@ -11,9 +11,12 @@ const events = new Set([
   'meeting_voice_backlog_limit', 'meeting_voice_transport_backpressure',
   'meeting_voice_direct_transcript', 'meeting_voice_rejected',
   'meeting_transcript_direct', 'meeting_transcript_caption_fallback',
+  'meeting_intent_started', 'meeting_intent_completed', 'meeting_intent_failed',
   'meeting_room_speech_started', 'meeting_room_speech_stopped', 'meeting_interpreter_warm_failed',
   'meeting_private_steering_ready', 'meeting_private_steering_unavailable',
   'meeting_proposal_private_review', 'presentation_saved_comparison_fallback',
+  'meeting_proposal_review_completed', 'meeting_script_audio_requested',
+  'meeting_script_audio_validated', 'meeting_script_first_frame_sent', 'meeting_script_output_sent',
   'presentation_reconcile_failed',
 ]);
 

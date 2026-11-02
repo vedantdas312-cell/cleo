@@ -1,7 +1,6 @@
 import { newContextEvent } from './matter-context.ts';
 export class VoiceContext {
   constructor(context, owner) { this.context=context; this.owner=owner; this.source=null; this.document=null; this.pending=[]; }
-  createMeeting(id) { return this.context.createMeeting ? this.context.createMeeting(id) : {status:'not_configured'}; }
   list() { return this.context.list(this.owner); }
   async open(source, query='') {
     this.document=null;
