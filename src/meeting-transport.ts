@@ -13,6 +13,7 @@ import {readableDiff} from './docx.ts';
 import type {MeetingIntent,MeetingIntentInput} from './meeting-intent.ts';
 type PrivateMessenger = {send:(input:{owner:string;text:string;signal?:AbortSignal})=>Promise<{status:string}>};
 import {DocumentError} from './docx.ts';
+import {MeetingTranscriptGate} from './meeting-transcript-gate.ts';
 
 const hash = (token: string) => createHash('sha256').update(token).digest('hex');
 const freshToken = () => randomBytes(32).toString('base64url');
@@ -23,6 +24,7 @@ type TransportOptions = {
   onTranscript?: (binding: MeetingBinding, event: Transcript) => Promise<unknown>;
   applyControl?: (binding: MeetingBinding, event: OwnerMeetingEvent, interpreted?:MeetingCommand) => Promise<ReturnType<MeetingSessions['control']>>;
   captionFallbackMs?:number;
+  directTranscriptFallbackMs?:number;
   Voice?: typeof MeetingRealtime; now?: () => number;
   diagnose?: (binding:MeetingBinding,event:string)=>void;
   steering?: (binding:MeetingBinding)=>SafeMeetingSteering|undefined;
@@ -67,6 +69,7 @@ export class MeetingTransport {
   private trace=new Map<string,{event:string;at:number}[]>();
   private heard=new Map<string,{id:string;source:'direct'|'caption';text:string;at:number;receivedAt:number;paired:boolean}[]>();
   private captionTimers=new Set<ReturnType<typeof setTimeout>>();
+  private transcriptGates=new Map<string,MeetingTranscriptGate>();
   private presentationDiffs=new Map<string,ReturnType<typeof readableDiff>>();
   constructor(sessions: MeetingSessions, options: TransportOptions) {
     this.sessions = sessions; this.options = options;
@@ -314,14 +317,16 @@ export class MeetingTransport {
     if(this.connecting.has(id))return this.connecting.get(id);
     const connect=(async()=>{
       const Voice=this.options.Voice??MeetingRealtime;
+      const gate=new MeetingTranscriptGate((event,source)=>{void this.acceptTranscript(binding,event,source).catch(()=>{});},this.options.now,this.options.directTranscriptFallbackMs);
+      this.transcriptGates.get(id)?.close();this.transcriptGates.set(id,gate);
       const voice=new Voice<MeetingLease>({apiKey:this.options.openaiKey,
         valid:lease=>{if(!this.valid(lease))return false;if(lease.expiresAt-(this.options.now?.()??Date.now())<10000){const next=this.sessions.lease(lease,'speak');if(next.revision!==lease.revision)return false;lease.expiresAt=next.expiresAt;}return true;},
         diagnose:event=>this.diagnose(binding,event),
-        onTranscript:event=>{const now=this.options.now?.()??Date.now();void this.acceptTranscript(binding,{id:'direct-'+hash(event.id),text:event.text,at:new Date(now).toISOString()},'direct').catch(()=>{});},
-        onSpeechStart:()=>{this.diagnose(binding,'meeting_room_speech_started');const speakers=this.roomSpeakers.get(id)??new Set<string>();speakers.add('realtime-vad');this.roomSpeakers.set(id,speakers);this.interruptRoom(binding);},
-        onSpeechStop:()=>{this.diagnose(binding,'meeting_room_speech_stopped');this.roomSpeakers.get(id)?.delete('realtime-vad');this.flushRoom(binding);},
+        onTranscript:event=>{const now=this.options.now?.()??Date.now();gate.direct(event.id,{id:'direct-'+hash(event.id),text:event.text,at:new Date(now).toISOString()});},
+        onSpeechStart:turnId=>{gate.start(turnId);this.diagnose(binding,'meeting_room_speech_started');const speakers=this.roomSpeakers.get(id)??new Set<string>();speakers.add('realtime-vad');this.roomSpeakers.set(id,speakers);this.interruptRoom(binding);},
+        onSpeechStop:turnId=>{gate.stop(turnId);this.diagnose(binding,'meeting_room_speech_stopped');this.roomSpeakers.get(id)?.delete('realtime-vad');this.flushRoom(binding);},
         onPublicTranscript:text=>{try{this.sessions.recordPublicSpeech(binding,text);}catch{/* Ended meanwhile. */}},
-        onClose:()=>{if(this.voices.get(id)===voice){this.voices.delete(id);this.voiceRetryAt.set(id,Date.now()+1000);}},
+        onClose:()=>{gate.close();if(this.transcriptGates.get(id)===gate)this.transcriptGates.delete(id);if(this.voices.get(id)===voice){this.voices.delete(id);this.voiceRetryAt.set(id,Date.now()+1000);}},
         send:packet=>{const socket=this.sockets.get(id);if(!socket||socket.readyState!==WebSocket.OPEN||socket.bufferedAmount>1920)return false;socket.send(JSON.stringify(packet));return true;}});
       try{await voice.connect();this.active(binding);if(!this.sockets.has(id)){voice.close();return undefined;}this.voices.set(id,voice);this.voiceRetryAt.delete(id);for(const chunk of this.audioBacklog.get(id)??[])voice.receiveAudio(chunk);this.audioBacklog.delete(id);this.diagnose(binding,'meeting_voice_connected');return voice;}
       catch{voice.close();this.voiceRetryAt.set(id,Date.now()+2000);this.diagnose(binding,'meeting_voice_connect_failed');return undefined;}
@@ -403,6 +408,7 @@ export class MeetingTransport {
       // The candidate is generated exclusively from public evidence. reply's
       // private director reviews it BEFORE the compatibility script can play.
       const candidate=await this.options.intelligence.reply(binding,controller.signal);
+      this.diagnose(binding,'meeting_proposal_review_completed');
       if(!candidate||controller.signal.aborted||this.roomSpeakers.get(id)?.size||revision!==this.sessions.get(binding).guidanceRevision||!this.valid(candidate.lease))return false;
       // Review is checked before playback. Later ordinary guidance must not
       // invalidate the active sentence; stops still revoke its speech lease.
@@ -493,6 +499,7 @@ export class MeetingTransport {
       if (speaker?.is_bot === true || /^cleo$/i.test(String(payload.data?.speaker_name ?? speaker?.full_name ?? speaker?.name ?? ''))) return true;
       if(!this.freshRoomEvent(binding,payload.data.timestamp_ms)||typeof payload.data.speaker_uuid!=='string'||!payload.data.speaker_uuid)return true;
       const event={id:payload.idempotency_key,text,at:new Date(payload.data.timestamp_ms).toISOString()};
+      if(this.transcriptGates.get(binding.sessionId)?.caption(event))return true;
       // Direct audio transcription wins the normal latency path. Captions remain
       // a short-delay fallback and are deduplicated against that same utterance.
       const timer=setTimeout(()=>{this.captionTimers.delete(timer);void this.acceptTranscript(binding,event,'caption').catch(()=>{});},this.options.captionFallbackMs??500);timer.unref();this.captionTimers.add(timer);
@@ -535,8 +542,10 @@ export class MeetingTransport {
     if(this.intents.has(binding.sessionId)){this.queuedRoom.set(binding.sessionId,event);return;}
     const revision=this.sessions.get(binding).revision,controller=new AbortController();
     this.intents.set(binding.sessionId,{controller,channel:'meeting'});
+    this.diagnose(binding,'meeting_intent_started');
     try {
       const intent=await this.options.intent.resolve(this.intentInput(binding,event.text,'meeting'),controller.signal);
+      this.diagnose(binding,'meeting_intent_completed');
       if(controller.signal.aborted||this.closed||this.sessions.get(binding).revision!==revision)return;
       this.intentErrors.delete(binding.sessionId);
       if(intent.addressed&&intent.command.action!=='note') {
@@ -550,7 +559,7 @@ export class MeetingTransport {
           }
         }
       }
-    }catch{if(!controller.signal.aborted&&!this.closed)this.intentErrors.add(binding.sessionId);}
+    }catch{if(!controller.signal.aborted&&!this.closed){this.intentErrors.add(binding.sessionId);this.diagnose(binding,'meeting_intent_failed');}}
     finally{if(this.intents.get(binding.sessionId)?.controller===controller)this.intents.delete(binding.sessionId);const queued=this.queuedRoom.get(binding.sessionId);this.queuedRoom.delete(binding.sessionId);if(queued&&this.freshRoomEvent(binding,Date.parse(queued.at)))void this.roomRequest(binding,queued).catch(()=>{});}
   }
   async recover() {
@@ -561,6 +570,7 @@ export class MeetingTransport {
     }
   }
   async close() {
+    for(const gate of this.transcriptGates.values())gate.close();this.transcriptGates.clear();
     this.closed = true; this.removeListener();for(const controller of this.steeringWork.values())controller.abort();for(const timer of this.captionTimers)clearTimeout(timer);this.options.intent?.close?.(); this.shares.clear();
     for(const {controller} of this.intents.values())controller.abort();this.intents.clear();this.queuedRoom.clear();this.roomWaiting.clear();this.roomSpeakers.clear();
     this.presentationDiffs.clear();

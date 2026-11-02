@@ -76,6 +76,18 @@ test('direct greeting and followup bypass private intelligence; captions dedupe,
   f.voice().onTranscript({id:'five',text:'wait'});await delay(10);assert.equal(f.sessions.get(f.binding).paused,true);
  }finally{await f.close();}
 });
+test('caption fragments do not start and cancel a reply before the matching direct audio turn arrives',async()=>{
+ const f=await transportFixture({captionFallbackMs:0,directTranscriptFallbackMs:100});
+ try{
+  f.voice().onSpeechStart('audio-turn');
+  await f.transport.webhook(f.token,{bot_id:'bot_fixture',idempotency_key:'fragment',trigger:'transcript.update',data:{speaker_uuid:'participant',timestamp_ms:f.now(),transcription:{transcript:'Cleo, explain payment'}}});
+  await delay(10);assert.equal(f.inputs.length,0,'caption must not occupy the routing lane during direct speech');
+  f.voice().onSpeechStop('audio-turn');f.voice().onTranscript({id:'audio-turn',text:'Cleo, what does the saved payment change mean?'});
+  await delay(10);assert.equal(f.turns.length,1);
+  await f.transport.webhook(f.token,{bot_id:'bot_fixture',idempotency_key:'late-caption',trigger:'transcript.update',data:{speaker_uuid:'participant',timestamp_ms:f.now(),transcription:{transcript:'What does that payment change mean, Cleo?'}}});
+  await delay(120);assert.equal(f.turns.length,1);assert.equal(f.inputs.length,1);
+ }finally{await f.close();}
+});
 test('sharing token survives notes, human interruption and navigation; stop revokes immediately',async()=>{
  const f=await transportFixture();try{
   f.sessions.control(f.binding,f.event('share your screen'));await delay(10);

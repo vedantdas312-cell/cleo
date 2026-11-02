@@ -1,0 +1,41 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {MeetingTranscriptGate, type MeetingTranscript} from '../src/meeting-transcript-gate.ts';
+
+test('direct turn wins over differently segmented captions without waiting for the fallback timer',t=>{
+  t.mock.timers.enable({apis:['setTimeout','Date'],now:10000});
+  const emitted:any[]=[];
+  const gate=new MeetingTranscriptGate((event,source)=>emitted.push({event,source}));
+  const caption=(id:string,text:string):MeetingTranscript=>({id,text,at:new Date().toISOString()});
+  gate.start('turn-one');gate.caption(caption('c1','Cleo, explain'));t.mock.timers.tick(1000);
+  gate.caption(caption('c2','the payment change.'));assert.equal(emitted.length,0);
+  gate.stop('turn-one');t.mock.timers.tick(600);
+  gate.direct('turn-one',caption('d1','Cleo, can you explain the change to payment?'));
+  assert.equal(emitted.length,1);assert.equal(emitted[0].source,'direct');
+  gate.caption(caption('c3','Explain the payment change'));t.mock.timers.tick(2000);
+  assert.equal(emitted.length,1,'late caption wording cannot restart the answer');
+  gate.start('turn-two');gate.stop('turn-two');gate.direct('turn-two',caption('d2','Cleo, can you explain the change to payment?'));
+  assert.equal(emitted.length,2,'a genuinely repeated question is still a new turn');gate.close();
+});
+
+test('missing direct transcription uses captions once; late transcription cannot restart it',t=>{
+  t.mock.timers.enable({apis:['setTimeout','Date'],now:10000});
+  const emitted:any[]=[];const gate=new MeetingTranscriptGate((event,source)=>emitted.push({event,source}));
+  const event=(id:string,text:string)=>({id,text,at:new Date().toISOString()});
+  gate.start('one');gate.caption(event('c1','Cleo, explain'));gate.caption(event('c2','the saved change.'));gate.stop('one');
+  t.mock.timers.tick(1499);assert.equal(emitted.length,0);t.mock.timers.tick(1);
+  assert.equal(emitted.length,1);assert.equal(emitted[0].source,'caption');assert.equal(emitted[0].event.text,'Cleo, explain the saved change.');
+  gate.direct('one',event('d1','Cleo, explain the saved edit.'));assert.equal(emitted.length,1);gate.close();
+});
+
+test('new room speech supersedes old work, and a lost audio stream retains caption fallback',t=>{
+  t.mock.timers.enable({apis:['setTimeout','Date'],now:10000});
+  const emitted:any[]=[];const gate=new MeetingTranscriptGate((event,source)=>emitted.push({event,source}));
+  const event={id:'c1',text:'Old question',at:new Date().toISOString()};
+  assert.equal(gate.caption(event),false,'caption-only connection has its normal path');
+  gate.start('one');gate.caption(event);gate.stop('one');gate.start('two');
+  gate.direct('one',{...event,id:'d1'});t.mock.timers.tick(2000);assert.equal(emitted.length,0);
+  assert.equal(gate.caption(event),true,'delayed old caption cannot become the new turn');
+  t.mock.timers.tick(30000);assert.equal(gate.caption({...event,at:new Date().toISOString()}),false);
+  gate.close();assert.equal(gate.caption(event),false);
+});
