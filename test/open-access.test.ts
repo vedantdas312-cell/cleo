@@ -13,7 +13,7 @@ import {MatterContext} from '../src/matter-context.ts';
 import {MeetingSessions} from '../src/meeting-session.ts';
 import {MeetingTransport} from '../src/meeting-transport.ts';
 import {MeetingRoutes} from '../src/meeting-routes.ts';
-import {MeetingCoaching} from '../src/meeting-coaching.ts';
+import {MeetingIntelligence} from '../src/meeting-intelligence.ts';
 import {KeikiPrivateMessenger} from '../src/keiki.mjs';
 import {Attendee} from '../src/attendee.ts';
 import {matterNamespace} from '../src/supermemory.ts';
@@ -53,7 +53,7 @@ test('first-contact users get isolated contracts, memory, meetings and private r
     }:{'x-orchid-api-key':config.webhookKey})}});
   };
   const ok=async(response:Response)=>{const body=await response.json();assert.equal(response.status,200,JSON.stringify(body));return body;};
-  let coaching:MeetingCoaching|undefined;
+  let intelligence:MeetingIntelligence|undefined;
   try {
     const owners=phones.map(phone=>workflow.ownerForSender(phone));
     const raw=JSON.stringify({agent:{id:identity.agentId},sender:{channel:'photon',teamId:identity.line,
@@ -125,12 +125,16 @@ test('first-contact users get isolated contracts, memory, meetings and private r
         const body=JSON.parse(String(init?.body));deliveries.push(body);
         return Response.json({ok:true,conversations:1,results:[{phone:body.phone,outcome:'queued'}]});
       }});
-    coaching=new MeetingCoaching(sessions,{matter,messenger,planner:{ask:async input=>{
-      const i=owners.indexOf(input.scope.userId);assert.ok(i>=0);
-      assert.match(input.text,new RegExp('PRIVATE_USER_'+i));assert.doesNotMatch(input.text,new RegExp('PRIVATE_USER_'+(1-i)));
-      return {text:'PRIVATE_USER_'+i+' suggestion',useful:true};
-    }}});
-    await Promise.all(meetings.map(m=>coaching!.onTranscript(m,{id:'same-caption',text:'What notice period would you accept?',at:new Date().toISOString()})));
+    intelligence=new MeetingIntelligence(sessions,async (_policy,input:any)=>{
+      const text=JSON.stringify(input),i=text.includes('PRIVATE_USER_0')?0:1;
+      assert.match(text,new RegExp('PRIVATE_USER_'+i));assert.doesNotMatch(text,new RegExp('PRIVATE_USER_'+(1-i)));
+      return JSON.stringify({text:'PRIVATE_USER_'+i+' suggestion'});
+    },matter);
+    await Promise.all(meetings.map(async m=>{
+      sessions.transcript(m,{id:'same-caption',text:'What notice period would you accept?',at:new Date().toISOString()});
+      const text=await intelligence!.remind(m,new AbortController().signal);
+      await messenger.send({owner:m.owner,text});
+    }));
     assert.equal(deliveries.length,2);
     for(let i=0;i<2;i++)assert.match(deliveries.find(d=>d.phone===phones[i]).text,new RegExp('PRIVATE_USER_'+i));
     assert.equal((await messenger.send({owner:'unregistered',text:'private'})).status,'not_configured');
@@ -138,7 +142,7 @@ test('first-contact users get isolated contracts, memory, meetings and private r
     await ok(await post('meeting_control',0,{}, {channel:{...context(0).channel as object,messageId:'quiet',inboundText:'quiet'}}));
     assert.equal(sessions.get(meetings[1]).share,true,'another user’s controls do not revoke this share');
   } finally {
-    coaching?.close();await transport.close();server.closeAllConnections();await new Promise<void>(r=>server.close(()=>r()));
+    intelligence?.close();await transport.close();server.closeAllConnections();await new Promise<void>(r=>server.close(()=>r()));
     sessions.close();matter.close();store.db.close();rmSync(dir,{recursive:true,force:true});
   }
 });

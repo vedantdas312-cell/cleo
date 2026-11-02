@@ -155,7 +155,7 @@ export class MeetingRoutes {
       if(googleDocument)this.transport.sessions.bindGoogleDocument(session,googleDocument);
       const result = await this.transport.join(session);
       return { ...result, source_id: session.sourceId, output_id:outputId, saved_redlines:document.redlines.length, presentation:'saved_contract_view', instruction: meetingCommandHelp(),
-        private_coaching: 'Provider captions are sent to private coaching; any iMessage notice delivery must be checked separately.' };
+        meeting_context: 'Cleo listens for meeting context. Text questions receive private answers; ordinary guidance applies at a natural sentence boundary.' };
     }
     const session = this.transport.sessions.active(owner);
     if (!session) {

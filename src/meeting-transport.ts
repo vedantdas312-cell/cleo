@@ -11,7 +11,7 @@ import type {MeetingPresenter} from './meeting-computer.ts';
 import {presentationLocation} from './meeting-presentation-model.ts';
 import {readableDiff} from './docx.ts';
 import type {MeetingIntent,MeetingIntentInput} from './meeting-intent.ts';
-import type {PrivateMessenger} from './meeting-coaching.ts';
+type PrivateMessenger = {send:(input:{owner:string;text:string;signal?:AbortSignal})=>Promise<{status:string}>};
 import {DocumentError} from './docx.ts';
 
 const hash = (token: string) => createHash('sha256').update(token).digest('hex');
@@ -58,7 +58,7 @@ export class MeetingTransport {
   private reminders=new Map<string,AbortController>();
   private presentationReady=new Map<string,string|null>();
   private presentationErrors=new Set<string>();
-  private steeringCache=new Map<string,{revision:number;value:PrivateSteering;focusConsumed?:boolean}>();
+  private steeringCache=new Map<string,{revision:number;context:string;value:PrivateSteering;focusConsumed?:boolean}>();
   private navigationRevision=new Map<string,number>();
   private steeringWork=new Map<string,AbortController>();
   private audioBacklog=new Map<string,Buffer[]>();
@@ -78,7 +78,7 @@ export class MeetingTransport {
       CREATE TABLE IF NOT EXISTS meeting_provider_events(id TEXT PRIMARY KEY,session TEXT NOT NULL,fingerprint TEXT NOT NULL);`);
     this.removeListener = sessions.onRevoke((binding,scopes) => {
       this.cancel(binding,scopes);
-      if(scopes.includes('coaching')&&this.sessions.get(binding).status==='active')this.refreshSteering(binding);
+      if(scopes.includes('guidance')&&this.sessions.get(binding).status==='active')this.refreshSteering(binding);
       if(scopes.some(scope=>['share','presentation','end'].includes(scope)))void this.reconcile(binding).catch(() => {this.diagnose(binding,'presentation_reconcile_failed');});
     });
   }
@@ -89,12 +89,12 @@ export class MeetingTransport {
 
   private refreshSteering(binding:MeetingBinding){
     if(this.closed||!this.options.intelligence?.steer)return;
-    const id=binding.sessionId,session=this.sessions.get(binding),revision=session.coachingRevision,navigationAtStart=this.navigationRevision.get(id)??0;
+    const id=binding.sessionId,session=this.sessions.get(binding),revision=session.guidanceRevision,context=JSON.stringify(this.sessions.recentTranscript(binding)),previous=this.steeringCache.get(id),navigationAtStart=this.navigationRevision.get(id)??0;
     this.steeringWork.get(id)?.abort();const controller=new AbortController();this.steeringWork.set(id,controller);this.steeringCache.delete(id);
     void this.options.intelligence.steer(binding,AbortSignal.any([controller.signal,AbortSignal.timeout(20000)])).then(value=>{
-      if(controller.signal.aborted||this.closed||this.sessions.get(binding).status!=='active'||this.sessions.get(binding).coachingRevision!==revision)return;
+      if(controller.signal.aborted||this.closed||this.sessions.get(binding).status!=='active'||this.sessions.get(binding).guidanceRevision!==revision||JSON.stringify(this.sessions.recentTranscript(binding))!==context)return;
       const safe=validatePrivateSteering(value,this.sessions.publicView(binding).redlines.map(r=>r.id));
-      this.steeringCache.set(id,{revision,value:safe,focusConsumed:safe.action==='focus'&&(this.navigationRevision.get(id)??0)>navigationAtStart});this.diagnose(binding,'meeting_private_steering_ready');
+      this.steeringCache.set(id,{revision,context,value:safe,focusConsumed:safe.action==='focus'&&((this.navigationRevision.get(id)??0)>navigationAtStart||(previous?.revision===revision&&previous.focusConsumed))});this.diagnose(binding,'meeting_private_steering_ready');
     }).catch(()=>{this.diagnose(binding,'meeting_private_steering_unavailable');}).finally(()=>{if(this.steeringWork.get(id)===controller)this.steeringWork.delete(id);});
   }
   private row(session: string) { return this.db.prepare('SELECT * FROM meeting_transport WHERE session=?').get(session) as Row | undefined; }
@@ -157,7 +157,7 @@ export class MeetingTransport {
       presentation_status:this.presentationErrors.has(s.sessionId)?'unavailable':this.sharesHas(s.sessionId)?'ready_for_provider':'off_or_preparing',
       natural_language_controls:!!this.options.intent,room_voice_controls:!!this.options.intent,
       request_understanding:this.intentErrors.has(s.sessionId)?'unavailable':this.intents.has(s.sessionId)?'processing':'ready',
-      sharing_generation:s.shareRevision,speech_revision:s.speechRevision,coaching_revision:s.coachingRevision,takeover:s.takeover,paused:s.paused,
+      sharing_generation:s.shareRevision,speech_revision:s.speechRevision,guidance_revision:s.guidanceRevision,takeover:s.takeover,paused:s.paused,
       diagnostics:this.trace.get(s.sessionId)??[],
       walkthrough:this.walkthroughs.has(s.sessionId)?'running_or_waiting_for_audio':'off' };
   }
@@ -227,13 +227,13 @@ export class MeetingTransport {
       }
     }finally{if(this.walkthroughs.get(id)===run)this.walkthroughs.delete(id);}
   }
-  private cancel(binding: MeetingBinding,scopes:MeetingScope[]=['speech','share','coaching','end']) {
+  private cancel(binding: MeetingBinding,scopes:MeetingScope[]=['speech','share','guidance','end']) {
     const id=binding.sessionId;
     if(scopes.includes('speech')||scopes.includes('end')){
       this.roomWaiting.delete(id);this.walkthroughs.delete(id);
       this.negotiations.get(id)?.abort();this.voices.get(id)?.cancel();
     }
-    if(scopes.includes('coaching')||scopes.includes('end'))this.reminders.get(id)?.abort();
+    if(scopes.includes('guidance')||scopes.includes('end'))this.reminders.get(id)?.abort();
     if(scopes.includes('end')){this.audioBacklog.delete(id);this.steeringWork.get(id)?.abort();this.steeringCache.delete(id);this.intents.get(id)?.controller.abort();this.options.intent?.close?.(id);}
     if(scopes.includes('share')||scopes.includes('end')) {
       for(const [token,share] of this.shares)if(share.binding.sessionId===id)this.shares.delete(token);
@@ -335,9 +335,20 @@ export class MeetingTransport {
     // Connection setup can yield while someone starts speaking. Discard this
     // prepared turn instead of playing over them or replaying it later.
     if(!voice||!this.valid(prepared.lease)||this.roomSpeakers.get(binding.sessionId)?.size)return false;
-    const sent=await voice.speak(prepared.text,prepared.lease);
-    if(sent&&this.valid(prepared.lease)){this.sessions.recordPublicSpeech(binding,prepared.text);}
-    return sent;
+    const sentences=[...new Intl.Segmenter('en',{granularity:'sentence'}).segment(prepared.text)].map(part=>part.segment.trim()).filter(Boolean);
+    for(const sentence of sentences){
+      if(!this.valid(prepared.lease)||this.roomSpeakers.get(binding.sessionId)?.size)return false;
+      const revision=this.sessions.get(binding).guidanceRevision;
+      if(!await voice.speak(sentence,prepared.lease))return false;
+      if(!this.valid(prepared.lease))return false;
+      this.sessions.recordPublicSpeech(binding,sentence);
+      const next=this.steeringCache.get(binding.sessionId);
+      if(next&&next.revision!==revision&&next.revision===this.sessions.get(binding).guidanceRevision&&next.context===JSON.stringify(this.sessions.recentTranscript(binding))&&next.value.action!=='none'){
+        if(next.value.action==='yield')return true;
+        return this.respond(binding,'conversation',true);
+      }
+    }
+    return true;
   }
   private flushRoom(binding:MeetingBinding){
     const id=binding.sessionId;if(this.roomSpeakers.get(id)?.size)return;
@@ -348,7 +359,7 @@ export class MeetingTransport {
     if(this.roomSpeakers.get(binding.sessionId)?.size){this.roomWaiting.set(binding.sessionId,{revision:this.sessions.get(binding).speechRevision,work});return;}
     void work().catch(()=>{});
   }
-  async respond(binding: MeetingBinding, mode:'conversation'|'walkthrough'|'greeting'='conversation') {
+  async respond(binding: MeetingBinding, mode:'conversation'|'walkthrough'|'greeting'='conversation', continuation=false) {
     const id=binding.sessionId,session=this.sessions.get(binding);
     if(this.closed||!session.speak||session.paused)return false;
     if(this.roomSpeakers.get(id)?.size){this.afterRoomTurn(binding,()=>this.respond(binding,mode));return false;}
@@ -359,31 +370,42 @@ export class MeetingTransport {
     const voiceTurn=Symbol();this.pendingVoice.set(id,voiceTurn);
     try{
       if(typeof voice.respond!=='function'){this.diagnose(binding,'meeting_voice_direct_path_unavailable');return false;}
-      let view=this.sessions.publicView(binding);const cached=this.steeringCache.get(id);
-      const steering=cached?.revision===session.coachingRevision?cached.value:undefined;
-      if(steering?.action==='yield'&&mode!=='greeting'){this.sessions.resolveControl(binding,this.sessions.get(binding).revision,{action:'quiet'});return false;}
-      const safe:SafeMeetingSteering={direction:steering?.action==='ask'||steering?.action==='clarify'?'clarify':steering?.action==='push_back'?'push_back':steering?.action==='defer'?'defer':'explain',allowProposals:false};
-      // A private focus is a one-shot public selection, never a voice-only
-      // override. Explicit explanation/navigation/walkthrough keeps its target.
-      if(mode==='conversation'&&cached&&!cached.focusConsumed&&steering?.action==='focus'&&view.redlines.some(r=>r.id===steering.redlineId)){
-        cached.focusConsumed=true;
-        this.sessions.resolveControl(binding,this.sessions.get(binding).revision,{action:'select',redlineId:steering.redlineId});
-        view=this.sessions.publicView(binding);
+      let sent=false;
+      // Each direct response is one complete sentence. A new owner direction
+      // can change the following sentence without cancelling audible PCM.
+      for(let sentence=0;sentence<3;sentence++) {
+        if(!this.valid(lease)||this.roomSpeakers.get(id)?.size)return sent;
+        let view=this.sessions.publicView(binding);const cached=this.steeringCache.get(id);
+        const currentRevision=this.sessions.get(binding).guidanceRevision;
+        const steering=cached?.revision===currentRevision&&cached.context===JSON.stringify(this.sessions.recentTranscript(binding))?cached.value:undefined;
+        if(steering?.action==='yield'&&mode!=='greeting')return sent;
+        const safe:SafeMeetingSteering={direction:steering?.action==='ask'||steering?.action==='clarify'?'clarify':steering?.action==='push_back'?'push_back':steering?.action==='defer'?'defer':'explain',allowProposals:false};
+        if(mode==='conversation'&&cached&&!cached.focusConsumed&&steering?.action==='focus'&&view.redlines.some(r=>r.id===steering.redlineId)){
+          cached.focusConsumed=true;
+          this.sessions.resolveControl(binding,this.sessions.get(binding).revision,{action:'select',redlineId:steering.redlineId});
+          view=this.sessions.publicView(binding);
+        }
+        const appliedRevision=currentRevision;
+        const completed=await voice.respond({document:view,dialogue:this.sessions.recentTranscript(binding),previousSpeech:this.sessions.publicUtterances(binding),selectedRedlineId:view.selectedRedlineId,mode,continuation:continuation||sentence>0,steering:this.options.steering?.(binding)??safe},lease);
+        if(!completed)return false;
+        sent=true;
+        const next=this.steeringCache.get(id);
+        if(mode==='greeting'||!next||next.revision===appliedRevision||next.revision!==this.sessions.get(binding).guidanceRevision||next.context!==JSON.stringify(this.sessions.recentTranscript(binding))||next.value.action==='none')break;
       }
-      const selected=view.selectedRedlineId;
-      return await voice.respond({document:view,dialogue:this.sessions.recentTranscript(binding),previousSpeech:this.sessions.publicUtterances(binding),selectedRedlineId:selected,mode,steering:this.options.steering?.(binding)??safe},lease);
+      return sent;
     }finally{if(this.pendingVoice.get(id)===voiceTurn)this.pendingVoice.delete(id);}
   }
   private async propose(binding:MeetingBinding){
     if(!this.options.intelligence?.reply||!this.sockets.has(binding.sessionId))return false;
-    const id=binding.sessionId,controller=new AbortController(),revision=this.sessions.get(binding).coachingRevision,voiceTurn=Symbol();
+    const id=binding.sessionId,controller=new AbortController(),revision=this.sessions.get(binding).guidanceRevision,voiceTurn=Symbol();
     this.negotiations.get(id)?.abort();this.negotiations.set(id,controller);this.diagnose(binding,'meeting_proposal_private_review');
     try{
       // The candidate is generated exclusively from public evidence. reply's
       // private director reviews it BEFORE the compatibility script can play.
       const candidate=await this.options.intelligence.reply(binding,controller.signal);
-      if(!candidate||controller.signal.aborted||this.roomSpeakers.get(id)?.size||revision!==this.sessions.get(binding).coachingRevision||!this.valid(candidate.lease))return false;
-      candidate.lease.coachingRevision=revision;
+      if(!candidate||controller.signal.aborted||this.roomSpeakers.get(id)?.size||revision!==this.sessions.get(binding).guidanceRevision||!this.valid(candidate.lease))return false;
+      // Review is checked before playback. Later ordinary guidance must not
+      // invalidate the active sentence; stops still revoke its speech lease.
       this.pendingVoice.set(id,voiceTurn);return await this.speak(binding,candidate);
     }finally{if(this.pendingVoice.get(id)===voiceTurn)this.pendingVoice.delete(id);if(this.negotiations.get(id)===controller)this.negotiations.delete(id);}
   }
@@ -498,8 +520,8 @@ export class MeetingTransport {
     if(counterpart)return;
     this.roomClock.set(binding.sessionId,Math.max(Date.parse(event.at),this.roomClock.get(binding.sessionId)??0));
     this.interruptRoom(binding);
-    this.sessions.transcript(binding,event);this.diagnose(binding,source==='direct'?'meeting_transcript_direct':'meeting_transcript_caption_fallback');
-    // Accepted private tasks survive voice interruptions and run independently.
+    this.sessions.transcript(binding,event);this.refreshSteering(binding);this.diagnose(binding,source==='direct'?'meeting_transcript_direct':'meeting_transcript_caption_fallback');
+    // Keep optional context enrichment independent of public speech; no automatic private notices.
     void this.options.onTranscript?.(binding,event).catch(()=>{});
     await this.roomRequest(binding,event);
   }
@@ -521,7 +543,7 @@ export class MeetingTransport {
         if(this.intents.get(binding.sessionId)?.controller===controller)this.intents.delete(binding.sessionId);
         const result=this.sessions.resolveControl(binding,revision,intent.command);
         const response=await this.finishControl(binding,result);
-        if(response.private_reminder&&this.options.messenger&&this.sessions.get(binding).coachingRevision===result.session.coachingRevision&&this.sessions.get(binding).status==='active') {
+        if(response.private_reminder&&this.options.messenger&&this.sessions.get(binding).guidanceRevision===result.session.guidanceRevision&&this.sessions.get(binding).status==='active') {
           const id='reminder-'+hash(event.id);if(this.sessions.claimDelivery(binding,id)) {
             const delivery=await this.options.messenger.send({owner:binding.owner,text:'Private meeting reminder: '+response.private_reminder});
             this.sessions.deliveryStatus(binding,id,delivery.status);

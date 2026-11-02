@@ -47,16 +47,16 @@ test('voice reports direct transcription, cancels on human VAD and caps queued a
  assert.equal(starts,1);assert.deepEqual(transcripts,[{id:'turn',text:'Hello Cleo'}]);voice.close();
 });
 function store(){let now=Date.now();const sessions=new MeetingSessions(':memory:',{now:()=>now});const binding=sessions.create({owner:'owner',sourceId:'saved',meetingUrl:'https://meet.google.com/abc-defg-hij',publicDocument:doc});const event=(text:string):OwnerMeetingEvent=>({id:'event-'+(++now),owner:'owner',text,at:new Date(now).toISOString(),channel:'imessage',isDirect:true});return {sessions,binding,event,now:()=>now,advance:(n:number)=>{now+=n;}};}
-test('speech, sharing and coaching have independent revisions; screen leases last five seconds',()=>{
+test('speech, sharing and private guidance have independent revisions; screen leases last five seconds',()=>{
  const f=store(),{sessions:s,binding:b}=f;s.control(b,f.event('take over and share your screen'));const speech=s.lease(b,'speak'),share=s.lease(b,'share'),rev=s.get(b);
- assert.equal(share.expiresAt-f.now(),5000);s.control(b,f.event('Keep this private.'));assert.equal(s.assertLease(speech),true);assert.equal(s.assertLease(share),true);assert.equal(s.get(b).coachingRevision,rev.coachingRevision+1);
- s.interruptSpeech(b);assert.throws(()=>s.assertLease(speech));assert.equal(s.assertLease(share),true);assert.equal(s.get(b).takeover,true);assert.equal(s.get(b).coachingRevision,rev.coachingRevision+1);
+ assert.equal(share.expiresAt-f.now(),5000);s.control(b,f.event('Keep this private.'));assert.equal(s.assertLease(speech),true);assert.equal(s.assertLease(share),true);assert.equal(s.get(b).guidanceRevision,rev.guidanceRevision+1);
+ s.interruptSpeech(b);assert.throws(()=>s.assertLease(speech));assert.equal(s.assertLease(share),true);assert.equal(s.get(b).takeover,true);assert.equal(s.get(b).guidanceRevision,rev.guidanceRevision+1);
  s.control(b,f.event('wait'));assert.equal(s.get(b).paused,true);assert.equal(s.get(b).takeover,false);assert.equal(s.assertLease(share),true);
  s.control(b,f.event('speak'));const next=s.lease(b,'speak');s.control(b,f.event('stop sharing'));assert.equal(s.assertLease(next),true);assert.throws(()=>s.assertLease(share));s.close();
 });
 async function transportFixture(options:Record<string,any>={}){
  const f=store(),calls:any[]=[],turns:any[]=[],inputs:any[]=[],scripts:string[]=[];let voiceOptions:any;
- class Voice {constructor(opts:any){voiceOptions=opts;}async connect(){}receiveAudio(){}cancel(){}close(){}async respond(turn:any){turns.push(turn);return true;}async speak(text:string){scripts.push(text);return true;}}
+ class Voice {constructor(opts:any){voiceOptions=opts;}async connect(){}receiveAudio(){}cancel(){options.onCancel?.();}close(){}async respond(turn:any){turns.push(turn);if(options.onRespond)return options.onRespond(turn);return true;}async speak(text:string){scripts.push(text);if(options.onSpeak)return options.onSpeak(text);return true;}}
  const attendee=new Attendee('fixture',(async(url:any,init:any)=>{const body=init?.body?JSON.parse(init.body):undefined;calls.push(body);if(body?.screenshare_url&&options.beforeShareResponse)await options.beforeShareResponse();return new Response(String(url).endsWith('/bots')?JSON.stringify({id:'bot_fixture',state:'joining'}):null);}) as typeof fetch);
  const transport=new MeetingTransport(f.sessions,{path:':memory:',publicUrl:'https://cleo.example',attendee,openaiKey:'fixture',Voice:Voice as any,now:f.now,captionFallbackMs:30,intent:{resolve:async(input:any)=>{inputs.push(input);return {addressed:!input.text.includes('weather'),command:{action:input.text.includes('take over')?'takeover':'speak'}};}},...options,...(options.intelligenceFactory?{intelligence:options.intelligenceFactory(f.sessions)}:{})});
  const server=createServer();transport.attach(server);server.listen(0,'127.0.0.1');await once(server,'listening');await transport.join(f.binding);
@@ -100,7 +100,7 @@ test('wired private planner applies only bounded steering on the next turn and p
   await f.transport.control(f.binding,f.event('PRIVATE_SENTINEL hold firm'));await delay(10);
   await f.transport.control(f.binding,f.event('Please say hello to everyone; PRIVATE_SENTINEL stays private.'));await delay(10);
   assert.equal(f.turns.at(-1).mode,'greeting');assert.equal(f.scripts.length,0);assert.doesNotMatch(JSON.stringify(f.turns),/PRIVATE_SENTINEL/);
-  f.voice().onTranscript({id:'question',text:'What does the saved payment wording mean?'});await delay(10);assert.equal(f.turns.at(-1).steering.direction,'push_back');
+  f.voice().onTranscript({id:'question',text:'What does the saved payment wording mean?'});await delay(10);assert.equal(f.turns.at(-1).steering.direction,'explain','old guidance waits for context revalidation');await f.transport.respond(f.binding);assert.equal(f.turns.at(-1).steering.direction,'push_back');
  }finally{await f.close();}
 });
 test('wired substantive proposal generates only from public context and waits for private approval before script playback',async()=>{
@@ -131,7 +131,7 @@ test('human speech cancels an unfinished proposal without revoking sharing or pr
    if(source==='vad')f.voice().onSpeechStart();
    else await f.transport.webhook(f.token,{bot_id:'bot_fixture',idempotency_key:'person-start',trigger:'participant_events.speech_start_stop',data:{participant_uuid:'participant',event_type:'speech_start',timestamp_ms:f.now()}});
    assert.equal(signal.aborted,true,`${source} must cancel proposal generation before audio exists`);
-   assert.equal(f.sessions.get(f.binding).coachingRevision,previous.coachingRevision);
+   assert.equal(f.sessions.get(f.binding).guidanceRevision,previous.guidanceRevision);
    assert.equal(f.sessions.get(f.binding).shareRevision,previous.shareRevision);assert.ok(f.transport.presentation(token));
    if(source==='vad')f.voice().onSpeechStop();
    else await f.transport.webhook(f.token,{bot_id:'bot_fixture',idempotency_key:'person-stop',trigger:'participant_events.speech_start_stop',data:{participant_uuid:'participant',event_type:'speech_stop',timestamp_ms:f.now()}});
@@ -234,6 +234,7 @@ test('private focus selects the same saved redline for speech and the existing s
   f.sessions.control(f.binding,f.event('share your screen'));await delay(10);
   const token=new URL(f.calls.find(c=>c?.screenshare_url).screenshare_url).hash.slice(1);
   f.voice().onTranscript({id:'focus-question',text:'What should we discuss next?'});await delay(10);
+  await f.transport.respond(f.binding);
   assert.equal(f.turns.at(-1).selectedRedlineId,'r2');assert.equal(f.transport.presentation(token)?.selectedRedlineId,'r2');assert.equal(f.calls.filter(c=>c?.screenshare_url).length,1);
   // Once applied, the same private directive cannot drag a later selection back.
   f.sessions.control(f.binding,f.event('previous redline'));
@@ -278,5 +279,79 @@ test('presentation frames reject mismatched expected selection both before and a
   f.sessions.control(f.binding,f.event('next redline'));await delay(10);release({imageB64:'/9j/',mimeType:'image/jpeg'});
   assert.equal(await pending,undefined,'r1 request must not receive a later r2 image');
   const current=f.transport.presentationFrame(token,'r2');release({imageB64:'/9j/',mimeType:'image/jpeg'});assert.ok(await current);
+ }finally{await f.close();}
+});
+
+
+test('owner steering waits for the current sentence, then continues without cancellation or private words',async()=>{
+ let finish!:(ok:boolean)=>void,cancels=0;
+ const f=await transportFixture({onCancel:()=>{cancels++;},onRespond:async(turn:any)=>turn.continuation?true:new Promise<boolean>(r=>finish=r),
+  intelligenceFactory:(sessions:MeetingSessions)=>new MeetingIntelligence(sessions,async()=>'{"action":"push_back"}'),
+  intent:{resolve:async(input:any)=>({addressed:true,command:{action:input.channel==='imessage'?'note':'speak'}})}});
+ try{
+  f.voice().onTranscript({id:'public-question',text:'Cleo, what does the payment change mean?'});await delay(10);
+  assert.equal(f.turns.length,1);const before=cancels;
+  await f.transport.control(f.binding,f.event('PRIVATE_SENTINEL push harder on this'));await delay(10);
+  assert.equal(cancels,before);assert.equal(f.turns.length,1,'no restart during the current sentence');
+  finish(true);await delay(10);
+  assert.equal(f.turns.length,2);assert.equal(f.turns[1].continuation,true);assert.equal(f.turns[1].steering.direction,'push_back');
+  assert.equal(cancels,before);assert.doesNotMatch(JSON.stringify(f.turns),/PRIVATE_SENTINEL/);
+ }finally{await f.close();}
+});
+
+test('private text question answers from call context without cancelling or extending public speech',async()=>{
+ let finish!:(ok:boolean)=>void,cancels=0,privateInput:any;
+ const f=await transportFixture({onCancel:()=>{cancels++;},onRespond:async()=>new Promise<boolean>(r=>finish=r),
+  intelligenceFactory:(sessions:MeetingSessions)=>new MeetingIntelligence(sessions,async(policy,input)=>{
+   if(policy.startsWith('Privately direct'))return '{"action":"none"}';privateInput=input;return '{"text":"Ask why they need sixty days."}';
+  }),intent:{resolve:async(input:any)=>({addressed:true,command:{action:input.channel==='imessage'?'remind':'speak'}})}});
+ try{
+  f.voice().onTranscript({id:'public-context',text:'We need sixty days for payment, Cleo.'});await delay(10);const before=cancels;
+  const reply=await f.transport.control(f.binding,f.event('What should I say next?'));
+  assert.ok('private_reminder' in reply);assert.equal(reply.private_reminder,'Ask why they need sixty days.');assert.equal(reply.reminder_audience,'owner_imessage_only');
+  assert.deepEqual(privateInput.public_transcript,['We need sixty days for payment, Cleo.']);assert.match(JSON.stringify(privateInput.latest_owner_notes),/What should I say next/);
+  assert.equal(cancels,before);finish(true);await delay(10);assert.equal(f.turns.length,1);
+ }finally{await f.close();}
+});
+
+test('explicit stop cancels immediately and prevents sentence continuation',async()=>{
+ let finish!:(ok:boolean)=>void,cancels=0;
+ const f=await transportFixture({onCancel:()=>{cancels++;},onRespond:async()=>new Promise<boolean>(r=>finish=r)});
+ try{
+  f.voice().onTranscript({id:'q',text:'Cleo, explain payment.'});await delay(10);const before=cancels;
+  await f.transport.control(f.binding,f.event('stop speaking'));assert.ok(cancels>before);finish(true);await delay(10);
+  assert.equal(f.turns.length,1);assert.equal(f.sessions.get(f.binding).speak,false);
+ }finally{await f.close();}
+});
+
+test('caption context alone never generates unsolicited private messages',async()=>{
+ let sends=0;const f=await transportFixture({messenger:{send:async()=>{sends++;return {status:'queued'};}},intent:{resolve:async()=>({addressed:false,command:{action:'note'}})}});
+ try{f.voice().onTranscript({id:'context',text:'Would sixty days work for payment?'});await delay(10);assert.equal(sends,0);assert.deepEqual(f.sessions.recentTranscript(f.binding),['Would sixty days work for payment?']);}
+ finally{await f.close();}
+});
+
+
+test('reviewed proposal finishes its sentence before adopting new guidance',async()=>{
+ let finish!:(ok:boolean)=>void,cancels=0;
+ const f=await transportFixture({onCancel:()=>{cancels++;},onSpeak:async()=>new Promise<boolean>(r=>finish=r),
+  intelligenceFactory:(sessions:MeetingSessions)=>({steer:async()=>({action:'push_back'}),reply:async()=>({text:'Consider forty-five days. This is a provisional suggestion.',lease:sessions.lease(sessions.active('owner')!,'speak')})}),
+  intent:{resolve:async(input:any)=>({addressed:true,command:{action:input.channel==='imessage'?'note':'propose'}})}});
+ try{
+  f.voice().onTranscript({id:'proposal',text:'Cleo, could you suggest a counteroffer?'});await delay(10);assert.equal(f.scripts.length,1);const before=cancels;
+  await f.transport.control(f.binding,f.event('Push harder on this'));await delay(10);assert.equal(cancels,before);
+  finish(true);await delay(10);assert.equal(f.scripts.length,1);assert.equal(f.turns.length,1);assert.equal(f.turns[0].continuation,true);assert.equal(f.turns[0].steering.direction,'push_back');
+ }finally{await f.close();}
+});
+
+test('late steering for an old topic is discarded after the room moves on',async()=>{
+ let release!:(value:any)=>void,calls=0;
+ const f=await transportFixture({intelligence:{reply:async()=>undefined,steer:async()=>{
+  calls++;if(calls===2)return new Promise(r=>release=r);return {action:'none'};
+ }},intent:{resolve:async(input:any)=>({addressed:input.channel==='imessage',command:{action:'note'}})}});
+ try{
+  f.sessions.control(f.binding,f.event('Push harder on payment'));await delay(10);assert.ok(release);
+  f.voice().onTranscript({id:'new-topic',text:'Payment is settled for now; let us discuss notice.'});await delay(10);
+  release({action:'push_back'});await delay(10);f.sessions.control(f.binding,f.event('speak'));
+  await f.transport.respond(f.binding);assert.equal(f.turns.at(-1).steering.direction,'explain');
  }finally{await f.close();}
 });
