@@ -36,6 +36,7 @@ export interface FooterColumn {
 }
 
 export interface HalftoneWordmarkFooterProps {
+  as?: "header" | "footer"
   /** The giant word printed in dots. Lowercase reads best. */
   wordmark?: string
   /** Top-left studio line. */
@@ -180,6 +181,7 @@ const HWF_CSS = `
 `
 
 export default function HalftoneWordmarkFooter({
+  as: Root = "footer",
   wordmark = "halden",
   label = "Halden Studio",
   meta = "©2026 · Oslo / Lisbon",
@@ -452,7 +454,7 @@ export default function HalftoneWordmarkFooter({
   }
 
   return (
-    <footer
+    <Root
       ref={rootRef}
       className={"hwf-root " + className}
       style={
@@ -492,7 +494,7 @@ export default function HalftoneWordmarkFooter({
           </button>
         ) : null}
       </div>
-    </footer>
+    </Root>
   )
 }
 
