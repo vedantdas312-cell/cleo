@@ -69,6 +69,13 @@ try {
   assert.match(port, /^127\.0\.0\.1:\d+$/);
   base = `http://${port}`;
   await ready();
+  const homepage = await request('/');
+  assert.equal(homepage.status, 200, 'The built homepage must ship in the production image.');
+  const html = await homepage.text();
+  assert.match(html, /Text Cleo/);
+  const assets = [...html.matchAll(/(?:src|href)="(\/landing-assets\/[^"]+)"/g)];
+  assert.equal(assets.length, 2);
+  for (const [, path] of assets) assert.equal((await request(path)).status, 200, 'The homepage bundle must be available.');
   assert.equal((await request('/tools/create_legal_draft', { method: 'POST', body })).status, 401);
   const denied = await request('/tools/create_legal_draft', {
     method: 'POST', body: body.replace('+15555550100', '+15555550101'),

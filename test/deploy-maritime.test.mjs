@@ -52,7 +52,7 @@ test('an uncertain deployment submission is never retried', async () => {
   await assert.rejects(deploy(h.args), /Connection lost/);
   assert.equal(h.calls.filter(call => call.path === '/api/deploy').length, 1);
 });
-test('deployment ZIP includes only tracked backend inputs and the requested revision', async () => {
+test('deployment ZIP includes only tracked app inputs and the requested revision', async () => {
   const { sourceArchive } = await import('../scripts/deploy-maritime.mjs');
   const { execFileSync } = await import('node:child_process');
   const { default: JSZip } = await import('jszip');
@@ -63,5 +63,7 @@ test('deployment ZIP includes only tracked backend inputs and the requested revi
     assert.ok(!name.includes('.env') && !name.startsWith('.local/'));
   }
   assert.ok((await zip.file('Dockerfile').async('string')).endsWith(`ENV CLEO_BUILD_SHA=${head}\n`));
+  assert.ok(zip.file('web/index.html'));
+  assert.ok(zip.file('web/vite.config.ts'));
   await assert.rejects(sourceArchive('main'));
 });
