@@ -52,6 +52,18 @@ test('new users never inherit another user’s public-link permission',async()=>
   assert.equal(c.byDocument('original-user','doc1'),undefined);
  } finally {c.close();}
 });
+test('restricted review status requires checking actual permissions without changing them',async()=>{
+ const context=new MatterContext(':memory:');
+ try {
+  for(const [permissions,expected] of [[[{type:'user',role:'owner'}],'restricted'],[[{type:'anyone',role:'reader'}],'not_verified'],
+    [[{type:'domain',role:'reader'}],'not_verified'],[undefined,'not_verified']] as const){
+    const google=new GoogleRedline(async()=>'fake',context,async(_url,init)=>{
+      assert.equal(init?.method,'GET');return Response.json({permissions});
+    });
+    assert.equal((await google.sharedResult('saved-doc','new-user')).sharing,expected);
+  }
+ } finally {context.close();}
+});
 test('Docs export targets repeated phrases by paragraph, changes only differing words and verifies both views',async()=>{
  const bytes=await fixture(),c=new MatterContext(':memory:');c.register('u','s','Contract');
  const p=provider(),g=new GoogleRedline(async()=>'fake',c,p.fetchImpl,owner=>owner==='u');

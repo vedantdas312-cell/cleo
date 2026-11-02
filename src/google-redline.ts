@@ -107,17 +107,25 @@ export class GoogleRedline {
     }
   }
   async sharedResult(id: string, owner: string): Promise<GooglePublishResult> {
-    if (!this.allowPublicReview(owner)) return {...this.result(id),sharing:'restricted'};
     // Only verified, generated review copies reach this point. The user requested
     // anyone-with-link viewing; originals and private conversation are untouched.
     const endpoint = `https://www.googleapis.com/drive/v3/files/${id}/permissions`;
     const request = async (body?: unknown) => {
-      const response = await this.fetchImpl(endpoint+(body ? '?fields=id,type,role,allowFileDiscovery' : '?fields=permissions(id,type,role,allowFileDiscovery)'), {
+      const response = await this.fetchImpl(endpoint+(body ? '?fields=id,type,role,allowFileDiscovery' : '?fields=permissions(id,type,role,allowFileDiscovery),nextPageToken&pageSize=100'), {
         method:body ? 'POST':'GET',redirect:'error',signal:AbortSignal.timeout(15000),
         headers:{Authorization:`Bearer ${await this.token()}`,'Content-Type':'application/json'},...(body ? {body:JSON.stringify(body)} : {})});
       if (!response.ok) throw new Error('Sharing not verified.');
       return response.json();
     };
+    if (!this.allowPublicReview(owner)) {
+      // Never assume that a previously generated copy or an account's default
+      // permissions are private, and never widen permissions for a new user.
+      try {
+        const acl=await request();
+        const restricted=!acl.nextPageToken&&Array.isArray(acl.permissions)&&acl.permissions.every((p:any)=>p.type==='user'&&p.role==='owner');
+        return {...this.result(id),sharing:restricted?'restricted':'not_verified'};
+      } catch {return {...this.result(id),sharing:'not_verified'};}
+    }
     try {
       const before = await request();
       const anyone = before.permissions?.find((p:any)=>p.type==='anyone');
