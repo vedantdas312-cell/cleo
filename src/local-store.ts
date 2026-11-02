@@ -2,6 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { chmodSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import type { Store, Source, Output, Draft } from './store.ts';
+import type { Sender } from './keiki-sender.ts';
 // A local-only alternative to Postgres, using the same owner-scoped store contract.
 export class LocalStore implements Store {
   db: DatabaseSync;
@@ -9,6 +10,14 @@ export class LocalStore implements Store {
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
     this.db = new DatabaseSync(path); chmodSync(path,0o600);
     this.db.exec('PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; CREATE TABLE IF NOT EXISTS files(kind TEXT,owner TEXT,id TEXT,data TEXT,PRIMARY KEY(kind,owner,id));');
+    this.db.exec('CREATE TABLE IF NOT EXISTS senders(owner TEXT,agent TEXT,line TEXT,phone TEXT,PRIMARY KEY(owner,agent,line),UNIQUE(phone,agent,line));');
+  }
+  async saveSender(s: Sender) {
+    this.db.prepare('INSERT OR IGNORE INTO senders VALUES(?,?,?,?)').run(s.owner,s.agentId,s.line,s.phone);
+    if (await this.getSender(s.owner,s.agentId,s.line) !== s.phone) throw new Error('Sender binding conflict.');
+  }
+  async getSender(owner: string, agentId: string, line: string): Promise<string | undefined> {
+    return this.db.prepare('SELECT phone FROM senders WHERE owner=? AND agent=? AND line=?').get(owner,agentId,line)?.phone as string | undefined;
   }
   async put(kind: string, value: Source) {
     this.db.prepare('INSERT INTO files VALUES(?,?,?,?) ON CONFLICT DO NOTHING').run(kind,value.owner,value.id,JSON.stringify(value));

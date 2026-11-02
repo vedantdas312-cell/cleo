@@ -60,7 +60,7 @@ export function createApp(workflow: Workflow, skills = new LegalSkillLibrary(), 
       if (!request.headers['content-type']?.startsWith('application/json')) return json(415, { error: 'Use application/json.' });
       const {body,raw} = await readJson(request);
       if (!legacyAuthenticated && !meetings?.authenticateTool(raw,request,body)) return denied();
-      try { workflow.owner(body); }
+      try { await workflow.registerSender(body); }
       catch (error) {
         const context = body?.context;
         const phone = context?.phone;
@@ -69,9 +69,7 @@ export function createApp(workflow: Workflow, skills = new LegalSkillLibrary(), 
           contextFields: context && typeof context === 'object' ? Object.keys(context) : [],
           channel: typeof context?.channel === 'string' && /^[a-zA-Z_-]{1,40}$/.test(context.channel) ? context.channel : typeof context?.channel,
           internal: context?.internal === true, internalType: typeof context?.internal,
-          phoneType: typeof phone, phoneLength: typeof phone === 'string' ? phone.length : 0,
-          exactSenderMatch: typeof phone === 'string' && workflow.config.allowedSenders.includes(phone),
-          numericSenderMatch: typeof phone === 'string' && workflow.config.allowedSenders.some(s => s.replace(/\D/g, '') === phone.replace(/\D/g, '')) });
+          phoneType: typeof phone, phoneLength: typeof phone === 'string' ? phone.length : 0 });
         try { writeFileSync(join(tmpdir(), 'cleo-last-webhook-context.json'), diagnostic, { mode: 0o600 }); } catch { /* Denial is unchanged. */ }
         throw error;
       }

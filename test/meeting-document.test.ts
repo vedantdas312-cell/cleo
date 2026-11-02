@@ -10,7 +10,7 @@ import { MeetingSessions } from '../src/meeting-session.ts';
 import { sha256, redlineDocx } from '../src/docx.ts';
 import {MatterContext} from '../src/matter-context.ts';
 
-const config:Config={webhookKey:'test-webhook-key-with-24-chars',downloadSecret:'test-download-secret-with-at-least-32-chars',publicUrl:'https://cleo.example',allowedSenders:['tester'],attachmentOrigins:['https://media.example']};
+const config:Config={webhookKey:'test-webhook-key-with-24-chars',downloadSecret:'test-download-secret-with-at-least-32-chars',publicUrl:'https://cleo.example',localOnly:true,attachmentOrigins:['https://media.example']};
 test('walkthrough reads only exact persisted owner redlines; excludes private rationale and filename',async()=>{
  const zip=new JSZip();zip.file('[Content_Types].xml','<Types><Override ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>');
  zip.file('word/document.xml','<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Notice is sixty days.</w:t></w:r></w:p></w:body></w:document>');

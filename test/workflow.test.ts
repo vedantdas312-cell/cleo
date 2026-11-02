@@ -7,6 +7,8 @@ import { createApp } from '../src/server.ts';
 import type { Store, Source, Output, Draft } from '../src/store.ts';
 
 class TestStore implements Store {
+  async saveSender() {}
+  async getSender() { return undefined; }
   sources = new Map<string, Source>(); outputs = new Map<string, Output>();
   drafts = new Map<string, Draft>();
   async saveSource(s: Source) { this.sources.set(s.owner + s.id, s); }
@@ -16,7 +18,7 @@ class TestStore implements Store {
   async saveDraft(d: Draft) { if (!this.drafts.has(d.owner + d.id)) this.drafts.set(d.owner + d.id, d); }
   async getDraft(id: string, owner: string) { return this.drafts.get(owner + id); }
 }
-const config: Config = { webhookKey: 'test-only-webhook-key-123456', downloadSecret: 'test-only-signing-secret-123456789012', publicUrl: 'https://cleo.example', allowedSenders: ['tester'], attachmentOrigins: ['https://media.example'] };
+const config: Config = { webhookKey: 'test-only-webhook-key-123456', downloadSecret: 'test-only-signing-secret-123456789012', publicUrl: 'https://cleo.example', localOnly: true, attachmentOrigins: ['https://media.example'] };
 const request: ToolRequest = { input: { attachment_id: 'a1' }, context: { phone: 'tester', channel: 'imessage', attachments: { a1: { filename: 'Contract.docx', url: 'https://media.example/file' } } } };
 async function setup() {
   const zip = new JSZip();
@@ -54,23 +56,23 @@ test('read, revise, persisted readback and signed download form one workflow', a
   await assert.rejects(workflow.download(expired), /invalid or expired/);
 });
 
-test('unapproved senders, internal turns and untrusted attachment URLs never download', async () => {
+test('missing senders, internal turns and untrusted attachment URLs never download', async () => {
   const { workflow, fetches } = await setup();
-  for (const patch of [{ phone: 'stranger' }, { internal: true }, { channel: 'slack' }]) {
+  for (const patch of [{ phone: '' }, { internal: true }, { channel: 'slack' }]) {
     await assert.rejects(workflow.read({ ...request, context: { ...request.context, ...patch } }), /restricted/);
   }
   await assert.rejects(workflow.read({ ...request, context: { ...request.context, attachments: { a1: { filename: 'Contract.docx', url: 'https://other.example/file' } } } }), /origin/);
   assert.equal(fetches(), 0);
 });
 
-test('Keiki ChannelEnvelope accepts the same verified tester and rejects other channels, senders and groups', async () => {
+test('local ChannelEnvelope preserves sender identity and rejects invalid channels and groups', async () => {
   const { workflow } = await setup();
   const context = { ...request.context, channel: { channel: 'sms', isDirect: true } };
   const source = await workflow.read({ ...request, context });
   assert.equal(source.paragraphs[0].text, 'Notice is sixty days.');
   assert.equal(workflow.owner({ ...request, context }), workflow.owner(request));
   for (const patch of [
-    { phone: 'stranger' }, { internal: true },
+    { phone: '' }, { internal: true },
     { channel: { channel: 'slack', isDirect: true } },
     { channel: { channel: 'sms', isDirect: false } },
     { channel: {} }, { channel: undefined },
@@ -147,7 +149,7 @@ test('new drafts persist once, remain owner-scoped and cannot reuse redline down
   await assert.rejects(workflow.download(wrongRoute), /invalid or expired/);
   const wrongOwner = new URL(url); wrongOwner.searchParams.set('owner', 'other-owner');
   await assert.rejects(workflow.download(wrongOwner), /invalid or expired/);
-  for (const context of [{ phone: 'stranger', channel: 'imessage' }, { ...request.context, internal: true }]) {
+  for (const context of [{ phone: '', channel: 'imessage' }, { ...request.context, internal: true }]) {
     await assert.rejects(workflow.draft({ ...draft, context }), /restricted/);
   }
   output.bytes = Buffer.from('Corrupted draft');
@@ -199,7 +201,7 @@ test('authenticated iMessage context is immediately visible to the paired deskto
  ]}},true);
  assert.equal(remembered.recent_messages.length,1);
  assert.match(String((await matter.recall(workflow.owner(request),source.source_id)).recent_messages[0].text),/supplier/);
- await assert.rejects(()=>workflow.contractContext({context:{phone:'outsider',channel:'imessage'},input:{source_id:source.source_id}}),/restricted/);
+ await assert.rejects(()=>workflow.contractContext({context:{phone:'outsider',channel:'imessage'},input:{source_id:source.source_id}}),/not found/);
  await assert.rejects(()=>workflow.contractContext({context:request.context,input:{source_id:'unknown'}}),/not found/);
  matter.close();
 });
@@ -243,7 +245,7 @@ test('meeting routes require channel or paired credentials and never trust a des
   t.after(()=>{server.closeAllConnections();server.close();workflow.matter?.close();});
   const addr=server.address();assert.ok(addr&&typeof addr==='object');const base=`http://127.0.0.1:${addr.port}`;
   const post=(path:string,key:string,value:string,body:any)=>fetch(base+path,{method:'POST',headers:{'content-type':'application/json',[key]:value},body:JSON.stringify(body)});
-  assert.equal((await post('/tools/create_meeting_link','x-orchid-api-key',config.webhookKey,{input:{request_id:'a'},context:{phone:'stranger',channel:'imessage'}})).status,422);
+  assert.equal((await post('/tools/create_meeting_link','x-orchid-api-key',config.webhookKey,{input:{request_id:'a'},context:{phone:'',channel:'imessage'}})).status,422);
   assert.equal(seen.length,0);
   assert.equal((await post('/tools/create_meeting_link','x-orchid-api-key',config.webhookKey,{input:{request_id:'a'},context:request.context})).status,200);
   assert.equal((await post('/desktop/meeting','x-cleo-desktop-key',config.webhookKey,{input:{request_id:'b'}})).status,401);

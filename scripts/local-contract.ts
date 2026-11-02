@@ -12,8 +12,8 @@ const required=(name:string)=>{const v=process.env[name];if(!v)throw new Error(`
 const store=new LocalStore(required('CLEO_LOCAL_DB'));
 const matter=new MatterContext(required('CLEO_CONTEXT_DB'),process.env.SUPERMEMORY_API_KEY?new Supermemory(process.env.SUPERMEMORY_API_KEY):undefined);
 const workflow=new Workflow(store,{localOnly:true,webhookKey:required('KEIKI_WEBHOOK_KEY'),downloadSecret:required('DOWNLOAD_SIGNING_SECRET'),
- publicUrl:required('PUBLIC_URL'),allowedSenders:required('ALLOWED_IMESSAGE_SENDERS').split(','),attachmentOrigins:required('KEIKI_ATTACHMENT_ORIGINS').split(',')},fetch,matter,new GoogleRedline(googleToken(),matter));
-const context={phone:required('ALLOWED_IMESSAGE_SENDERS').split(',')[0],channel:'imessage'};
+ publicUrl:required('PUBLIC_URL'),attachmentOrigins:required('KEIKI_ATTACHMENT_ORIGINS').split(',')},fetch,matter,new GoogleRedline(googleToken(),matter));
+const context={phone:required('CLEO_DESKTOP_SENDER'),channel:'imessage'};
 const owner=workflow.owner({input:{},context});
 const [command,arg,detail]=process.argv.slice(2);
 try {

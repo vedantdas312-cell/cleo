@@ -6,6 +6,6 @@ export class Keiki {
 }
 export type PrivateNoticeStatus='not_configured'|'cancelled'|'unknown'|'queued'|'accepted_for_agent'|'unavailable';
 export class KeikiPrivateMessenger {
-  constructor(options:{apiKey:string;agentId:string;resolveRecipient:(owner:string)=>string|undefined;line?:string;fetchImpl?:typeof fetch});
+  constructor(options:{apiKey:string;agentId:string;resolveRecipient:(owner:string)=>string|undefined|Promise<string|undefined>;line?:string;fetchImpl?:typeof fetch});
   send(input:{owner:string;text:string;signal?:AbortSignal}):Promise<{status:PrivateNoticeStatus}>;
 }

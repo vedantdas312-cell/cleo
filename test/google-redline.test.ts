@@ -41,9 +41,20 @@ function provider({failWrite=false, corrupt=false, failShare=false}={}){
 const planFor=(bytes:Buffer):RedlinePlan=>({sourceSha256:sha256(bytes),changes:[
  {paragraphId:'p0',original:'sixty days',replacement:'thirty days',reason:'Notice objective'},
  {paragraphId:'p1',original:'sixty days',replacement:'forty days',reason:'Payment objective'}]});
+test('new users never inherit another user’s public-link permission',async()=>{
+ const bytes=await fixture(),c=new MatterContext(':memory:');c.register('new-user','s','Contract');
+ const p=provider(),g=new GoogleRedline(async()=>'fake',c,p.fetchImpl,owner=>owner==='original-user');
+ try {
+  const result=await g.publish('new-user','s','plan',bytes,planFor(bytes));
+  assert.equal(result.status,'verified_suggestions');assert.equal(result.sharing,'restricted');
+  assert.deepEqual(p.shares,[]);
+  assert.equal((await g.publish('new-user','s','plan',bytes,planFor(bytes))).sharing,'restricted');
+  assert.equal(c.byDocument('original-user','doc1'),undefined);
+ } finally {c.close();}
+});
 test('Docs export targets repeated phrases by paragraph, changes only differing words and verifies both views',async()=>{
  const bytes=await fixture(),c=new MatterContext(':memory:');c.register('u','s','Contract');
- const p=provider(),g=new GoogleRedline(async()=>'fake',c,p.fetchImpl);
+ const p=provider(),g=new GoogleRedline(async()=>'fake',c,p.fetchImpl,owner=>owner==='u');
  const result=await g.publish('u','s','plan',bytes,planFor(bytes));
  assert.equal(result.status,'verified_suggestions');assert.equal(result.url,'https://docs.google.com/document/d/doc1/edit');
  assert.equal(result.sharing,'anyone_with_link_viewer');
@@ -58,7 +69,7 @@ test('Docs export targets repeated phrases by paragraph, changes only differing 
 test('lost acknowledgement and incorrect readback never return a verified URL or retry writes',async()=>{
  for(const options of [{failWrite:true},{corrupt:true}]){
   const bytes=await fixture(),c=new MatterContext(':memory:');c.register('u','s','Contract');
-  const p=provider(options),g=new GoogleRedline(async()=>'fake',c,p.fetchImpl);
+  const p=provider(options),g=new GoogleRedline(async()=>'fake',c,p.fetchImpl,owner=>owner==='u');
   const result=await g.publish('u','s','plan',bytes,planFor(bytes));assert.equal(result.status,'needs_inspection');assert.equal(result.url,undefined);
   assert.equal((await g.publish('u','s','plan',bytes,planFor(bytes))).status,'needs_inspection');assert.equal(p.writes(),2);assert.equal(c.byDocument('u','doc1'),undefined);c.close();
  }
@@ -72,7 +83,7 @@ test('missing OAuth never claims or creates a Google Doc',async()=>{
 
 test('failed sharing never claims anyone-with-link access and can retry without rewriting the Doc',async()=>{
  const bytes=await fixture(),c=new MatterContext(':memory:');c.register('u','s','Contract');
- const p=provider({failShare:true}),g=new GoogleRedline(async()=>'fake',c,p.fetchImpl);
+ const p=provider({failShare:true}),g=new GoogleRedline(async()=>'fake',c,p.fetchImpl,owner=>owner==='u');
  const result=await g.publish('u','s','plan',bytes,planFor(bytes));
  assert.equal(result.status,'verified_suggestions');assert.equal(result.sharing,'not_verified');
  assert.equal((await g.publish('u','s','plan',bytes,planFor(bytes))).sharing,'not_verified');assert.equal(p.writes(),2);c.close();

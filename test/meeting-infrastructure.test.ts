@@ -242,8 +242,10 @@ test('an explanation requested before audio connects does not replay stale speec
 
 test('HTTP routes reject model-controlled grants and require signed direct Meet-link intent', async () => {
   const f = fixture();
-  const workflow = { config: { publicUrl: 'https://cleo.example', allowedSenders: ['fixture-owner'], webhookKey: 'fixture-webhook-key-123456', downloadSecret: 'fixture-secret-12345678901234567890' },
-    owner: (body: any) => { if (body.context.phone !== 'fixture-owner') throw new Error('wrong owner'); return 'owner'; },
+  const workflow = { config: { publicUrl: 'https://cleo.example', webhookKey: 'fixture-webhook-key-123456', downloadSecret: 'fixture-secret-12345678901234567890' },
+    owner: (body: any) => { if (body.context.phone !== '+15555550100') throw new Error('wrong owner'); return 'owner'; },
+    async registerSender(body: any) { if (body.context.phone !== '+15555550100') throw new Error('wrong owner'); return 'owner'; },
+    ownerForSender: () => 'owner',
     meetingDocument: async () => document,
   } as unknown as Workflow;
   const secret = 'fixture-identity-secret-12345678901234567890';
@@ -255,19 +257,19 @@ test('HTTP routes reject model-controlled grants and require signed direct Meet-
     response = await fetch(base + '/meeting/presentation'); assert.equal(response.status, 200); assert.match(response.headers.get('content-security-policy')!, /default-src 'none'/);
     assert.doesNotMatch(await response.text(), /getDisplayMedia|getUserMedia|innerHTML/);
     response = await fetch(base + '/tools/meeting_control', { method: 'POST' }); assert.equal(response.status, 401);
-    const tool = { input: { source_id: 'source', meeting_url: meetingUrl, request_id: 'unverified' }, context: { phone: 'fixture-owner', channel: 'imessage' } };
+    const tool = { input: { source_id: 'source', meeting_url: meetingUrl, request_id: 'unverified' }, context: { phone: '+15555550100', channel: 'imessage' } };
     response = await fetch(base + '/tools/join_meeting', { method: 'POST', headers: { 'content-type': 'application/json', 'x-orchid-api-key': workflow.config.webhookKey }, body: JSON.stringify(tool) });
     assert.equal(response.status, 422); assert.equal(f.calls.length, 0);
-    const raw = JSON.stringify({ agent: { id: 'fixture-agent' }, sender: { channel: 'photon', teamId: 'fixture-line', userId: 'fixture-owner', addressing: { isDm: true } }, conversation: { id: 'fixture-conversation' }, messages: [{ id: 'speak1', text: 'Cleo, could you please take over?' }] });
+    const raw = JSON.stringify({ agent: { id: 'fixture-agent' }, sender: { channel: 'photon', teamId: 'fixture-line', userId: '+15555550100', addressing: { isDm: true } }, conversation: { id: 'fixture-conversation' }, messages: [{ id: 'speak1', text: 'Cleo, could you please take over?' }] });
     const timestamp = String(Date.now() + 5);
     const signature = 'sha256=' + createHmac('sha256', secret).update(timestamp + '.' + raw).digest('hex');
     response = await fetch(base + '/meeting/identity', { method: 'POST', headers: { 'content-type': 'application/json', 'x-keiki-timestamp': timestamp, 'x-keiki-signature': signature }, body: raw });
     assert.equal(response.status, 200); assert.equal(f.sessions.get(f.session).speak, true); assert.equal(f.sessions.get(f.session).share, false);
-    const signedTool = JSON.stringify({ input: {}, context: { phone: 'fixture-owner', channel: { channel: 'sms', provider: 'photon', teamId: 'fixture-line', userId: 'fixture-owner', isDirect: true } } });
+    const signedTool = JSON.stringify({ input: {}, context: { agentId:'fixture-agent', phone: '+15555550100', channel: { channel: 'sms', provider: 'photon', teamId: 'fixture-line', userId: '+15555550100', isDirect: true } } });
     const signedHeaders = { 'content-type': 'application/json', 'x-keiki-timestamp': timestamp, 'x-keiki-signature': 'sha256=' + createHmac('sha256',secret).update(timestamp + '.' + signedTool).digest('hex') };
     response = await fetch(base + '/tools/meeting_status', { method: 'POST', headers: signedHeaders, body: signedTool });
     assert.equal(response.status, 200, 'Signed tools do not require the omitted legacy credential');
-    response = await fetch(base + '/tools/meeting_status', { method: 'POST', headers: signedHeaders, body: signedTool.replace('fixture-owner','attacker') });
+    response = await fetch(base + '/tools/meeting_status', { method: 'POST', headers: signedHeaders, body: signedTool.replace('+15555550100','attacker') });
     assert.equal(response.status, 401);
     const wrongChannel = signedTool.replace('fixture-line','wrong-line');
     response = await fetch(base + '/tools/meeting_status', { method: 'POST', headers: {...signedHeaders, 'x-keiki-signature':'sha256=' + createHmac('sha256',secret).update(timestamp + '.' + wrongChannel).digest('hex')}, body: wrongChannel });
@@ -278,14 +280,15 @@ test('HTTP routes reject model-controlled grants and require signed direct Meet-
 test('shared-line HTTP controls accept natural owner requests, never model instructions or replayed grants', async () => {
   const f=fixture();
   const workflow={config:{webhookKey:'fixture-webhook-key-123456',publicUrl:'https://cleo.example'},
-    owner:(body:any)=>{if(body.context.phone!=='fixture-owner')throw new Error('wrong owner');return 'owner';}} as unknown as Workflow;
+    async registerSender(body:any){if(body.context.phone!=='+15555550100')throw new Error('wrong owner');return 'owner';},
+    owner:(body:any)=>{if(body.context.phone!=='+15555550100')throw new Error('wrong owner');return 'owner';}} as unknown as Workflow;
   const routes=new MeetingRoutes(f.transport,workflow,{secret:'fixture-identity-secret-12345678901234567890',agentId:'fixture-agent',line:'fixture-line'});
   const server=createApp(workflow,undefined,routes);server.listen(0,'127.0.0.1');await once(server,'listening');
   const base=`http://127.0.0.1:${(server.address() as {port:number}).port}`;
   const send=async(id:string,text:string,patch={})=>{
     await tick();
     return fetch(base+'/tools/meeting_control',{method:'POST',headers:{'content-type':'application/json','x-orchid-api-key':workflow.config.webhookKey},
-      body:JSON.stringify({input:{text:'share your screen'},context:{phone:'fixture-owner',agentId:'fixture-agent',channel:{channel:'sms',provider:'blooio',gateway:'fixture-line',userId:'fixture-owner',isDirect:true,messageId:id,inboundText:text,...patch}}})});
+      body:JSON.stringify({input:{text:'share your screen'},context:{phone:'+15555550100',agentId:'fixture-agent',channel:{channel:'sms',provider:'blooio',gateway:'fixture-line',userId:'+15555550100',isDirect:true,messageId:id,inboundText:text,...patch}}})});
   };
   try {
     assert.equal((await send('group','take over',{isDirect:false})).status,422);
@@ -317,7 +320,7 @@ test('the actual startup entrypoint enables meeting routes with synthetic creden
   const child = spawn(process.execPath,['scripts/start.ts'], { env: {
     PATH: process.env.PATH, PORT: String(port), PUBLIC_URL: 'https://cleo.example',
     KEIKI_WEBHOOK_KEY: 'fixture-webhook-key-123456', DOWNLOAD_SIGNING_SECRET: 'fixture-secret-12345678901234567890',
-    ALLOWED_IMESSAGE_SENDERS: 'fixture-owner', KEIKI_ATTACHMENT_ORIGINS: 'https://media.example',
+    KEIKI_ATTACHMENT_ORIGINS: 'https://media.example',
     CLEO_LOCAL_DB: join(dir,'documents.sqlite'), CLEO_MEETINGS_ENABLED: 'true', CLEO_MEETING_DB: join(dir,'meetings.sqlite'),
     ATTENDEE_API_KEY: 'fixture-not-a-real-key', OPENAI_API_KEY: 'fixture-not-a-real-key',
     KEIKI_AGENT_ID: 'fixture-agent', KEIKI_IDENTITY_SECRET: 'fixture-identity-secret-12345678901234567890', KEIKI_IMESSAGE_LINE: 'fixture-line',
@@ -483,12 +486,12 @@ test('natural invitations bind the exact verified link and exclude Keiki attachm
 
 test('shared-line join accepts natural authenticated invitation and keeps duplicate attendance quiet',async()=>{
  const f=fixture({intent:{resolve:async()=>({addressed:false,command:{action:'note'}}),authorizeInvitation:async()=>true}});
- const workflow={config:{webhookKey:'fixture-webhook-key-123456',publicUrl:'https://cleo.example'},owner:(body:any)=>{if(body.context.phone!=='fixture-owner')throw new Error('wrong owner');return 'owner';},meetingOutputId:(_o:string,_s:string,id?:string)=>{assert.equal(id,undefined);return 'saved-review';},meetingDocument:async(_o:string,_s:string,id?:string)=>{assert.equal(id,'saved-review');return document;},meetingGoogleDocument:async(_o:string,_s:string,id?:string)=>{assert.equal(id,'saved-review');return 'verified-google-doc';}} as unknown as Workflow;
+ const workflow={config:{webhookKey:'fixture-webhook-key-123456',publicUrl:'https://cleo.example'},async registerSender(body:any){if(body.context.phone!=='+15555550100')throw new Error('wrong owner');return 'owner';},owner:(body:any)=>{if(body.context.phone!=='+15555550100')throw new Error('wrong owner');return 'owner';},meetingOutputId:(_o:string,_s:string,id?:string)=>{assert.equal(id,undefined);return 'saved-review';},meetingDocument:async(_o:string,_s:string,id?:string)=>{assert.equal(id,'saved-review');return document;},meetingGoogleDocument:async(_o:string,_s:string,id?:string)=>{assert.equal(id,'saved-review');return 'verified-google-doc';}} as unknown as Workflow;
  const routes=new MeetingRoutes(f.transport,workflow,{secret:'fixture-identity-secret-12345678901234567890',agentId:'fixture-agent',line:'fixture-line'});
  const server=createApp(workflow,undefined,routes);server.listen(0,'127.0.0.1');await once(server,'listening');
  try{
   const url=`http://127.0.0.1:${(server.address() as {port:number}).port}/tools/join_meeting`;
-  const body={input:{source_id:'source',meeting_url:meetingUrl,request_id:'model-id'},context:{phone:'fixture-owner',agentId:'fixture-agent',channel:{channel:'sms',provider:'blooio',gateway:'fixture-line',userId:'fixture-owner',isDirect:true,messageId:'natural-invitation',inboundText:`Join this meeting\n${meetingUrl}\n\n[Attachment; attachment_id=fixture: [Unreadable attachment]]`}}};
+  const body={input:{source_id:'source',meeting_url:meetingUrl,request_id:'model-id'},context:{phone:'+15555550100',agentId:'fixture-agent',channel:{channel:'sms',provider:'blooio',gateway:'fixture-line',userId:'+15555550100',isDirect:true,messageId:'natural-invitation',inboundText:`Join this meeting\n${meetingUrl}\n\n[Attachment; attachment_id=fixture: [Unreadable attachment]]`}}};
   const send=()=>fetch(url,{method:'POST',headers:{'content-type':'application/json','x-orchid-api-key':workflow.config.webhookKey},body:JSON.stringify(body)});
   let response=await send();assert.equal(response.status,200);const result=await response.json();assert.equal(result.status,'joining');assert.equal(result.output_id,'saved-review');assert.equal(result.saved_redlines,1);assert.equal(result.presentation,'saved_contract_view');assert.equal(result.speaking,false);assert.equal(result.sharing,false);
   response=await send();assert.equal(response.status,200);assert.equal(f.calls.filter(c=>c.url.endsWith('/bots')).length,1);

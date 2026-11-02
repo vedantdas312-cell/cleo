@@ -69,10 +69,10 @@ test('drafting sources retain licences, template scope and integration limitatio
   await assert.rejects(library.get({ skill_id: 'anthropic-general-signature-request' }), /approved workflow/);
 });
 
-test('skill HTTP routes require webhook authentication and approved iMessage context', async t => {
+test('skill HTTP routes require webhook authentication and valid local iMessage context', async t => {
   const config = { webhookKey: 'test-only-webhook-key-123456', downloadSecret: 'test-only-signing-secret-123456789012',
-    publicUrl: 'https://cleo.example', allowedSenders: ['tester'], attachmentOrigins: ['https://media.example'] };
-  const store: Store = { async saveSource() {}, async getSource() { return undefined; }, async saveOutput() {}, async getOutput() { return undefined; }, async saveDraft() {}, async getDraft() { return undefined; } };
+    publicUrl: 'https://cleo.example', localOnly: true, attachmentOrigins: ['https://media.example'] };
+  const store: Store = { async saveSender() {}, async getSender() { return undefined; }, async saveSource() {}, async getSource() { return undefined; }, async saveOutput() {}, async getOutput() { return undefined; }, async saveDraft() {}, async getDraft() { return undefined; } };
   const workflow = new Workflow(store, config);
   const server = createApp(workflow); server.listen(0, '127.0.0.1'); await once(server, 'listening');
   t.after(() => { server.closeAllConnections(); server.close(); });
@@ -84,7 +84,7 @@ test('skill HTTP routes require webhook authentication and approved iMessage con
   });
   const context = { phone: 'tester', channel: 'imessage' };
   assert.equal((await post('list_review_skills', { input: {}, context }, false)).status, 401);
-  assert.equal((await post('list_review_skills', { input: {}, context: { ...context, phone: 'stranger' } })).status, 422);
+  assert.equal((await post('list_review_skills', { input: {}, context: { ...context, phone: '' } })).status, 422);
   assert.equal((await post('get_review_skill', { input: { skill_id: 'cleo-contract-intake' }, context: { ...context, internal: true } })).status, 422);
   assert.equal((await post('list_review_skills', { input: {}, context: { ...context, channel: 'slack' } })).status, 422);
   const result = await post('get_review_skill', { input: { skill_id: 'cleo-contract-risk-review' }, context });
