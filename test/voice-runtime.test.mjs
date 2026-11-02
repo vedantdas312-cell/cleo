@@ -211,12 +211,10 @@ test('speech waits for document binding and does not save a new contract questio
  }finally{voice.close();}
 });
 
-test('voice exposes verified Meet result and preserves the request ID on uncertain retries',async()=>{
- const ids=[],voice=new CleoVoice({apiKey:'test',emit:()=>{},Session,context:{createMeeting:async id=>{ids.push(id);if(ids.length===1)throw new Error('timeout');return {status:'created',url:'https://meet.google.com/abc-defg-hij'};}}});
+test('voice has no meeting-link creation tool even with connected context',()=>{
+ const voice=new CleoVoice({apiKey:'test',emit:()=>{},Session,context:{}});
  try {
-  voice.calls.set('meeting',voice.epoch);const tool=voice.agent.tools.find(t=>t.name==='create_meeting_link');
-  const invoke=()=>tool.invoke({},JSON.stringify({request_id:'spoken-request'}),{toolCall:{callId:'meeting'}});
-  assert.equal((await invoke()).status,'needs_inspection');assert.equal((await invoke()).status,'created');
-  assert.deepEqual(ids,['spoken-request','spoken-request']);
+  assert.equal(voice.agent.tools.some(t=>t.name==='create_meeting_link'),false);
+  assert.match(voice.agent.instructions,/cant generate one myself, send over the link and ill hop on/);
  }finally{voice.close();}
 });

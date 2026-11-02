@@ -289,24 +289,6 @@
       }
     },
     {
-      "name": "create_meeting_link",
-      "path": "/tools/create_meeting_link",
-      "description": "Create a real Google Meet link with open joining, only on user request. Reuse the same request_id for retries; a new ID means a new meeting. No calendar event, invitations, attendance or recording. Return only a successful exact tool URL.",
-      "input_schema": {
-        "type": "object",
-        "properties": {
-          "request_id": {
-            "type": "string",
-            "pattern": "^[A-Za-z0-9_-]{1,180}$"
-          }
-        },
-        "required": [
-          "request_id"
-        ],
-        "additionalProperties": false
-      }
-    },
-    {
       "name": "join_meeting",
       "path": "/tools/join_meeting",
       "description": "Join quietly after a fresh authenticated direct owner invitation with a Google Meet link, expressed naturally. Use the provider message ID as request_id; the server binds platform identity and exact message. Choose the current imported source_id and an explicit saved output_id when known; one unambiguous saved review can be resolved automatically. Clarify ambiguous contracts or review versions. Return actual attendance and presentation readiness briefly, without command instructions. Pending is not joined. Joining grants neither speaking nor sharing. Reuse the same request_id after uncertain outcomes.",

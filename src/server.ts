@@ -38,14 +38,14 @@ export function createApp(workflow: Workflow, skills = new LegalSkillLibrary(), 
         response.writeHead(200, { 'Content-Type': filename.endsWith('.pdf') ? 'application/pdf' : 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'Content-Disposition': `attachment; filename="${filename}"` });
         response.end(file.bytes); return;
       }
-      if (request.method === 'POST' && ['/desktop/meeting','/desktop/list','/desktop/resolve','/desktop/recall','/desktop/remember','/desktop/read_document','/desktop/suggest_document'].includes(url.pathname)) {
+      if (request.method === 'POST' && ['/desktop/list','/desktop/resolve','/desktop/recall','/desktop/remember','/desktop/read_document','/desktop/suggest_document'].includes(url.pathname)) {
         const supplied = request.headers['x-cleo-desktop-key'];
         if (!workflow.config.desktopToken || typeof supplied !== 'string' || !equalSecret(supplied,workflow.config.desktopToken)) return json(401,{error:'Unauthorized.'});
         if (!request.headers['content-type']?.startsWith('application/json')) return json(415,{error:'Use application/json.'});
         const {body} = await readJson(request);
         return json(200,await workflow.desktopContext(url.pathname.slice('/desktop/'.length),body.input));
       }
-      if (request.method !== 'POST' || !['/tools/join_meeting','/tools/meeting_status','/tools/meeting_control','/tools/create_meeting_link', '/tools/remember_contract_context', '/tools/recall_contract_context', '/tools/read_contract', '/tools/read_contract_page', '/tools/redline_contract', '/tools/create_legal_draft', '/tools/list_review_skills', '/tools/get_review_skill'].includes(url.pathname)) return json(404, { error: 'Not found.' });
+      if (request.method !== 'POST' || !['/tools/join_meeting','/tools/meeting_status','/tools/meeting_control','/tools/remember_contract_context', '/tools/recall_contract_context', '/tools/read_contract', '/tools/read_contract_page', '/tools/redline_contract', '/tools/create_legal_draft', '/tools/list_review_skills', '/tools/get_review_skill'].includes(url.pathname)) return json(404, { error: 'Not found.' });
       const supplied = request.headers['x-orchid-api-key'];
       const legacyAuthenticated = typeof supplied === 'string' && equalSecret(supplied, workflow.config.webhookKey);
       const signedCandidate = supplied === undefined && meetings && typeof request.headers['x-keiki-signature'] === 'string' && typeof request.headers['x-keiki-timestamp'] === 'string';
@@ -75,7 +75,6 @@ export function createApp(workflow: Workflow, skills = new LegalSkillLibrary(), 
         try { writeFileSync(join(tmpdir(), 'cleo-last-webhook-context.json'), diagnostic, { mode: 0o600 }); } catch { /* Denial is unchanged. */ }
         throw error;
       }
-      if (url.pathname === '/tools/create_meeting_link') return json(200,await workflow.meeting(body));
       if (['/tools/join_meeting','/tools/meeting_status','/tools/meeting_control'].includes(url.pathname)) return json(200, meetings ? await meetings.tool(url.pathname, body) : {status:'not_configured',instruction:'Meeting attendance is not configured.'});
       if (url.pathname === '/tools/remember_contract_context' || url.pathname === '/tools/recall_contract_context') {
         return json(200, await workflow.contractContext(body, url.pathname === '/tools/remember_contract_context'));

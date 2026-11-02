@@ -4,7 +4,6 @@ import { createApp } from '../src/server.ts';
 import { LocalStore } from '../src/local-store.ts';
 import { MatterContext } from '../src/matter-context.ts';
 import { Supermemory } from '../src/supermemory.ts';
-import { GoogleMeet } from '../src/google-meet.ts';
 import { GoogleRedline } from '../src/google-redline.ts';
 import { googleToken } from '../src/google-auth.mjs';
 import { existsSync } from 'node:fs';
@@ -40,8 +39,7 @@ const publicReviewSender=process.env.CLEO_PUBLIC_REVIEW_SENDER;
 const publicReviewOwner=publicReviewSender?createHmac('sha256',config.downloadSecret).update(publicReviewSender).digest('hex'):undefined;
 const google = matter && (process.env.GOOGLE_ACCESS_TOKEN || (process.env.CLEO_GOOGLE_OAUTH_JSON && process.env.CLEO_GOOGLE_CLIENT_JSON) || existsSync('.local/google-oauth.json')) ? new GoogleRedline(googleToken(), matter, fetch,
   owner => owner === publicReviewOwner) : undefined;
-const meet = process.env.CLEO_CONTEXT_DB && (process.env.GOOGLE_ACCESS_TOKEN || (process.env.CLEO_GOOGLE_OAUTH_JSON && process.env.CLEO_GOOGLE_CLIENT_JSON) || existsSync('.local/google-oauth.json')) ? new GoogleMeet(process.env.CLEO_CONTEXT_DB,googleToken()) : undefined;
-const workflow = new Workflow(store, config, fetch, matter, google, meet);
+const workflow = new Workflow(store, config, fetch, matter, google);
 if (store instanceof PostgresStore) await store.migrate();
 let meetings: MeetingRoutes | undefined, sessions: MeetingSessions | undefined;
 let meetingTrace: MeetingTrace | undefined, meetingIntelligence: MeetingIntelligence | undefined;
@@ -79,7 +77,7 @@ async function shutdown() {
   meetingIntelligence?.close();
   await meetings?.transport.close();
   meetingTrace?.close();
-  server.close(() => { sessions?.close(); meet?.close(); matter?.close(); if (store instanceof PostgresStore) void store.pool.end(); else store.db.close(); });
+  server.close(() => { sessions?.close(); matter?.close(); if (store instanceof PostgresStore) void store.pool.end(); else store.db.close(); });
 }
 process.on('SIGTERM', () => { void shutdown(); });
 process.on('SIGINT', () => { void shutdown(); });
