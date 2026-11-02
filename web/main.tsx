@@ -17,8 +17,11 @@ function App() {
     </div>
     <main>
       <p className="intro">Your AI contract assistant</p>
-      <h1>Send her the contract.</h1>
-      <p className="description">Cleo flags risks and suggests edits. Invite her to Google Meet to explain what she changed and why.</p>
+      <h1>She redlines.<br />You can ask her why.</h1>
+      <div className="description">
+        <p>Cleo redlines your contracts. Text her anytime to ask about a change.</p>
+        <p>On a call, she’ll share her screen and walk you through the edits. Invite opposing counsel or anyone else, and she’ll explain and defend her changes directly.</p>
+      </div>
       <a className="text-button" href={joinLink}
         onMouseEnter={() => icon.current?.startAnimation()} onMouseLeave={() => icon.current?.stopAnimation()}
         onFocus={() => icon.current?.startAnimation()} onBlur={() => icon.current?.stopAnimation()}>
@@ -28,6 +31,7 @@ function App() {
       <details className="fallback"><summary>Messages didn’t open?</summary>
         <p>On your phone, text <strong>Hi! (K-Q9C4YM)</strong> to <a href="sms:+17796251378">+1 779 625 1378</a>.<br />Keep the code in your first message so it reaches Cleo.</p>
       </details>
+      <p className="install-note">On-screen summoning requires a local <a href="https://github.com/vedantdas312-cell/cleo">GitHub install</a> (no Apple developer licence yet).</p>
     </main>
   </div>;
 }
