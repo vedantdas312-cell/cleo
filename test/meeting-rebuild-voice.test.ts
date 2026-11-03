@@ -451,3 +451,60 @@ test('known-speaker clarification skips interpretation, waits for questions and 
   await room('paused','Can you make that simpler?','bob-provider-id');assert.equal(f.inputs.length,5);
  }finally{await f.close();}
 });
+
+for(const vad of [false,true])test(`direct-first caption-second enriches stored dialogue and enables the next identified followup (VAD=${vad})`,async()=>{
+ const f=await transportFixture({intent:{resolve:async(input:any)=>{f.inputs.push(input);return {addressed:true,command:{action:'explain'}};}}});
+ const caption=async(id:string,text:string,at:number,speaker='alice')=>f.transport.webhook(f.token,{bot_id:'bot_fixture',idempotency_key:id,trigger:'transcript.update',data:{speaker_uuid:speaker,timestamp_ms:at,transcription:{transcript:text}}});
+ try{
+  const at=f.now();if(vad){f.voice().onSpeechStart('first');f.advance(300);f.voice().onSpeechStop('first');}
+  f.voice().onTranscript({id:'first',text:'Cleo, explain this edit.'});await delay(15);
+  assert.equal(f.sessions.publicDialogue(f.binding).at(-1)?.speakerId,undefined);assert.equal(f.turns.length,1);
+  await caption('late-first','Cleo, explain this edit.',at);await delay(45);
+  const speaker=f.sessions.publicDialogue(f.binding).at(-1)?.speakerId;assert.match(speaker??'',/^speaker-[a-f0-9]{16}$/);
+  assert.equal(f.turns.length,1,'metadata must not replay speech');assert.equal(f.inputs.length,1);
+  f.advance(500);f.voice().onSpeechStart('follow');await caption('follow-caption','Can you make that simpler?',f.now());
+  f.voice().onSpeechStop('follow');f.voice().onTranscript({id:'follow',text:'Can you make that simpler?'});await delay(15);
+  assert.equal(f.turns.length,2);assert.equal(f.inputs.length,1,'identified followup skips interpretation');
+  assert.equal(f.sessions.publicDialogue(f.binding).at(-1)?.speakerId,speaker);
+  assert.doesNotMatch(JSON.stringify(f.sessions.publicDialogue(f.binding)),/alice/);
+ }finally{await f.close();}
+});
+
+test('caption metadata arriving during response reaches completed dialogue state without restarting audio',async()=>{
+ let finish!:(v:boolean)=>void;
+ const f=await transportFixture({onRespond:()=>new Promise<boolean>(resolve=>{finish=resolve;}),intent:{resolve:async(input:any)=>{f.inputs.push(input);return {addressed:true,command:{action:'explain'}};}}});
+ const caption=async(id:string,text:string,at:number)=>f.transport.webhook(f.token,{bot_id:'bot_fixture',idempotency_key:id,trigger:'transcript.update',data:{speaker_uuid:'alice',timestamp_ms:at,transcription:{transcript:text}}});
+ try{
+  const at=f.now();f.voice().onSpeechStart('first');f.advance(300);f.voice().onSpeechStop('first');f.voice().onTranscript({id:'first',text:'Explain this edit.'});await delay(10);
+  await caption('late','Explain this edit.',at);finish(true);await delay(10);
+  f.advance(500);f.voice().onSpeechStart('follow');await caption('follow','Can you make that simpler?',f.now());f.voice().onSpeechStop('follow');f.voice().onTranscript({id:'follow',text:'Can you make that simpler?'});await delay(10);
+  assert.equal(f.inputs.length,1);assert.equal(f.turns.length,2);finish(true);await delay(5);
+ }finally{await f.close();}
+});
+
+test('speaker enrichment is bound to the original event and trace; conflicting identity cannot be restored',()=>{
+ const f=store(),s=f.sessions,b=f.binding,trace='12345678-1234-1234-1234-123456789012';
+ try{
+  s.transcript(b,{id:'turn',text:'Question',at:new Date(f.now()).toISOString(),traceId:trace});
+  s.enrichTranscriptSpeaker(b,{id:'turn',traceId:'wrong',speakerId:'speaker-aaaaaaaaaaaaaaaa'});assert.equal(s.speakerForTurn(b,trace),undefined);
+  s.enrichTranscriptSpeaker(b,{id:'wrong',traceId:trace,speakerId:'speaker-aaaaaaaaaaaaaaaa'});assert.equal(s.speakerForTurn(b,trace),undefined);
+  s.enrichTranscriptSpeaker(b,{id:'turn',traceId:trace,speakerId:'unvalidated'});assert.equal(s.speakerForTurn(b,trace),undefined);
+  s.enrichTranscriptSpeaker(b,{id:'turn',traceId:trace,speakerId:'speaker-aaaaaaaaaaaaaaaa'});assert.equal(s.speakerForTurn(b,trace),'speaker-aaaaaaaaaaaaaaaa');
+  s.enrichTranscriptSpeaker(b,{id:'turn',traceId:trace,speakerId:'speaker-bbbbbbbbbbbbbbbb'});assert.equal(s.speakerForTurn(b,trace),undefined);
+  s.enrichTranscriptSpeaker(b,{id:'turn',traceId:trace,speakerId:'speaker-aaaaaaaaaaaaaaaa'});assert.equal(s.speakerForTurn(b,trace),undefined);
+  assert.equal(s.publicDialogue(b).length,1);assert.equal(s.publicDialogue(b)[0].speakerId,undefined);
+ }finally{s.close();}
+});
+
+test('a late caption for an older turn never assigns its speaker to the current conversation',async()=>{
+ const f=await transportFixture({intent:{resolve:async(input:any)=>{f.inputs.push(input);return {addressed:true,command:{action:'explain'}};}}});
+ const caption=async(id:string,text:string,at:number)=>f.transport.webhook(f.token,{bot_id:'bot_fixture',idempotency_key:id,trigger:'transcript.update',data:{speaker_uuid:'alice',timestamp_ms:at,transcription:{transcript:text}}});
+ try{
+  const oldAt=f.now();f.voice().onTranscript({id:'old',text:'Explain payment.'});await delay(10);
+  f.advance(1000);f.voice().onTranscript({id:'new',text:'Explain notice.'});await delay(10);
+  await caption('old-caption','Explain payment.',oldAt);await delay(45);
+  const dialogue=f.sessions.publicDialogue(f.binding);assert.ok(dialogue[0].speakerId);assert.equal(dialogue[1].speakerId,undefined);assert.equal(f.turns.length,2);
+  f.advance(1000);f.voice().onSpeechStart('follow');await caption('follow-caption','Can you make that simpler?',f.now());f.voice().onSpeechStop('follow');f.voice().onTranscript({id:'follow',text:'Can you make that simpler?'});await delay(10);
+  assert.equal(f.inputs.length,3,'old turn metadata cannot authorize a same-speaker shortcut for the newer turn');
+ }finally{await f.close();}
+});
