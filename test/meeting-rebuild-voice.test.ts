@@ -36,8 +36,16 @@ test('public request reconstructs document and bounded steering, never forwards 
  const voice=new MeetingRealtime({apiKey:'fixture',valid:()=>true,send:()=>true,Session:Session as unknown as typeof RealtimeSession});await voice.connect();
  const request=voice.respond({document:{...doc,privateNotes:'PRIVATE_SENTINEL'} as any,dialogue:['Hello'],steering:{direction:'clarify',privateText:'PRIVATE_SENTINEL'} as any},{revision:1});
  const session=Session.latest,config=session.config;assert.equal(config.model,'gpt-realtime-2.1');assert.equal(config.config.audio.output.voice,'marin');
- const sent=JSON.stringify(session.sent);assert.doesNotMatch(sent,/PRIVATE_SENTINEL|SCRIPT/);assert.match(sent,/Internal boundaries, not a speech script/);assert.equal(session.sent.at(-1).response.conversation,undefined);
+ const sent=JSON.stringify(session.sent);assert.doesNotMatch(sent,/PRIVATE_SENTINEL|SCRIPT/);assert.match(session.agent.instructions,/Internal boundaries, not a speech script/);assert.ok(session.sent.at(-1).response.instructions.startsWith(session.agent.instructions));assert.equal(session.sent.at(-1).response.conversation,undefined);
  session.start();session.audio(960);session.done();await delay(25);assert.equal(await request,true);voice.close();
+});
+test('voice evidence uses chronological public turns once instead of duplicate dialogue copies',async()=>{
+ const voice=new MeetingRealtime({apiKey:'fixture',valid:()=>true,send:()=>true,Session:Session as unknown as typeof RealtimeSession});await voice.connect();
+ const publicTurns=[{role:'participant' as const,text:'What does this mean?'},{role:'cleo' as const,text:'It sets the notice period.'}];
+ const request=voice.respond({document:doc,dialogue:publicTurns.map(turn=>turn.text),previousSpeech:['It sets the notice period.'],publicTurns},{revision:1});
+ const instructions=Session.latest.sent.at(-1).response.instructions,evidence=JSON.parse(instructions.split('PUBLIC EVIDENCE:\n')[1]);
+ assert.deepEqual(evidence.publicTurns,publicTurns);assert.equal('dialogue' in evidence,false);assert.equal('previousPublicSpeech' in evidence,false);
+ Session.latest.start();Session.latest.audio(960);Session.latest.done();await delay(25);assert.equal(await request,true);voice.close();
 });
 test('voice reports direct transcription, cancels on human VAD and caps queued audio',async()=>{
  const transcripts:any[]=[],diagnostics:string[]=[];let starts=0;
@@ -76,6 +84,21 @@ test('direct greeting and followup bypass private intelligence; captions dedupe,
   f.voice().onTranscript({id:'five',text:'wait'});await delay(10);assert.equal(f.sessions.get(f.binding).paused,true);
  }finally{await f.close();}
 });
+test('explicit ordinary questions reach voice without the intent wait; proposals retain model routing and review',async()=>{
+ const events:string[]=[];
+ const f=await transportFixture({diagnose:(_b:any,event:string)=>events.push(event),intent:{resolve:async(input:any)=>{f.inputs.push(input);await delay(40);return {addressed:true,command:{action:'propose'}};}}});
+ try{
+  f.voice().onTranscript({id:'fast-question',text:'Cleo, what does the saved payment change mean?'});await delay(10);
+  assert.equal(f.turns.length,1);assert.equal(f.inputs.length,0);assert.ok(events.includes('meeting_direct_fast_path'));
+  const proposals=['Cleo, could you offer forty-five days?','Cleo, what wording would you suggest for a new liability cap?','Cleo, why don’t we settle at forty-five days?','Cleo, explain this clause and draft a replacement.'];
+  for(const [index,text] of proposals.entries()){
+   f.voice().onTranscript({id:'proposal-'+index,text});await delay(10);
+   assert.equal(f.inputs.length,index+1);assert.equal(f.turns.length,1,'proposal must wait for interpretation');
+   await delay(40);assert.equal(f.turns.length,1);assert.equal(f.scripts.length,0,'no unreviewed proposal can become public audio');
+  }
+  assert.equal(f.sessions.get(f.binding).share,false);assert.equal(f.sessions.get(f.binding).takeover,false);
+ }finally{await f.close();}
+});
 test('caption fragments do not start and cancel a reply before the matching direct audio turn arrives',async()=>{
  const f=await transportFixture({captionFallbackMs:0,directTranscriptFallbackMs:100});
  try{
@@ -85,7 +108,7 @@ test('caption fragments do not start and cancel a reply before the matching dire
   f.voice().onSpeechStop('audio-turn');f.voice().onTranscript({id:'audio-turn',text:'Cleo, what does the saved payment change mean?'});
   await delay(10);assert.equal(f.turns.length,1);
   await f.transport.webhook(f.token,{bot_id:'bot_fixture',idempotency_key:'late-caption',trigger:'transcript.update',data:{speaker_uuid:'participant',timestamp_ms:f.now(),transcription:{transcript:'What does that payment change mean, Cleo?'}}});
-  await delay(120);assert.equal(f.turns.length,1);assert.equal(f.inputs.length,1);
+  await delay(120);assert.equal(f.turns.length,1);assert.equal(f.inputs.length,0,'the addressed question uses the direct route without replay');
  }finally{await f.close();}
 });
 test('sharing token survives notes, human interruption and navigation; stop revokes immediately',async()=>{
@@ -98,7 +121,7 @@ test('sharing token survives notes, human interruption and navigation; stop revo
  }finally{await f.close();}
 });
 test('caption fallback routes the latest cumulative utterance once and keeps separate fragments',async()=>{
- const f=await transportFixture({directTranscriptFallbackMs:30});
+ const f=await transportFixture({directTranscriptFallbackMs:30,fastFollowups:false});
  try{
   f.voice().onSpeechStart('audio-turn');const at=f.now();
   const caption=async(id:string,text:string,start:number,duration:number)=>f.transport.webhook(f.token,{bot_id:'bot_fixture',idempotency_key:id,trigger:'transcript.update',data:{speaker_uuid:'participant',timestamp_ms:start,duration_ms:duration,transcription:{transcript:text}}});
@@ -437,7 +460,7 @@ test('known-speaker clarification skips interpretation, waits for questions and 
   f.voice().onSpeechStop(id);f.voice().onTranscript({id,text});await delay(15);
  };
  try{
-  await room('start','Cleo, explain this edit.','alice-provider-id');assert.equal(f.inputs.length,1);
+  await room('start','Please discuss this edit with me.','alice-provider-id');assert.equal(f.inputs.length,1);
   assert.equal(f.transport.status(f.binding).walkthrough,'waiting_for_questions');
   const speaker=f.inputs[0].speakerId;assert.match(speaker,/^speaker-[a-f0-9]{16}$/);
   await room('follow','Can you make that simpler?','alice-provider-id');assert.equal(f.inputs.length,1);assert.equal(f.turns.length,2);
@@ -479,9 +502,9 @@ for(const vad of [false,true])test(`direct-first caption-second enriches stored 
  const caption=async(id:string,text:string,at:number,speaker='alice')=>f.transport.webhook(f.token,{bot_id:'bot_fixture',idempotency_key:id,trigger:'transcript.update',data:{speaker_uuid:speaker,timestamp_ms:at,transcription:{transcript:text}}});
  try{
   const at=f.now();if(vad){f.voice().onSpeechStart('first');f.advance(300);f.voice().onSpeechStop('first');}
-  f.voice().onTranscript({id:'first',text:'Cleo, explain this edit.'});await delay(15);
+  f.voice().onTranscript({id:'first',text:'Please discuss this edit with me.'});await delay(15);
   assert.equal(f.sessions.publicDialogue(f.binding).at(-1)?.speakerId,undefined);assert.equal(f.turns.length,1);
-  await caption('late-first','Cleo, explain this edit.',at);await delay(45);
+  await caption('late-first','Please discuss this edit with me.',at);await delay(45);
   const speaker=f.sessions.publicDialogue(f.binding).at(-1)?.speakerId;assert.match(speaker??'',/^speaker-[a-f0-9]{16}$/);
   assert.equal(f.turns.length,1,'metadata must not replay speech');assert.equal(f.inputs.length,1);
   f.advance(500);f.voice().onSpeechStart('follow');await caption('follow-caption','Can you make that simpler?',f.now());
@@ -529,4 +552,16 @@ test('a late caption for an older turn never assigns its speaker to the current 
   f.advance(1000);f.voice().onSpeechStart('follow');await caption('follow-caption','Can you make that simpler?',f.now());f.voice().onSpeechStop('follow');f.voice().onTranscript({id:'follow',text:'Can you make that simpler?'});await delay(10);
   assert.equal(f.inputs.length,3,'old turn metadata cannot authorize a same-speaker shortcut for the newer turn');
  }finally{await f.close();}
+});
+
+test('empty chronological evidence falls back to supplied dialogue without dropping the current request',async()=>{
+ const voice=new MeetingRealtime({apiKey:'fixture',valid:()=>true,send:()=>true,Session:Session as unknown as typeof RealtimeSession});await voice.connect();
+ try{
+  const result=voice.respond({document:doc,dialogue:['What does this clause mean?'],previousSpeech:['We were discussing payment.'],publicTurns:[]},{revision:1});
+  const request=Session.latest.sent.at(-1).response;
+  const evidence=JSON.parse(request.instructions.split('PUBLIC EVIDENCE:\n')[1]);
+  assert.deepEqual(evidence.dialogue,['What does this clause mean?']);assert.deepEqual(evidence.previousPublicSpeech,['We were discussing payment.']);
+  assert.ok(request.instructions.startsWith(Session.latest.agent.instructions),'response override retains standing policy');
+  Session.latest.start();Session.latest.audio(960);Session.latest.done();await delay(25);assert.equal(await result,true);
+ }finally{voice.close();}
 });

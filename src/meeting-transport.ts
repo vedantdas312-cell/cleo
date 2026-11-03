@@ -1,4 +1,4 @@
-import {isSimpleMeetingFollowup} from './meeting-followup.ts';
+import {directMeetingConversation,isSimpleMeetingFollowup} from './meeting-followup.ts';
 import {type MeetingTraceContext,type MeetingVadProfile} from './meeting-latency.ts';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
@@ -556,7 +556,12 @@ export class MeetingTransport {
     const immediate=parseMeetingCommand(event.text),atoms=immediate.actions??[immediate];
     if(atoms.every(a=>['quiet','stop_share','stop'].includes(a.action))){const result=this.sessions.resolveControl(binding,this.sessions.get(binding).revision,immediate);await this.finishControl(binding,result);return;}
     if(this.intents.has(binding.sessionId)){this.queuedRoom.set(binding.sessionId,event);return;}
-    const state=this.sessions.get(binding),conversation=this.dialogueState.get(binding.sessionId);
+    const state=this.sessions.get(binding),conversation=this.dialogueState.get(binding.sessionId),direct=this.options.fastFollowups===false?undefined:directMeetingConversation(event.text);
+    if(direct){
+      this.diagnose(binding,'meeting_direct_fast_path',context);
+      const result=this.sessions.resolveControl(binding,state.revision,{action:direct});
+      await this.finishControl(binding,result,context,event.speakerId);return;
+    }
     if(this.options.fastFollowups!==false&&!state.paused&&conversation&&event.speakerId&&event.speakerId===conversation.speakerId&&meetingFocus(state)===conversation.redlineId&&(this.options.now?.()??Date.now())-conversation.at<90000&&isSimpleMeetingFollowup(event.text)){
       this.diagnose(binding,'meeting_followup_fast_path',context);
       const result=this.sessions.resolveControl(binding,state.revision,{action:conversation.mode==='walkthrough'?'explain':'speak'});

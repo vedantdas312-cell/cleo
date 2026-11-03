@@ -5,7 +5,7 @@ import type { MeetingBinding } from './meeting-session.ts';
 // Only fixed runtime markers are persisted: never model text, errors, names,
 // URLs, audio, contract content, private messages or credentials.
 const events = new Set([
-  'meeting_followup_fast_path',
+  'meeting_followup_fast_path','meeting_direct_fast_path',
   'meeting_voice_response_created', 'meeting_voice_first_audio_received', 'meeting_voice_first_text_delta',
   'meeting_tool_started','meeting_tool_completed','meeting_tool_failed','meeting_tool_cancelled',
   'meeting_intent_addressed','meeting_intent_ignored','meeting_intent_note',
