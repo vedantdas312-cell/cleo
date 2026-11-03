@@ -1,0 +1,82 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { syncKeiki, revisionConfig, agentId } from '../scripts/sync-keiki.mjs';
+import { target } from '../scripts/deploy-maritime.mjs';
+const commit = 'a'.repeat(40);
+const definition = { name: 'join_meeting', path: '/tools/join_meeting', description: 'Use saved drafts.', input_schema: { type: 'object', properties: { draft_id: { type: 'string' } } } };
+const desired = { prompt: 'Current instructions.', tools: [definition] };
+function harness(options = {}) {
+  let config = { agent_id: agentId, name: 'Cleo', system_prompt: 'Old instructions.', model: 'keep-model', api_key: 'synthetic-secret', features: { memory: true } };
+  let tools = [{ id: 'tool-1', dev_agent_id: agentId, name: definition.name, webhook_url: target.origin + definition.path, execution_type: 'webhook', description: 'Old description.', input_schema: { type: 'object' }, enabled: true, timeout: 120000 }];
+  if (options.current) { config.system_prompt = desired.prompt; tools[0].description = definition.description; tools[0].input_schema = definition.input_schema; }
+  if (options.wrongAgent) config.agent_id = 'other';
+  if (options.wrongUrl) tools[0].webhook_url = 'https://other.example/tools/join_meeting';
+  if (options.missing) tools = [];
+  if (options.extra) tools.push({ ...tools[0], id: 'retired', name: 'retired_tool', webhook_url: target.origin + '/tools/retired_tool' },
+    { ...tools[0], id: 'unrelated', name: 'calendar', webhook_url: 'https://calendar.example/tool' });
+  if (options.duplicate) tools.push({ ...tools[0], id: 'duplicate' });
+  const calls = [];
+  const fetchImpl = async (url, init = {}) => {
+    const path = new URL(url).pathname, method = init.method ?? 'GET'; calls.push({ path, method });
+    if (path === '/health') { assert.equal(init.headers?.Authorization, undefined); return Response.json({ ok: true, service: 'cleo-redlines', revision: options.staleHealth ? 'b'.repeat(40) : commit }); }
+    assert.equal(init.headers.Authorization, 'Bearer synthetic-key');
+    assert.equal(init.redirect, 'error');
+    if (method === 'GET') return Response.json(path.endsWith('/config') ? config : { tools });
+    if (options.failPatch) throw Error('secret-bearing transport detail');
+    const body = JSON.parse(init.body);
+    if (path.endsWith('/config')) {
+      config.system_prompt = body.system_prompt;
+      if (options.mutateModel) config.model = 'unexpected';
+    } else if (!options.ignoreToolWrite) {
+      let tool = tools.find(t => path.endsWith('/' + t.id));
+      if (method === 'POST') { tool = { id: 'new', dev_agent_id: agentId }; tools.push(tool); }
+      for (const [key, value] of Object.entries(body)) {
+        if (key === 'agent_id') continue;
+        tool[({ inputSchema: 'input_schema', webhookUrl: 'webhook_url', executionType: 'execution_type' })[key] ?? key] = value;
+      }
+    }
+    return Response.json({ ok: true });
+  };
+  return { calls, get tools() { return tools; }, args: { apiKey: 'synthetic-key', commit, desired, fetchImpl, report: () => {} } };
+}
+test('sync verifies instructions and schemas without changing model or unrelated settings', async () => {
+  const h = harness(); assert.deepEqual(await syncKeiki(h.args), { commit, tools: 1, changed: 2 });
+  assert.equal(h.tools[0].input_schema.properties.draft_id.type, 'string');
+  const health = h.calls.findIndex(c => c.path === '/health');
+  assert.ok(h.calls.findIndex(c => c.method === 'PATCH') > health);
+});
+test('preflight and an already matching sync do not write', async () => {
+  const preflight = harness(); await syncKeiki({ ...preflight.args, checkOnly: true });
+  assert.ok(preflight.calls.every(c => c.method === 'GET' && c.path !== '/health'));
+  const current = harness({ current: true }); assert.equal((await syncKeiki(current.args)).changed, 0);
+  assert.ok(current.calls.every(c => c.method === 'GET'));
+});
+test('wrong agent, destination, ambiguous inventory and stale backend stop before mutation', async () => {
+  for (const options of [{ wrongAgent: true }, { wrongUrl: true }, { duplicate: true }, { staleHealth: true }]) {
+    const h = harness(options); await assert.rejects(syncKeiki(h.args)); assert.ok(h.calls.every(c => c.method === 'GET'));
+  }
+});
+test('adds missing tools and disables only retired tools owned by Cleo backend', async () => {
+  const missing = harness({ missing: true }); await syncKeiki(missing.args); assert.equal(missing.calls.filter(c => c.method === 'POST').length, 1);
+  const h = harness({ extra: true }); const unrelated = structuredClone(h.tools.find(t => t.id === 'unrelated'));
+  await syncKeiki(h.args); assert.equal(h.tools.find(t => t.id === 'retired').enabled, false);
+  assert.deepEqual(h.tools.find(t => t.id === 'unrelated'), unrelated);
+});
+test('readback catches dropped tool updates and unintended configuration changes', async () => {
+  for (const options of [{ ignoreToolWrite: true }, { mutateModel: true }]) await assert.rejects(syncKeiki(harness(options).args));
+});
+test('uncertain mutations fail without retrying or reporting transport secrets', async () => {
+  const h = harness({ failPatch: true }); await assert.rejects(syncKeiki(h.args), error => error.message.includes('Inspect before retrying') && !error.message.includes('secret-bearing'));
+  assert.equal(h.calls.filter(c => c.method !== 'GET').length, 1);
+});
+test('configuration comes from the exact requested revision including rollback', () => {
+  const paths = [], read = path => { paths.push(path); return path.endsWith('.md') ? 'Historical instructions.' : path.endsWith('.json') ? JSON.stringify({ tools: [definition] }) : "const paths = ['/tools/join_meeting'];"; };
+  assert.equal(revisionConfig(commit, read).prompt, 'Historical instructions.');
+  assert.equal(paths.length, 3); assert.throws(() => revisionConfig('main', read));
+  assert.throws(() => revisionConfig(commit, path => path.endsWith('.ts') ? 'missing endpoint' : read(path)));
+  const head = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+  const actual = revisionConfig(head);
+  assert.equal(actual.prompt, execFileSync('git', ['show', `${head}:config/cleo-instructions.md`], { encoding: 'utf8' }).trim());
+  assert.ok(actual.tools.some(t => t.name === 'join_meeting'));
+});
