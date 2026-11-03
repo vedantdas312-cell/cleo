@@ -89,7 +89,8 @@ test('late caption enriches only its winning direct turn and mixed speakers rema
  t.mock.timers.enable({apis:['setTimeout','Date'],now:10000});
  const emitted:MeetingTranscript[]=[],updates:any[]=[];
  const gate=new MeetingTranscriptGate(event=>emitted.push(event),Date.now,1500,update=>updates.push(update));
- const traceId=gate.start('one');const at=new Date().toISOString();t.mock.timers.tick(400);gate.stop('one');
+ const at=new Date().toISOString();t.mock.timers.tick(200);
+ const traceId=gate.start('one');t.mock.timers.tick(400);gate.stop('one');
  gate.direct('one',{id:'direct-one',text:'Explain the clause.',at:new Date().toISOString()});
  gate.caption({id:'late-one',text:'Explain the clause!',at,speakerId:'speaker-a'});
  assert.deepEqual(updates,[{id:'direct-one',traceId,speakerId:'speaker-a'}]);assert.equal(emitted.length,1);
