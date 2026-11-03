@@ -94,8 +94,8 @@ test('late caption enriches only its winning direct turn and mixed speakers rema
  gate.caption({id:'late-one',text:'Explain the clause!',at,speakerId:'speaker-a'});
  assert.deepEqual(updates,[{id:'direct-one',traceId,speakerId:'speaker-a'}]);assert.equal(emitted.length,1);
  gate.caption({id:'mixed',text:'Explain the clause.',at,speakerId:'speaker-b'});
- assert.equal(updates.at(-1).speakerId,undefined);
- gate.caption({id:'again',text:'Explain the clause.',at,speakerId:'speaker-a'});assert.equal(updates.at(-1).speakerId,undefined);
+ assert.equal(updates.at(-1)!.speakerId,undefined);
+ gate.caption({id:'again',text:'Explain the clause.',at,speakerId:'speaker-a'});assert.equal(updates.at(-1)!.speakerId,undefined);
  const count=updates.length;t.mock.timers.tick(100);gate.start('two');gate.stop('two');
  gate.direct('two',{id:'direct-two',text:'Explain the clause.',at:new Date().toISOString()});
  gate.caption({id:'old',text:'Explain the clause.',at,speakerId:'speaker-a'});
