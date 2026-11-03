@@ -70,10 +70,10 @@ export class MeetingTransport {
   private voiceRetryAt=new Map<string,number>();
   private connecting=new Map<string,Promise<MeetingRealtime<MeetingLease>|undefined>>();
   private trace=new Map<string,{event:string;at:number}[]>();
-  private heard=new Map<string,{id:string;source:'direct'|'caption';text:string;at:number;receivedAt:number;paired:boolean}[]>();
+  private heard=new Map<string,{id:string;source:'direct'|'caption';text:string;at:number;receivedAt:number;paired:boolean;traceId?:string}[]>();
   private captionTimers=new Set<ReturnType<typeof setTimeout>>();
   private transcriptGates=new Map<string,MeetingTranscriptGate>();
-  private dialogueState=new Map<string,{speakerId?:string;at:number;redlineId:string|null;mode:'conversation'|'walkthrough'|'greeting';awaitingQuestion:boolean}>();
+  private dialogueState=new Map<string,{traceId?:string;speakerId?:string;at:number;redlineId:string|null;mode:'conversation'|'walkthrough'|'greeting';awaitingQuestion:boolean}>();
   private presentationDiffs=new Map<string,ReturnType<typeof readableDiff>>();
   constructor(sessions: MeetingSessions, options: TransportOptions) {
     this.sessions = sessions; this.options = options;
@@ -310,7 +310,7 @@ export class MeetingTransport {
     if(this.connecting.has(id))return this.connecting.get(id);
     const connect=(async()=>{
       const Voice=this.options.Voice??MeetingRealtime;
-      const gate=new MeetingTranscriptGate((event,source)=>{void this.acceptTranscript(binding,event,source).catch(()=>{});},this.options.now,this.options.directTranscriptFallbackMs);
+      const gate=new MeetingTranscriptGate((event,source)=>{void this.acceptTranscript(binding,event,source).catch(()=>{});},this.options.now,this.options.directTranscriptFallbackMs,update=>this.enrichSpeaker(binding,update));
       this.transcriptGates.get(id)?.close();this.transcriptGates.set(id,gate);
       const voice=new Voice<MeetingLease>({apiKey:this.options.openaiKey,vadProfile:this.options.vadProfile,
         valid:lease=>{if(!this.valid(lease))return false;if(lease.expiresAt-(this.options.now?.()??Date.now())<10000){const next=this.sessions.lease(lease,'speak');if(next.revision!==lease.revision)return false;lease.expiresAt=next.expiresAt;}return true;},
@@ -389,7 +389,7 @@ export class MeetingTransport {
         sent=true;
         if(!this.valid(lease)||this.roomSpeakers.get(id)?.size)return sent;
         // Waiting invites a new participant turn; it is not a playback receipt.
-        this.dialogueState.set(id,{speakerId,at:this.options.now?.()??Date.now(),redlineId:meetingFocus(view),mode,awaitingQuestion:mode==='walkthrough'});
+        this.dialogueState.set(id,{traceId:context?.turnId,speakerId:context?.turnId?this.sessions.speakerForTurn(binding,context.turnId):speakerId,at:this.options.now?.()??Date.now(),redlineId:meetingFocus(view),mode,awaitingQuestion:mode==='walkthrough'});
         const next=this.steeringCache.get(id);
         if(mode==='greeting'||!next||next.revision===appliedRevision||next.revision!==this.sessions.get(binding).guidanceRevision||next.context!==JSON.stringify(this.sessions.recentTranscript(binding))||next.value.action==='none')break;
       }
@@ -493,7 +493,7 @@ export class MeetingTransport {
       // Captions may contain our own voice. Never let those start a feedback loop.
       const speaker = payload.data?.participant;
       if (speaker?.is_bot === true || /^cleo$/i.test(String(payload.data?.speaker_name ?? speaker?.full_name ?? speaker?.name ?? ''))) return true;
-      if(!this.freshRoomEvent(binding,payload.data.timestamp_ms)||typeof payload.data.speaker_uuid!=='string'||!payload.data.speaker_uuid)return true;
+      if(!this.freshRoomEvent(binding,payload.data.timestamp_ms,false)||typeof payload.data.speaker_uuid!=='string'||!payload.data.speaker_uuid)return true;
       const event={id:payload.idempotency_key,text,at:new Date(payload.data.timestamp_ms).toISOString(),speakerId:this.speakerAlias(binding,payload.data.speaker_uuid)};
       const duration=payload.data.duration_ms;
       if(this.transcriptGates.get(binding.sessionId)?.caption({...event,
@@ -509,9 +509,15 @@ export class MeetingTransport {
   private freshRoomEvent(binding:MeetingBinding,at:unknown,caption=true) {
     try{const s=this.active(binding),now=this.options.now?.()??Date.now();return typeof at==='number'&&Number.isFinite(at)&&at>=s.createdAt&&at>=now-30000&&at<=now+5000&&(!caption||at>=(this.roomClock.get(binding.sessionId)??0))&&(!caption||at>=this.sessions.lastOwnerControlAt(binding));}catch{return false;}
   }
+  private enrichSpeaker(binding:MeetingBinding,update:{id:string;traceId:string;speakerId?:string}) {
+    try{
+      this.sessions.enrichTranscriptSpeaker(binding,update);
+      const current=this.dialogueState.get(binding.sessionId);
+      if(current?.traceId===update.traceId)current.speakerId=this.sessions.speakerForTurn(binding,update.traceId);
+    }catch{/* An ended meeting cannot receive late metadata. */}
+  }
   private async acceptTranscript(binding:MeetingBinding,event:Transcript,source:'direct'|'caption'){
     if(!this.freshRoomEvent(binding,Date.parse(event.at),false))return;
-    if(source==='caption'&&Date.parse(event.at)<(this.roomClock.get(binding.sessionId)??0))return;
     const normalize=(s:string)=>s.toLowerCase().replace(/[^\p{L}\p{N}]/gu,'');
     const text=normalize(event.text);if(!text)return;
     const now=this.options.now?.()??Date.now(),at=Date.parse(event.at);
@@ -519,16 +525,22 @@ export class MeetingTransport {
     if(heard.some(t=>t.source===source&&t.id===event.id))return;
     // Pair at most one exact normalized copy from the other ingress. Repeated
     // words with a fresh same-source ID are new utterances, including stops.
-    const counterpart=heard.filter(t=>t.source!==source&&!t.paired&&t.text===text&&Math.abs(t.at-at)<=2500)
-      .sort((a,b)=>Math.abs(a.at-at)-Math.abs(b.at-at))[0];
-    if(counterpart)counterpart.paired=true;
-    heard.push({id:event.id,source,text,at,receivedAt:now,paired:!!counterpart});this.heard.set(binding.sessionId,heard.slice(-80));
-    if(counterpart)return;
+    const candidates=heard.filter(t=>t.source!==source&&!t.paired&&t.text===text&&Math.abs(t.at-at)<=2500)
+      .sort((a,b)=>Math.abs(a.at-at)-Math.abs(b.at-at));
+    const counterpart=candidates[0];
+    if(counterpart){
+      counterpart.paired=true;
+      if(candidates.length===1&&source==='caption'&&event.speakerId&&counterpart.traceId)this.enrichSpeaker(binding,{id:counterpart.id,traceId:counterpart.traceId,speakerId:event.speakerId});
+      heard.push({id:event.id,source,text,at,receivedAt:now,paired:true});this.heard.set(binding.sessionId,heard.slice(-80));
+      return;
+    }
+    if(source==='caption'&&!this.freshRoomEvent(binding,at))return;
+    event={...event,traceId:event.traceId??randomUUID()};
+    heard.push({id:event.id,source,text,at,receivedAt:now,paired:false,traceId:event.traceId});this.heard.set(binding.sessionId,heard.slice(-80));
     this.roomClock.set(binding.sessionId,Math.max(Date.parse(event.at),this.roomClock.get(binding.sessionId)??0));
     this.interruptRoom(binding);
     const previous=this.dialogueState.get(binding.sessionId);
     if(!event.speakerId||event.speakerId!==previous?.speakerId)this.dialogueState.delete(binding.sessionId);
-    event={...event,traceId:event.traceId??randomUUID()};
     const context={turnId:event.traceId!};
     this.sessions.transcript(binding,event);this.refreshSteering(binding,context);this.diagnose(binding,source==='direct'?'meeting_transcript_direct':'meeting_transcript_caption_fallback',context);
     // Keep optional context enrichment independent of public speech; no automatic private notices.

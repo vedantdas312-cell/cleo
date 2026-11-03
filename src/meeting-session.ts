@@ -354,6 +354,21 @@ export class MeetingSessions {
     if(inserted)this.db.prepare('INSERT INTO meeting_transcript_context VALUES(?,?,?,?)').run(b.sessionId,event.id,/^speaker-[a-f0-9]{16}$/.test(event.speakerId??'')?event.speakerId??null:null,/^[a-f0-9-]{36}$/.test(event.traceId??'')?event.traceId??null:null);
     return inserted;
   }
+  enrichTranscriptSpeaker(b:MeetingBinding,event:{id:string;traceId:string;speakerId?:string}) {
+    this.requireActive(b);
+    if(event.speakerId!==undefined&&!/^speaker-[a-f0-9]{16}$/.test(event.speakerId))return;
+    const row=this.db.prepare('SELECT speaker FROM meeting_transcript_context WHERE session=? AND event=? AND trace=?').get(b.sessionId,event.id,event.traceId);
+    if(!row||row.speaker==='')return;
+    // NULL is unknown. Empty string permanently marks conflicting/mixed
+    // evidence, so a subsequent caption cannot reassign that turn to one person.
+    const speaker=!event.speakerId||(row.speaker&&row.speaker!==event.speakerId)?'':event.speakerId;
+    this.db.prepare('UPDATE meeting_transcript_context SET speaker=? WHERE session=? AND event=? AND trace=?').run(speaker,b.sessionId,event.id,event.traceId);
+  }
+  speakerForTurn(b:MeetingBinding,traceId:string) {
+    this.requireActive(b);
+    const rows=this.db.prepare('SELECT speaker FROM meeting_transcript_context WHERE session=? AND trace=?').all(b.sessionId,traceId);
+    return rows.length===1&&rows[0].speaker?String(rows[0].speaker):undefined;
+  }
   claimDelivery(b:MeetingBinding,eventId:string) {
     this.requireActive(b);if(!idOK(eventId))throw new DocumentError('Invalid private reply event ID.');
     return this.db.prepare("INSERT INTO meeting_deliveries VALUES(?,?,'pending') ON CONFLICT DO NOTHING").run(b.sessionId,eventId).changes===1;
