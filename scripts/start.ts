@@ -55,6 +55,7 @@ if (process.env.CLEO_MEETINGS_ENABLED === 'true') {
   const messenger = process.env.KEIKI_NOTICE_API_KEY ? new KeikiPrivateMessenger({ apiKey: process.env.KEIKI_NOTICE_API_KEY, agentId: identity.agentId,
     resolveRecipient: owner => store.getSender(owner,identity.agentId,identity.line) }) : undefined;
   const transport = new MeetingTransport(sessions, { path, publicUrl: config.publicUrl, attendee: new Attendee(attendeeKey), openaiKey,
+    fastFollowups:process.env.CLEO_MEETING_FAST_FOLLOWUPS!=='false',
     vadProfile:meetingVadProfile(process.env.CLEO_MEETING_VAD_PROFILE),
     diagnose: (binding,event,context) => { try { meetingTrace?.record(binding,event,Date.now(),context); } catch { /* Diagnostics cannot disrupt a live turn. */ } },
     webhookSecret: process.env.ATTENDEE_WEBHOOK_SECRET, intelligence: planner, intent:new RealtimeMeetingIntent(openaiKey),messenger,

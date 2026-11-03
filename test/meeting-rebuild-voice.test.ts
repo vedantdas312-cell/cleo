@@ -427,3 +427,27 @@ test('voice records response creation and first generated audio separately from 
   assert.doesNotMatch(JSON.stringify(events),/friend|Payment/);
  }finally{voice.close();}
 });
+
+test('known-speaker clarification skips interpretation, waits for questions and never skips controls or unknown speakers',async()=>{
+ const events:string[]=[];
+ const f=await transportFixture({diagnose:(_b:any,event:string)=>events.push(event),intent:{resolve:async(input:any)=>{f.inputs.push(input);return {addressed:true,command:{action:'explain'}};}}});
+ const room=async(id:string,text:string,speaker?:string)=>{
+  f.advance(2);f.voice().onSpeechStart(id);
+  if(speaker)await f.transport.webhook(f.token,{bot_id:'bot_fixture',idempotency_key:'caption-'+id,trigger:'transcript.update',data:{speaker_uuid:speaker,timestamp_ms:f.now(),transcription:{transcript:text}}});
+  f.voice().onSpeechStop(id);f.voice().onTranscript({id,text});await delay(15);
+ };
+ try{
+  await room('start','Cleo, explain this edit.','alice-provider-id');assert.equal(f.inputs.length,1);
+  assert.equal(f.transport.status(f.binding).walkthrough,'waiting_for_questions');
+  const speaker=f.inputs[0].speakerId;assert.match(speaker,/^speaker-[a-f0-9]{16}$/);
+  await room('follow','Can you make that simpler?','alice-provider-id');assert.equal(f.inputs.length,1);assert.equal(f.turns.length,2);
+  assert.equal(f.sessions.get(f.binding).selectedRedlineId,'r1');assert.ok(events.includes('meeting_followup_fast_path'));
+  const dialogue=f.sessions.publicDialogue(f.binding);assert.equal(dialogue.at(-1)?.speakerId,speaker);assert.ok(dialogue.at(-1)?.traceId);
+  assert.doesNotMatch(JSON.stringify(f.turns),/alice-provider-id/);
+  await room('control','Can you explain that and share your screen?','alice-provider-id');assert.equal(f.inputs.length,2);
+  await room('other','Can you make that simpler?','bob-provider-id');assert.equal(f.inputs.length,3);
+  await room('unknown','Can you make that simpler?');assert.equal(f.inputs.length,4);
+  f.sessions.control(f.binding,f.event('wait'));assert.equal(f.transport.status(f.binding).walkthrough,'off');
+  await room('paused','Can you make that simpler?','bob-provider-id');assert.equal(f.inputs.length,5);
+ }finally{await f.close();}
+});

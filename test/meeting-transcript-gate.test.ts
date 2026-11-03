@@ -71,3 +71,16 @@ test('new room speech supersedes old work, and a lost audio stream retains capti
   t.mock.timers.tick(30000);assert.equal(gate.caption({...event,at:new Date().toISOString()}),false);
   gate.close();assert.equal(gate.caption(event),false);
 });
+
+test('Qwen turn correlation and known speaker survive direct and caption paths without guessing mixed voices',t=>{
+ t.mock.timers.enable({apis:['setTimeout','Date'],now:10000});
+ const emitted:MeetingTranscript[]=[];const gate=new MeetingTranscriptGate(event=>emitted.push(event));
+ const first=gate.start('a',['speaker-one']);gate.stop('a');gate.direct('a',{id:'a',text:'Question',at:new Date().toISOString()});
+ assert.equal(emitted[0].traceId,first);assert.equal(emitted[0].speakerId,'speaker-one');
+ const second=gate.start('b');gate.caption({id:'b1',text:'Follow-up',at:new Date().toISOString(),speakerId:'speaker-two'});gate.stop('b');t.mock.timers.tick(1500);
+ assert.equal(emitted[1].traceId,second);assert.equal(emitted[1].speakerId,'speaker-two');assert.notEqual(first,second);
+ gate.start('c',['speaker-one']);gate.speaker('speaker-two');gate.stop('c');gate.direct('c',{id:'c',text:'Overlapping speech',at:new Date().toISOString()});
+ assert.equal(emitted[2].speakerId,undefined);
+ gate.start('d');gate.direct('b',{id:'late-b',text:'Stale result',at:new Date().toISOString()});assert.equal(emitted.length,3);
+ gate.stop('d');gate.direct('d',{id:'d',text:'Unidentified voice',at:new Date().toISOString()});assert.equal(emitted[3].speakerId,undefined);gate.close();
+});

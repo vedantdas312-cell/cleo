@@ -1,35 +1,42 @@
-export type MeetingTranscript = { id: string; text: string; at: string; traceId?:string };
+import {randomUUID} from 'node:crypto';
+import {RealtimeTurnState} from './realtime-turn-state.mjs';
+export type MeetingTranscript = { id: string; text: string; at: string; traceId?:string; speakerId?:string };
 type MeetingCaption = MeetingTranscript & {speakerId?:string;durationMs?:number};
-type Turn = { id: string; traceId?:string; startedAt: number; stopped: boolean; winner?: 'direct'|'caption'; captions: MeetingCaption[]; timer?: ReturnType<typeof setTimeout> };
+type Turn = { id: string; traceId:string; speakers:Set<string>; startedAt: number; stopped: boolean; winner?: 'direct'|'caption'; captions: MeetingCaption[]; timer?: ReturnType<typeof setTimeout> };
 
 // Captions and direct transcription describe the same room audio with different
 // wording and segmentation. Choose one source per detected turn, not by text.
 export class MeetingTranscriptGate {
   private turn?: Turn;
-  private oldIds = new Set<string>();
+  private turns=new RealtimeTurnState({createVoiceTurnId:()=>randomUUID()});
   private emit: (event: MeetingTranscript, source:'direct'|'caption')=>void;
   private now: ()=>number;
   private fallbackMs:number;
   constructor(emit: (event: MeetingTranscript, source:'direct'|'caption')=>void,
     now: ()=>number = Date.now, fallbackMs = 1500) {this.emit=emit;this.now=now;this.fallbackMs=fallbackMs;}
-  start(id?:string,traceId?:string) {
+  start(id?:string,speakers:string[] = []) {
     if(!id)return;
-    if(this.turn){clearTimeout(this.turn.timer);this.oldIds.add(this.turn.id);}
-    this.oldIds=new Set([...this.oldIds].slice(-8));
-    this.turn={id,traceId,startedAt:this.now(),stopped:false,captions:[]};
+    if(this.turn)clearTimeout(this.turn.timer);
+    const {context}=this.turns.beginVoice(id);this.turns.commit(context);
+    this.turn={id,traceId:context!.turnId,speakers:new Set(speakers),startedAt:this.now(),stopped:false,captions:[]};
+    return context!.turnId;
   }
+  speaker(id:string) { if(this.turn&&!this.turn.stopped&&!this.turn.winner)this.turn.speakers.add(id); }
+  private speakerId(turn:Turn) { return turn.speakers.size===1?[...turn.speakers][0]:undefined; }
   stop(id?:string) {
-    const turn=this.turn;if(!turn||turn.id!==id)return;
-    turn.stopped=true;this.schedule(turn);
+    const turn=this.turn;if(!turn||(id&&turn.id!==id))return;
+    this.turns.endSpeech();turn.stopped=true;this.schedule(turn);return turn.traceId;
   }
   direct(id:string,event:MeetingTranscript) {
-    if(this.oldIds.has(id))return;
     const turn=this.turn;
-    if(turn?.id===id){
-      if(turn.winner)return;
-      turn.winner='direct';clearTimeout(turn.timer);turn.captions=[];
-    }
-    this.emit(event,'direct');
+    // A late transcription cannot reclaim a newer VAD turn.
+    if(turn&&turn.id!==id)return;
+    if(turn?.winner)return;
+    if(!turn){const {context}=this.turns.beginVoice(id);this.turns.commit(context);this.turns.endSpeech();}
+    const completed=this.turns.completeInput(id);
+    if(completed.invalid||completed.duplicate||this.turns.isStale(completed.context))return;
+    if(turn){turn.winner='direct';clearTimeout(turn.timer);turn.captions=[];}
+    this.emit({...event,traceId:completed.context.turnId,...(turn?{speakerId:this.speakerId(turn)}:{})},'direct');
   }
   // False means no usable audio turn exists: retain the ordinary caption path.
   caption(event:MeetingCaption):boolean {
@@ -37,6 +44,7 @@ export class MeetingTranscriptGate {
     // A delayed caption from before the current VAD turn must not start it over.
     if(Date.parse(event.at)<turn.startedAt-1000||turn.winner)return true;
     if(turn.captions.some(c=>c.id===event.id))return true;
+    if(event.speakerId)turn.speakers.add(event.speakerId);
     // Attendee upserts closed captions, then sends a fresh delivery ID. The
     // speaker and original start remain stable across cumulative/corrected text.
     // Different starts/speakers are separate utterances, even with equal words.
@@ -56,11 +64,11 @@ export class MeetingTranscriptGate {
     turn.timer=setTimeout(()=>{
       turn.timer=undefined;
       if(this.turn!==turn||turn.winner||!turn.captions.length)return;
-      turn.winner='caption';
+      turn.winner='caption';this.turns.completeInput(turn.id);
       const last=turn.captions.at(-1)!;
-      this.emit({id:last.id,at:last.at,traceId:turn.traceId,text:turn.captions.map(c=>c.text).join(' ').slice(-6000)},'caption');
+      this.emit({id:last.id,at:last.at,traceId:turn.traceId,speakerId:this.speakerId(turn),text:turn.captions.map(c=>c.text).join(' ').slice(-6000)},'caption');
       turn.captions=[];
     },this.fallbackMs);turn.timer.unref();
   }
-  close(){clearTimeout(this.turn?.timer);this.turn=undefined;this.oldIds.clear();}
+  close(){clearTimeout(this.turn?.timer);this.turn=undefined;this.turns.close();}
 }
