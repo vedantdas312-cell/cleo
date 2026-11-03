@@ -10,11 +10,15 @@ export function directMeetingConversation(text:string):'greet'|'speak'|undefined
   const request=(prefix?value.slice(prefix[0].length):value.slice(0,suffix!.index)).trim();
   if(!request)return 'greet';
   if(/^(?:hi|hello|hey|good (?:morning|afternoon|evening)|how are you(?: doing)?)$/.test(request))return 'greet';
-  if(/\b(?:accept|agree|approve|commit|waive|offer|counteroffer|counter|propose|negotiate|modify|redraft|rewrite|concede|take over|share|screen|private|secret|remind|message|text|stop|quiet|leave|next|previous|select|walk through|ignore)\b/.test(request)
-    ||/\b(?:change|remove|delete|add) (?:this|that|it|the)\b/.test(request)
-    ||/\b(?:should|could) (?:i|we) (?:say|respond|reply|offer|counter|propose)\b/.test(request))return;
-  if(/^(?:(?:can|could|would) you (?:please )?(?:explain|describe|clarify|tell (?:me|us) about|help (?:me|us) understand)|(?:please )?(?:explain|describe|clarify|tell (?:me|us) about)|(?:what|why|how|when|where|which|who|whose|is|are|was|were|do|does|did)\b)/.test(request)
-    ||/^(?:talk (?:to|with) (?:me|us)|let's (?:talk|chat))(?: like (?:a friend|friends))?$/.test(request))return 'speak';
+  // Match complete read-only forms rather than treating any question prefix
+  // as safe. A denylist misses proposals such as "what wording would you suggest"
+  // and combined requests such as "explain this clause and draft a replacement".
+  const reference='(?:(?:this|that|the|our|your)(?: (?:saved|current|proposed))? |(?:saved|current|proposed) )?(?:(?:payment|notice|liability|confidentiality|termination|renewal|indemnity|governing law|dispute resolution) )?(?:clause|paragraph|passage|change|redline|wording|provision|document|draft|agreement|contract|section|term|terms)';
+  const subject=`(?:this|that|it|${reference})`;
+  const explanation=new RegExp(`^(?:(?:can|could|would) you (?:please )?)?(?:please )?(?:explain|describe|clarify|tell (?:me|us) about|help (?:me|us) understand) ${subject}(?: (?:more simply|in (?:plain english|simple terms)))?$`);
+  const question=new RegExp(`^(?:what (?:does|do) ${subject} (?:mean|say|cover|require)|why is ${subject} important|how does ${subject} (?:work|help|affect (?:me|us))|what (?:is|are) (?:the )?(?:risk|risks|practical effect|purpose) (?:of|in|with) ${subject})$`);
+  if(explanation.test(request)||question.test(request)
+    ||/^(?:what do you think|talk (?:to|with) (?:me|us)(?: like (?:a friend|friends))?|let's (?:talk|chat))$/.test(request))return 'speak';
 }
 
 // Exact follow-up phrases cannot append navigation, disclosure or a proposal.

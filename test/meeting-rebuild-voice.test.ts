@@ -36,7 +36,7 @@ test('public request reconstructs document and bounded steering, never forwards 
  const voice=new MeetingRealtime({apiKey:'fixture',valid:()=>true,send:()=>true,Session:Session as unknown as typeof RealtimeSession});await voice.connect();
  const request=voice.respond({document:{...doc,privateNotes:'PRIVATE_SENTINEL'} as any,dialogue:['Hello'],steering:{direction:'clarify',privateText:'PRIVATE_SENTINEL'} as any},{revision:1});
  const session=Session.latest,config=session.config;assert.equal(config.model,'gpt-realtime-2.1');assert.equal(config.config.audio.output.voice,'marin');
- const sent=JSON.stringify(session.sent);assert.doesNotMatch(sent,/PRIVATE_SENTINEL|SCRIPT/);assert.match(session.agent.instructions,/Internal boundaries, not a speech script/);assert.doesNotMatch(session.sent.at(-1).response.instructions,/Internal boundaries/);assert.equal(session.sent.at(-1).response.conversation,undefined);
+ const sent=JSON.stringify(session.sent);assert.doesNotMatch(sent,/PRIVATE_SENTINEL|SCRIPT/);assert.match(session.agent.instructions,/Internal boundaries, not a speech script/);assert.ok(session.sent.at(-1).response.instructions.startsWith(session.agent.instructions));assert.equal(session.sent.at(-1).response.conversation,undefined);
  session.start();session.audio(960);session.done();await delay(25);assert.equal(await request,true);voice.close();
 });
 test('voice evidence uses chronological public turns once instead of duplicate dialogue copies',async()=>{
@@ -86,13 +86,17 @@ test('direct greeting and followup bypass private intelligence; captions dedupe,
 });
 test('explicit ordinary questions reach voice without the intent wait; proposals retain model routing and review',async()=>{
  const events:string[]=[];
- const f=await transportFixture({diagnose:(_b:any,event:string)=>events.push(event),intent:{resolve:async(input:any)=>{f.inputs.push(input);await delay(40);return {addressed:true,command:{action:input.text.includes('offer')?'propose':'speak'}};}}});
+ const f=await transportFixture({diagnose:(_b:any,event:string)=>events.push(event),intent:{resolve:async(input:any)=>{f.inputs.push(input);await delay(40);return {addressed:true,command:{action:'propose'}};}}});
  try{
   f.voice().onTranscript({id:'fast-question',text:'Cleo, what does the saved payment change mean?'});await delay(10);
   assert.equal(f.turns.length,1);assert.equal(f.inputs.length,0);assert.ok(events.includes('meeting_direct_fast_path'));
-  f.voice().onTranscript({id:'proposal',text:'Cleo, could you offer forty-five days?'});await delay(10);
-  assert.equal(f.inputs.length,1);assert.equal(f.turns.length,1,'proposal must wait for interpretation');
-  await delay(40);assert.equal(f.turns.length,1);assert.equal(f.scripts.length,0,'no unreviewed proposal can become public audio');
+  const proposals=['Cleo, could you offer forty-five days?','Cleo, what wording would you suggest for a new liability cap?','Cleo, why don’t we settle at forty-five days?','Cleo, explain this clause and draft a replacement.'];
+  for(const [index,text] of proposals.entries()){
+   f.voice().onTranscript({id:'proposal-'+index,text});await delay(10);
+   assert.equal(f.inputs.length,index+1);assert.equal(f.turns.length,1,'proposal must wait for interpretation');
+   await delay(40);assert.equal(f.turns.length,1);assert.equal(f.scripts.length,0,'no unreviewed proposal can become public audio');
+  }
+  assert.equal(f.sessions.get(f.binding).share,false);assert.equal(f.sessions.get(f.binding).takeover,false);
  }finally{await f.close();}
 });
 test('caption fragments do not start and cancel a reply before the matching direct audio turn arrives',async()=>{
@@ -548,4 +552,16 @@ test('a late caption for an older turn never assigns its speaker to the current 
   f.advance(1000);f.voice().onSpeechStart('follow');await caption('follow-caption','Can you make that simpler?',f.now());f.voice().onSpeechStop('follow');f.voice().onTranscript({id:'follow',text:'Can you make that simpler?'});await delay(10);
   assert.equal(f.inputs.length,3,'old turn metadata cannot authorize a same-speaker shortcut for the newer turn');
  }finally{await f.close();}
+});
+
+test('empty chronological evidence falls back to supplied dialogue without dropping the current request',async()=>{
+ const voice=new MeetingRealtime({apiKey:'fixture',valid:()=>true,send:()=>true,Session:Session as unknown as typeof RealtimeSession});await voice.connect();
+ try{
+  const result=voice.respond({document:doc,dialogue:['What does this clause mean?'],previousSpeech:['We were discussing payment.'],publicTurns:[]},{revision:1});
+  const request=Session.latest.sent.at(-1).response;
+  const evidence=JSON.parse(request.instructions.split('PUBLIC EVIDENCE:\n')[1]);
+  assert.deepEqual(evidence.dialogue,['What does this clause mean?']);assert.deepEqual(evidence.previousPublicSpeech,['We were discussing payment.']);
+  assert.ok(request.instructions.startsWith(Session.latest.agent.instructions),'response override retains standing policy');
+  Session.latest.start();Session.latest.audio(960);Session.latest.done();await delay(25);assert.equal(await result,true);
+ }finally{voice.close();}
 });
