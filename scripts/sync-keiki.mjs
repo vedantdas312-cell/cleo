@@ -1,0 +1,122 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { appendFile } from 'node:fs/promises';
+import { isDeepStrictEqual } from 'node:util';
+import { pathToFileURL } from 'node:url';
+import { target } from './deploy-maritime.mjs';
+
+export const agentId = '7ea7d5ff-273e-4dc0-a563-678cd54f3157';
+const origin = 'https://onkeiki.com/api/v1/developer/';
+export function revisionConfig(commit, read = (path) => execFileSync('git', ['show', `${commit}:${path}`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })) {
+  assert.match(commit ?? '', /^[a-f0-9]{40}$/, 'Use a full checked revision.');
+  // Read the deployment target, not the runner checkout: rollbacks need their own instructions.
+  const prompt = read('config/cleo-instructions.md').trim();
+  const { tools } = JSON.parse(read('config/cleo-skill-tools.json'));
+  const server = read('src/server.ts');
+  assert.ok(prompt && Array.isArray(tools) && tools.length, 'Missing revision configuration.');
+  const names = new Set(), paths = new Set();
+  for (const tool of tools) {
+    assert.match(tool.name, /^[a-z][a-z0-9_]+$/);
+    assert.equal(tool.path, `/tools/${tool.name}`);
+    assert.ok(!names.has(tool.name) && !paths.has(tool.path), 'Duplicate tool definition.');
+    assert.ok(server.includes(`'${tool.path}'`), 'Tool is absent from the target server.');
+    assert.ok(tool.description && tool.input_schema?.type === 'object', 'Invalid tool definition.');
+    names.add(tool.name); paths.add(tool.path);
+  }
+  return { prompt, tools };
+}
+function owned(tool) {
+  return typeof tool.webhook_url === 'string' && tool.webhook_url.startsWith(`${target.origin}/tools/`);
+}
+function inventory(config, live, desired) {
+  assert.equal(config.agent_id, agentId, 'Wrong Keiki agent.');
+  assert.equal(config.name, 'Cleo', 'Wrong Keiki agent name.');
+  assert.ok(Array.isArray(live), 'Missing Keiki tool inventory.');
+  const names = new Set(), ids = new Set();
+  for (const tool of live) {
+    assert.equal(tool.dev_agent_id, agentId, 'Wrong tool owner.');
+    assert.ok(tool.id && !ids.has(tool.id) && !names.has(tool.name), 'Ambiguous Keiki tool inventory.');
+    ids.add(tool.id); names.add(tool.name);
+    const definition = desired.tools.find(t => t.name === tool.name);
+    if (definition) {
+      assert.equal(tool.webhook_url, target.origin + definition.path, 'Unexpected tool destination; inspect before syncing.');
+      assert.equal(tool.execution_type, 'webhook', 'Unexpected tool execution type.');
+    }
+  }
+}
+export async function syncKeiki({ apiKey, commit, desired = revisionConfig(commit), checkOnly = false, fetchImpl = fetch, report = console.log }) {
+  assert.ok(apiKey, 'Set KEIKI_DEPLOY_KEY in GitHub secrets.');
+  assert.match(commit ?? '', /^[a-f0-9]{40}$/);
+  async function api(path, method = 'GET', body) {
+    let response;
+    try {
+      response = await fetchImpl(origin + path, { method, redirect: 'error', signal: AbortSignal.timeout(30_000),
+        headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
+        ...(body ? { body: JSON.stringify(body) } : {}) });
+    } catch { throw new Error('Keiki request could not be confirmed. Inspect before retrying.'); }
+    if (!response.ok) throw new Error(`Keiki ${method} failed (HTTP ${response.status}).`);
+    try { return await response.json(); } catch { throw new Error('Keiki returned an invalid response.'); }
+  }
+  const before = await api(`config?agent_id=${agentId}`);
+  const live = (await api(`tools?agent_id=${agentId}`)).tools;
+  inventory(before, live, desired);
+  if (checkOnly) {
+    report(`Keiki credential, agent and tool destinations verified for ${commit}; no settings changed.`);
+    return;
+  }
+  const health = await fetchImpl(`${target.origin}/health`, { redirect: 'error', signal: AbortSignal.timeout(15_000) });
+  assert.ok(health.ok, 'Backend is not healthy; Keiki settings unchanged.');
+  const state = await health.json();
+  assert.ok(state.ok === true && state.service === 'cleo-redlines' && state.revision === commit, 'Backend revision mismatch; Keiki settings unchanged.');
+  let changed = 0;
+  for (const definition of desired.tools) {
+    const old = live.find(t => t.name === definition.name);
+    if (old?.enabled === true && old.description === definition.description && isDeepStrictEqual(old.input_schema, definition.input_schema)) continue;
+    // No blind retries: even a lost response to tool creation can have succeeded.
+    await api(old ? `tools/${encodeURIComponent(old.id)}` : 'tools', old ? 'PATCH' : 'POST', {
+      agent_id: agentId, name: definition.name, description: definition.description, inputSchema: definition.input_schema,
+      executionType: 'webhook', webhookUrl: target.origin + definition.path, enabled: true, timeout: old?.timeout ?? 120000,
+    });
+    changed++;
+  }
+  // Retire only this service's webhook tools. Keep unrelated integrations untouched.
+  const retired = live.filter(t => owned(t) && !desired.tools.some(d => d.name === t.name));
+  for (const tool of retired.filter(t => t.enabled)) {
+    await api(`tools/${encodeURIComponent(tool.id)}`, 'PATCH', { agent_id: agentId, enabled: false }); changed++;
+  }
+  if (before.system_prompt?.trim() !== desired.prompt.trim()) {
+    await api('config', 'PATCH', { agent_id: agentId, system_prompt: desired.prompt }); changed++;
+  }
+  const after = await api(`config?agent_id=${agentId}`), afterTools = (await api(`tools?agent_id=${agentId}`)).tools;
+  inventory(after, afterTools, desired);
+  assert.equal(after.system_prompt?.trim(), desired.prompt.trim(), 'Keiki instructions did not match after syncing.');
+  for (const key of Object.keys(before).filter(k => !['system_prompt', 'updated_at'].includes(k))) {
+    assert.ok(isDeepStrictEqual(after[key], before[key]), 'Unexpected Keiki configuration change.');
+  }
+  assert.equal(afterTools.length, live.length + desired.tools.filter(d => !live.some(t => t.name === d.name)).length, 'Tool inventory changed unexpectedly.');
+  for (const definition of desired.tools) {
+    const tool = afterTools.find(t => t.name === definition.name);
+    assert.ok(tool?.enabled === true && tool.description === definition.description && isDeepStrictEqual(tool.input_schema, definition.input_schema), 'Keiki tool did not match after syncing.');
+  }
+  for (const old of live) {
+    const updated = afterTools.find(t => t.id === old.id);
+    assert.ok(updated, 'An existing tool disappeared.');
+    const managed = desired.tools.some(d => d.name === old.name), removed = retired.some(t => t.id === old.id);
+    if (removed) assert.equal(updated.enabled, false, 'Retired tool is still enabled.');
+    const allowed = ['updated_at', ...(managed ? ['description', 'input_schema', 'enabled'] : removed ? ['enabled'] : [])];
+    for (const key of Object.keys(old).filter(k => !allowed.includes(k))) assert.ok(isDeepStrictEqual(updated[key], old[key]), 'Unexpected tool configuration change.');
+  }
+  report(`Verified Keiki instructions and ${desired.tools.length} tools at revision ${commit}; ${changed} settings updated.`);
+  return { commit, tools: desired.tools.length, changed };
+}
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  try {
+    const result = await syncKeiki({ apiKey: process.env.KEIKI_DEPLOY_KEY, commit: process.env.CLEO_DEPLOY_COMMIT, checkOnly: process.argv.includes('--check') });
+    if (result && process.env.GITHUB_STEP_SUMMARY) await appendFile(process.env.GITHUB_STEP_SUMMARY,
+      `Verified Keiki instructions and ${result.tools} tools against deployed revision \`${result.commit}\`.\n`);
+  } catch {
+    // Provider errors/assertion values can contain keys, prompts or private URLs.
+    console.error('Keiki sync could not be verified. Deployment is incomplete; inspect configuration before retrying. No automatic rollback or retry was performed.');
+    process.exitCode = 1;
+  }
+}
