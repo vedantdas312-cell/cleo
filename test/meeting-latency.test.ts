@@ -43,3 +43,13 @@ test('percentiles pair concurrent spans and profiles, include interruptions and 
  assert.equal(metric('request_to_first_audio_sent_ms').p50,100);assert.equal(metric('request_to_first_audio_sent_ms').p95,300);
  assert.ok(summary.metrics.every(m=>m.profile==='server_300'));
 });
+
+test('direct conversation is measured separately from interpreted and follow-up routes',()=>{
+ const rows:MeetingTimingRow[]=[
+  {session:'session',turnId:'direct',spanId:'a',event:'meeting_direct_fast_path',at:10,profile:'semantic_medium',operation:''},
+  {session:'session',turnId:'direct',spanId:'a',event:'meeting_voice_response_requested',at:20,profile:'semantic_medium',operation:''},
+  {session:'session',turnId:'direct',spanId:'a',event:'meeting_voice_first_frame_sent',at:30,profile:'semantic_medium',operation:''},
+ ];
+ const metric=summarizeMeetingLatency(rows).metrics.find(m=>m.metric==='request_to_first_audio_sent_ms');
+ assert.deepEqual(metric,{profile:'semantic_medium',route:'direct',metric:'request_to_first_audio_sent_ms',count:1,p50:10,p95:10});
+});

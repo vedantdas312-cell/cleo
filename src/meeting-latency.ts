@@ -35,7 +35,7 @@ export function summarizeMeetingLatency(rows:MeetingTimingRow[]) {
     group.sort((a,b)=>a.at-b.at);
     const first=(event:string)=>group.find(r=>r.event===event)?.at;
     const profile=group.find(r=>r.profile)?.profile??'unknown';
-    const route=group.some(r=>r.event==='meeting_followup_fast_path')?'fast_followup':group.some(r=>r.event==='meeting_intent_started')?'interpreted':'other';
+    const route=group.some(r=>r.event==='meeting_direct_fast_path')?'direct':group.some(r=>r.event==='meeting_followup_fast_path')?'fast_followup':group.some(r=>r.event==='meeting_intent_started')?'interpreted':'other';
     add(profile,route,'speech_stop_to_transcript_ms',first('meeting_room_speech_stopped'),first('meeting_transcript_direct')??first('meeting_transcript_caption_fallback'));
     add(profile,route,'speech_stop_to_response_created_ms',first('meeting_room_speech_stopped'),first('meeting_voice_response_created'));
     add(profile,route,'speech_stop_to_first_audio_sent_ms',first('meeting_room_speech_stopped'),first('meeting_voice_first_frame_sent')??first('meeting_script_first_frame_sent'));
