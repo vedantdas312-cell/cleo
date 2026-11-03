@@ -6,7 +6,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {WebSocket} from 'ws';
 import {RealtimeSession} from '@openai/agents/realtime';
 import {MeetingRealtime} from '../src/meeting-realtime.ts';
-import {MeetingSessions,type OwnerMeetingEvent} from '../src/meeting-session.ts';
+import {MeetingSessions,type PublicDocument,type OwnerMeetingEvent} from '../src/meeting-session.ts';
 import {MeetingIntelligence} from '../src/meeting-intelligence.ts';
 import {MeetingTransport} from '../src/meeting-transport.ts';
 import {Attendee} from '../src/attendee.ts';
@@ -46,7 +46,7 @@ test('voice reports direct transcription, cancels on human VAD and caps queued a
  Session.latest.transport.emit('*',{type:'input_audio_buffer.speech_started'});Session.latest.transport.emit('*',{type:'conversation.item.input_audio_transcription.completed',item_id:'turn',transcript:'Hello Cleo'});
  assert.equal(starts,1);assert.deepEqual(transcripts,[{id:'turn',text:'Hello Cleo'}]);voice.close();
 });
-function store(){let now=Date.now();const sessions=new MeetingSessions(':memory:',{now:()=>now});const binding=sessions.create({owner:'owner',sourceId:'saved',meetingUrl:'https://meet.google.com/abc-defg-hij',publicDocument:doc});const event=(text:string):OwnerMeetingEvent=>({id:'event-'+(++now),owner:'owner',text,at:new Date(now).toISOString(),channel:'imessage',isDirect:true});return {sessions,binding,event,now:()=>now,advance:(n:number)=>{now+=n;}};}
+function store(document:PublicDocument=doc){let now=Date.now();const sessions=new MeetingSessions(':memory:',{now:()=>now});const binding=sessions.create({owner:'owner',sourceId:'saved',meetingUrl:'https://meet.google.com/abc-defg-hij',publicDocument:document});const event=(text:string):OwnerMeetingEvent=>({id:'event-'+(++now),owner:'owner',text,at:new Date(now).toISOString(),channel:'imessage',isDirect:true});return {sessions,binding,event,now:()=>now,advance:(n:number)=>{now+=n;}};}
 test('speech, sharing and private guidance have independent revisions; screen leases last five seconds',()=>{
  const f=store(),{sessions:s,binding:b}=f;s.control(b,f.event('take over and share your screen'));const speech=s.lease(b,'speak'),share=s.lease(b,'share'),rev=s.get(b);
  assert.equal(share.expiresAt-f.now(),5000);s.control(b,f.event('Keep this private.'));assert.equal(s.assertLease(speech),true);assert.equal(s.assertLease(share),true);assert.equal(s.get(b).guidanceRevision,rev.guidanceRevision+1);
@@ -55,7 +55,7 @@ test('speech, sharing and private guidance have independent revisions; screen le
  s.control(b,f.event('speak'));const next=s.lease(b,'speak');s.control(b,f.event('stop sharing'));assert.equal(s.assertLease(next),true);assert.throws(()=>s.assertLease(share));s.close();
 });
 async function transportFixture(options:Record<string,any>={}){
- const f=store(),calls:any[]=[],turns:any[]=[],inputs:any[]=[],scripts:string[]=[];let voiceOptions:any;
+ const f=store(options.document??doc),calls:any[]=[],turns:any[]=[],inputs:any[]=[],scripts:string[]=[];let voiceOptions:any;
  class Voice {constructor(opts:any){voiceOptions=opts;}async connect(){}receiveAudio(){}cancel(){options.onCancel?.();}close(){}async respond(turn:any){turns.push(turn);if(options.onRespond)return options.onRespond(turn);return true;}async speak(text:string){scripts.push(text);if(options.onSpeak)return options.onSpeak(text);return true;}}
  const attendee=new Attendee('fixture',(async(url:any,init:any)=>{const body=init?.body?JSON.parse(init.body):undefined;calls.push(body);if(body?.screenshare_url&&options.beforeShareResponse)await options.beforeShareResponse();return new Response(String(url).endsWith('/bots')?JSON.stringify({id:'bot_fixture',state:'joining'}):null);}) as typeof fetch);
  const transport=new MeetingTransport(f.sessions,{path:':memory:',publicUrl:'https://cleo.example',attendee,openaiKey:'fixture',Voice:Voice as any,now:f.now,captionFallbackMs:30,intent:{resolve:async(input:any)=>{inputs.push(input);return {addressed:!input.text.includes('weather'),command:{action:input.text.includes('take over')?'takeover':'speak'}};}},...options,...(options.intelligenceFactory?{intelligence:options.intelligenceFactory(f.sessions)}:{})});
@@ -449,6 +449,28 @@ test('known-speaker clarification skips interpretation, waits for questions and 
   await room('unknown','Can you make that simpler?');assert.equal(f.inputs.length,4);
   f.sessions.control(f.binding,f.event('wait'));assert.equal(f.transport.status(f.binding).walkthrough,'off');
   await room('paused','Can you make that simpler?','bob-provider-id');assert.equal(f.inputs.length,5);
+ }finally{await f.close();}
+});
+
+test('generated draft shares saved passages, waits after each explanation and follows explicit navigation',async()=>{
+ const document:PublicDocument={title:'Draft for review',paragraphs:[{id:'p1',text:'Each party must protect confidential information.'},{id:'p2',text:'The duties last two years.'}],redlines:[],sections:[{id:'s1',paragraphId:'p1'},{id:'s2',paragraphId:'p2'}]};
+ const f=await transportFixture({document,intent:{resolve:async(input:any)=>{f.inputs.push(input);return {addressed:true,command:input.text.includes('next')?{action:'combined',actions:[{action:'next'},{action:'explain'}]}:{action:'explain'}};}}});
+ try{
+  f.sessions.control(f.binding,f.event('share your screen'));await delay(10);
+  const token=new URL(f.calls.find(c=>c?.screenshare_url).screenshare_url).hash.slice(1);
+  assert.equal(f.transport.presentation(token)?.selectedSectionId,'s1');assert.equal(f.transport.presentation(token)?.mode,'contract');
+  assert.deepEqual(f.transport.presentation(token)?.document.sections,document.sections);
+  f.voice().onTranscript({id:'draft-start',text:'Walk me through this document.'});await delay(20);
+  assert.equal(f.turns.length,1);assert.equal(f.turns[0].selectedSectionId,'s1');assert.equal(f.turns[0].mode,'walkthrough');
+  assert.equal(f.transport.status(f.binding).walkthrough,'waiting_for_questions');
+  await delay(30);assert.equal(f.turns.length,1);assert.equal(f.sessions.get(f.binding).selectedSectionId,'s1');
+  f.voice().onTranscript({id:'draft-question',text:'What does that mean in practice?'});await delay(20);
+  assert.equal(f.turns.length,2);assert.equal(f.turns.at(-1).selectedSectionId,'s1');
+  assert.deepEqual(f.inputs.at(-1).sections,[{id:'s1',text:document.paragraphs[0].text},{id:'s2',text:document.paragraphs[1].text}]);
+  f.voice().onTranscript({id:'draft-next',text:'Explain the next passage.'});await delay(20);
+  assert.equal(f.turns.length,3);assert.equal(f.turns.at(-1).selectedSectionId,'s2');assert.equal(f.transport.presentation(token)?.selectedSectionId,'s2');
+  assert.equal(f.calls.filter(c=>c?.screenshare_url).length,1);
+  f.sessions.control(f.binding,f.event('stop sharing'));await delay(10);assert.equal(f.transport.presentation(token),undefined);
  }finally{await f.close();}
 });
 

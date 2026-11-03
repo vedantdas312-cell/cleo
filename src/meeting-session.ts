@@ -7,20 +7,22 @@ import { DocumentError } from './docx.ts';
 export type MeetingBinding = { owner: string; sourceId: string; sessionId: string };
 export type PublicDocument = {
   title: string;
+  sections?: {id:string;paragraphId:string}[];
   paragraphs: { id: string; text: string }[];
   redlines: { id: string; paragraphId: string; original: string; replacement: string }[];
 };
 export type MeetingSession = MeetingBinding & {
   meetingUrl: string; providerBotId?: string; status: 'active' | 'ended';
   speak: boolean; share: boolean; revision: number; speechRevision: number; shareRevision: number; guidanceRevision: number; takeover: boolean; paused: boolean; createdAt: number; expiresAt: number;
-  selectedRedlineId: string | null; approvedRedlineIds: string[];
+  selectedRedlineId: string | null; selectedSectionId?:string|null; approvedRedlineIds: string[];
   googleDocumentId?: string;
 };
 export type OwnerMeetingEvent = { id: string; owner: string; text: string; at: string; channel: 'imessage'; isDirect: true };
 export type MeetingLease = MeetingBinding & { capability: 'speak' | 'share'; revision: number; expiresAt: number };
 export type MeetingScope = 'speech' | 'share' | 'guidance' | 'presentation' | 'end';
-export type MeetingAction = 'greet' | 'propose' | 'takeover' | 'speak' | 'quiet' | 'share' | 'stop_share' | 'stop' | 'select' | 'approve' | 'note' | 'remind' | 'explain' | 'walkthrough' | 'next' | 'previous' | 'combined';
-export type MeetingCommand = { action: MeetingAction; redlineId?: string; actions?: MeetingCommand[] };
+export type MeetingAction = 'greet' | 'propose' | 'takeover' | 'speak' | 'quiet' | 'share' | 'stop_share' | 'stop' | 'select' | 'select_section' | 'approve' | 'note' | 'remind' | 'explain' | 'walkthrough' | 'next' | 'previous' | 'combined';
+export type MeetingCommand = { action: MeetingAction; redlineId?: string; sectionId?:string; actions?: MeetingCommand[] };
+export const meetingFocus = (s:Pick<MeetingSession,'selectedRedlineId'|'selectedSectionId'>) => s.selectedSectionId??s.selectedRedlineId;
 const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const bounded = (s: unknown, max: number): s is string => typeof s === 'string' && !!s.trim() && s.length <= max;
 const idOK = (s: unknown): s is string => typeof s === 'string' && /^[\w:.-]{1,200}$/.test(s);
@@ -44,7 +46,16 @@ export function publicDocument(input: PublicDocument): PublicDocument {
     redlineIds.add(r.id);
     return { id: r.id, paragraphId: r.paragraphId, original: r.original, replacement: r.replacement };
   });
-  return { title: input.title, paragraphs, redlines };
+  let sections:PublicDocument['sections'];
+  if(input.sections!==undefined){
+    if(!Array.isArray(input.sections)||!input.sections.length||input.sections.length>3000)throw new DocumentError('Invalid document passages.');
+    const seen=new Set<string>();
+    sections=input.sections.map((s,i)=>{
+      if(s.id!==`s${i+1}`||!ids.has(s.paragraphId)||seen.has(s.paragraphId))throw new DocumentError('Invalid document passage.');
+      seen.add(s.paragraphId);return {id:s.id,paragraphId:s.paragraphId};
+    });
+  }
+  return { title: input.title, paragraphs, redlines,...(sections?{sections}:{}) };
 }
 export function parseMeetingCommand(text: string): MeetingCommand {
   const single=parseSingleMeetingCommand(text);
@@ -83,6 +94,11 @@ function parseSingleMeetingCommand(text: string): MeetingCommand {
   if (select) return {action:'select',redlineId:select[1]};
   const approve = /^approve proposal (r[1-9]\d{0,2})$/.exec(command);
   if (approve) return {action:'approve',redlineId:approve[1]};
+  if(/^(?:walk (?:me|us|everyone) through|present|explain) (?:the |this |your )?(?:document|google doc|draft)$/.test(command))return {action:'walkthrough'};
+  if(/^(?:go to |show )?(?:the )?next (?:section|passage|paragraph)$/.test(command))return {action:'next'};
+  if(/^(?:go to |show )?(?:the )?previous (?:section|passage|paragraph)$/.test(command))return {action:'previous'};
+  const section=/^(?:select|show|walk through) (s[1-9]\d{0,3})$/.exec(command);
+  if(section)return {action:'select_section',sectionId:section[1]};
   return {action:'note'};
 }
 
@@ -155,7 +171,7 @@ export class MeetingSessions {
     }
     const previous=this.db.prepare('SELECT data FROM meeting_sessions WHERE owner=?').all(input.owner).map(r=>JSON.parse(String(r.data)) as MeetingSession).filter(s=>s.status==='active');
     const now=this.now();
-    const s:MeetingSession={owner:input.owner,sourceId:input.sourceId,sessionId:randomUUID(),meetingUrl:url.href,status:'active',speak:false,share:false,revision:1,speechRevision:1,shareRevision:1,guidanceRevision:1,takeover:false,paused:false,createdAt:now,expiresAt:now+6*60*60*1000,selectedRedlineId:doc.redlines[0]?.id??null,approvedRedlineIds:[]};
+    const s:MeetingSession={owner:input.owner,sourceId:input.sourceId,sessionId:randomUUID(),meetingUrl:url.href,status:'active',speak:false,share:false,revision:1,speechRevision:1,shareRevision:1,guidanceRevision:1,takeover:false,paused:false,createdAt:now,expiresAt:now+6*60*60*1000,selectedRedlineId:doc.sections?null:doc.redlines[0]?.id??null,...(doc.sections?{selectedSectionId:doc.sections[0].id}:{}),approvedRedlineIds:[]};
     this.db.exec('BEGIN IMMEDIATE');
     try {
       for (const p of previous) {p.speak=false;p.share=false;p.status='ended';p.revision++;this.save(p);}
@@ -191,7 +207,7 @@ export class MeetingSessions {
     const s=this.requireActive(b);
     const row=this.db.prepare('SELECT document FROM meeting_sessions WHERE id=? AND owner=? AND source=?').get(b.sessionId,b.owner,b.sourceId)!;
     const doc=publicDocument(JSON.parse(String(row.document)));
-    return { ...doc, selectedRedlineId:s.selectedRedlineId,
+    return { ...doc, selectedRedlineId:s.selectedRedlineId,selectedSectionId:s.selectedSectionId,
       annotations:doc.redlines.filter(r=>r.id===s.selectedRedlineId).map(r=>({redlineId:r.id,status:s.approvedRedlineIds.includes(r.id)?'approved_proposal' as const:'proposed' as const})) };
   }
   control(b: MeetingBinding, event: OwnerMeetingEvent, interpreted?:MeetingCommand) {
@@ -224,17 +240,20 @@ export class MeetingSessions {
     return result;
   }
   private applyCommand(b:MeetingBinding,s:MeetingSession,command:MeetingCommand) {
-    const actions=command.actions??[command],redlines=this.publicView(b).redlines;
+    const actions=command.actions??[command],view=this.publicView(b),redlines=view.redlines,sections=view.sections;
     const scopes=new Set<MeetingScope>();
     for(const {action} of actions){
       if(['greet','propose','speak','takeover','quiet','explain','walkthrough','stop'].includes(action))scopes.add('speech');
+      if(sections&&['select_section','next','previous'].includes(action))scopes.add('speech');
       if(action==='stop'||action==='stop_share'||(action==='share'&&!s.share))scopes.add('share');
-      if(['select','next','previous','approve'].includes(action)||(action==='share'&&s.share))scopes.add('presentation');
+      if(['select','select_section','next','previous','approve'].includes(action)||(action==='share'&&s.share))scopes.add('presentation');
       if(['note','remind','stop'].includes(action))scopes.add('guidance');
       if(action==='stop')scopes.add('end');
     }
     for(const action of actions) {
     if (action.redlineId&&!redlines.some(r=>r.id===action.redlineId)) throw new DocumentError('Choose an existing saved redline ID.');
+    if(action.action==='select_section'&&!sections?.some(s=>s.id===action.sectionId))throw new DocumentError('Choose a saved document passage.');
+    if(action.action==='select'&&sections)throw new DocumentError('Use a document passage in this walkthrough.');
     switch(action.action) {
       case 'takeover': s.takeover=true;s.speak=true;s.paused=false;break;
       case 'greet': case 'propose': case 'speak': case 'explain': case 'walkthrough': s.speak=true;s.paused=false;break;
@@ -243,7 +262,13 @@ export class MeetingSessions {
       case 'stop_share': s.share=false;break;
       case 'stop': s.speak=false;s.share=false;s.status='ended';break;
       case 'select': s.selectedRedlineId=action.redlineId!;break;
+      case 'select_section': s.selectedSectionId=action.sectionId!;break;
       case 'next': case 'previous': {
+        if(sections){
+          const index=sections.findIndex(p=>p.id===s.selectedSectionId),next=index+(action.action==='next'?1:-1);
+          if(next<0||next>=sections.length)throw new DocumentError('There is no further document passage in that direction.');
+          s.selectedSectionId=sections[next].id;break;
+        }
         const index=redlines.findIndex(r=>r.id===s.selectedRedlineId),next=index+(action.action==='next'?1:-1);
         if(next<0||next>=redlines.length)throw new DocumentError('There is no further saved redline in that direction.');
         s.selectedRedlineId=redlines[next].id;break;

@@ -23,16 +23,16 @@ function authorized(){return !closed&&expires>now();}
 function fallback(reason){
  if(!authorized()||!saved)return;
  saved.hidden=false;if(google)google.hidden=true;
- status.textContent=snapshot?.document.redlines.length?'Cleo · saved comparison'+(reason?' · '+reason:''):'Cleo · source only — no saved changes';
+ status.textContent=snapshot?.document.sections?.length?'Cleo · saved draft · for review':snapshot?.document.redlines.length?'Cleo · saved comparison'+(reason?' · '+reason:''):'Cleo · source only — no saved changes';
 }
 function render(frame){
- const doc=frame.document,next=JSON.stringify(doc),changed=selection!==frame.selectedRedlineId||content!==next||mode!==frame.mode;
+ const doc=frame.document,next=JSON.stringify(doc),changed=selection!==(frame.selectedSectionId||frame.selectedRedlineId)||content!==next||mode!==frame.mode;
  if(content!==next){
   frameGeneration++;frameAbort?.abort();releaseImage();root.replaceChildren();
   heading=text('h1',doc.title,root);
   caption=text('aside','',root,'change-caption');caption.setAttribute('aria-live','polite');
   const stage=text('section','',root,'stage');
-  saved=text('article','',stage,'saved-document');saved.setAttribute('aria-label','Saved contract comparison');
+  saved=text('article','',stage,'saved-document');saved.setAttribute('aria-label',doc.sections?'Saved draft document':'Saved contract comparison');
   google=text('img','',stage,'google-document');google.alt='Frozen saved review snapshot — extracted contract text';google.hidden=true;
   for(const p of doc.paragraphs){
    const paragraph=text('p','',saved,'paragraph');paragraph.id='paragraph-'+p.id;
@@ -46,18 +46,21 @@ function render(frame){
  }
  if(changed){
   frameGeneration++;frameAbort?.abort();releaseImage();
+  const section=doc.sections?.find(s=>s.id===frame.selectedSectionId);
   const redline=doc.redlines.find(r=>r.id===frame.selectedRedlineId),number=doc.redlines.findIndex(r=>r.id===frame.selectedRedlineId)+1;
   caption.replaceChildren();
-  if(redline){
+  if(section){
+   text('strong','Passage '+(doc.sections.findIndex(s=>s.id===section.id)+1)+' of '+doc.sections.length+' · draft for review',caption);
+  }else if(redline){
    text('strong','Change '+number+' of '+doc.redlines.length+' · '+redline.id,caption);
    const comparison=text('div','',caption,'comparison');
    const before=text('div','',comparison);text('b','Before',before);text('del',redline.original,before);
    const after=text('div','',comparison);text('b','Proposed',after);text('ins',redline.replacement,after);
   }else text('strong',doc.redlines.length?'Saved contract comparison':'Source document · no saved changes',caption);
   for(const el of saved.querySelectorAll('.selected'))el.classList.remove('selected');
-  const paragraph=redline&&document.getElementById('paragraph-'+redline.paragraphId);
+  const paragraph=(section||redline)&&document.getElementById('paragraph-'+(section||redline).paragraphId);
   if(paragraph){paragraph.classList.add('selected');paragraph.scrollIntoView({behavior:'smooth',block:'center'});}
-  selection=frame.selectedRedlineId;mode=frame.mode;
+  selection=frame.selectedSectionId||frame.selectedRedlineId;mode=frame.mode;
   fallback(snapshotMode()?'Saved snapshot loading':frame.fallbackReason?'Snapshot unavailable':'');
  }
  if(snapshotMode())void imageFrame();else fallback(frame.fallbackReason?'Snapshot unavailable':'');

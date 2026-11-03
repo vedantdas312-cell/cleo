@@ -128,3 +128,17 @@ test('failed snapshot frames show labeled saved comparison, and stale image resp
   await h.event('revoked');assert.equal(h.root.children.length,0);assert.ok(h.revoked.length>0);
  }finally{h.close();}
 });
+
+test('saved draft viewer highlights the selected passage without redline labels or remote frames',async()=>{
+ const h=await harness();
+ const document={title:'Draft for review',paragraphs:[{id:'p0',text:'First clause.'},{id:'p1',text:'Second clause.'}],redlines:[],sections:[{id:'s1',paragraphId:'p0'},{id:'s2',paragraphId:'p1'}]};
+ const frame=(selectedSectionId:string)=>({active:true,document,selectedRedlineId:null,selectedSectionId,mode:'contract'});
+ h.frame(frame('s1'));await h.pulse(500);
+ assert.match(h.root.text,/Passage 1 of 2/);assert.match(h.status.text,/saved draft/);
+ assert.doesNotMatch(h.root.text,/Before|Proposed|no saved changes/);
+ const paragraphs=h.root.querySelectorAll('p');assert.equal(paragraphs[0].className.includes('selected'),true);
+ h.frame(frame('s2'));await h.event('refresh');
+ assert.match(h.root.text,/Passage 2 of 2/);assert.equal(paragraphs[1].className.includes('selected'),true);assert.equal(paragraphs[0].className.includes('selected'),false);
+ assert.equal(h.frameSelections.length,0);
+ await h.event('revoked');assert.equal(h.root.children.length,0);h.close();
+});

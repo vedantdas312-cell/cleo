@@ -33,7 +33,7 @@ export function attachmentFilename(file: ToolAttachment) {
   throw new DocumentError('The attachment format could not be identified. Supported files: DOCX, DOC, PDF, HTML, HTM, PPTX, PPT, TXT and MD.');
 }
 export type ToolRequest = {
-  input: { meeting_url?: string; output_id?: string; session_id?: string; attachment_id?: string; source_id?: string; source_sha256?: string; offset?: number; changes?: Replacement[]; query?: string; skill_id?: string; draft?: unknown; events?: ContextEvent[]; before?: number; document_id?: string; request_id?: string;revision_id?:string;paragraph_id?:string;original?:string;replacement?:string };
+  input: { draft_id?:string;meeting_url?: string; output_id?: string; session_id?: string; attachment_id?: string; source_id?: string; source_sha256?: string; offset?: number; changes?: Replacement[]; query?: string; skill_id?: string; draft?: unknown; events?: ContextEvent[]; before?: number; document_id?: string; request_id?: string;revision_id?:string;paragraph_id?:string;original?:string;replacement?:string };
   context: { phone?: string; agentId?: string; channel?: string | { channel?: string; isDirect?: boolean; provider?: string; teamId?: string; gateway?: string; userId?: string; messageId?: string; inboundText?: string }; internal?: boolean; attachments?: Record<string, ToolAttachment> };
 };
 export type Config = { webhookKey: string; downloadSecret: string; publicUrl: string; keikiIdentity?: KeikiIdentity; attachmentOrigins: string[]; localOnly?: boolean; desktopToken?: string; desktopSender?: string };
@@ -96,6 +96,29 @@ export class Workflow {
   }
   async meetingDocument(owner: string, sourceId: string, outputId?: string): Promise<PublicDocument> {
     return (await this.meetingPresentation(owner,sourceId,outputId)).document;
+  }
+  async meetingSelection(owner:string,input:{source_id?:string;output_id?:string;draft_id?:string}) {
+    if([input.source_id,input.draft_id].filter(v=>v!==undefined).length!==1)throw new DocumentError('Choose exactly one saved source or generated draft.');
+    if(input.output_id!==undefined&&!input.source_id)throw new DocumentError('A review ID requires its saved source.');
+    let sourceId=input.source_id,outputId=input.output_id;const draftId=input.draft_id;
+    let document:PublicDocument;
+    if(draftId){
+      const draft=await this.store.getDraft(draftId,owner);
+      if(!draft||draft.id!==draftId||draft.owner!==owner||sha256(draft.bytes)!==draft.outputSha256)throw new DocumentError('Saved draft not found for this meeting owner.');
+      // Common source storage supports the existing private context and meeting controls.
+      await this.store.saveSource({id:draft.id,owner,bytes:draft.bytes,filename:draft.filename});
+      this.matter?.register(owner,draft.id,draft.input.title);
+      sourceId=draft.id;
+      const inspected=(await inspectDocx(draft.bytes)).paragraphs;
+      document={title:'Draft for review · saved copy',paragraphs:inspected.map(p=>({id:p.id,text:p.text})),redlines:[],
+        sections:inspected.filter(p=>p.text.trim()&&!/^(Title|DraftLabel|Heading[1-6])$/i.test(p.style)).map((p,i)=>({id:`s${i+1}`,paragraphId:p.id}))};
+    }else{
+      if(!sourceId)throw new DocumentError('Choose a saved document.');
+      outputId=await this.meetingOutputId(owner,sourceId,outputId);
+      document=await this.meetingDocument(owner,sourceId,outputId);
+    }
+    // Keep the actual editor out of the public view. The saved copy is frozen at join.
+    return {sourceId:sourceId!,outputId,document};
   }
   async meetingOutputId(owner:string,sourceId:string,outputId?:string) {
     if(outputId!==undefined)return outputId;
@@ -272,10 +295,10 @@ export class Workflow {
     }
     if (!output || sha256(output.bytes) !== output.outputSha256) throw new Error('Draft persistence verification failed.');
     const expires = Math.floor(Date.now() / 1000) + 900;
-    return { status: 'generated_draft', filename: output.filename, output_sha256: output.outputSha256,
+    return { status: 'generated_draft', draft_id:id,download_expires_in_seconds:900, filename: output.filename, output_sha256: output.outputSha256,
       download_url: `${this.config.publicUrl.replace(/\/$/, '')}/drafts/${id}?owner=${owner}&expires=${expires}&signature=${this.sign('draft:' + id, owner, expires)}`,
       checks: { text_roundtrip: true, persisted_checksum: true, legal_accuracy: 'not_verified', visual_layout: 'not_reviewed' },
-      delivery_status: 'not_sent', instruction: 'This is a new draft, not a redline, signed document or legal clearance. Review layout if rendering is available. Return this exact file only to the requesting conversation, using Keiki download_url to fetch the exact signed URL into a relative sandbox file, then send_file to attach the original bytes. Keep the transfer URL internal unless the user explicitly requests a link. Confirm sending only after send_file succeeds; report failures or uncertain sends accurately.' };
+      delivery_status: 'not_sent', instruction: 'Return download_url as the exact temporary download link for this new draft to the requesting conversation; it expires in 15 minutes. If the user requests an attachment, use Keiki download_url then send_file to attach these original bytes. Confirm an attachment only after send_file succeeds. This is a draft for review, not a redline, signed document or legal clearance. Keep draft_id in context: when the user asks to hop on a call or walk through this document, use it with join_meeting and their Google Meet invitation. If no Meet link is available, ask for the link, not a re-upload. The meeting shares this saved draft and pauses for questions after each passage. No Google Docs copy is needed.' };
   }
   async download(url: URL) {
     const id = url.pathname.split('/').at(-1) ?? '', owner = url.searchParams.get('owner') ?? '';
