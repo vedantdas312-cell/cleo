@@ -198,7 +198,7 @@ test('waking the presentation computer can outlast an output lease without renew
   assert.equal(prepared,true);assert.ok(f.calls.some(c=>c.body?.screenshare_url));
  }finally{await f.transport.close();f.sessions.close();}
 });
-test('walkthrough navigates before each spoken redline and quiet interrupts the sequence',async()=>{
+test('walkthrough explains one redline and waits; only explicit navigation moves to another',async()=>{
  const spoken:string[]=[],located:string[]=[],modes:string[]=[];let finish!:(ok:boolean)=>void;
  class Voice {async connect(){}cancel(){finish?.(false);}close(){this.cancel();}receiveAudio(){}async respond(turn:any){const text=turn.document.redlines.find((r:any)=>r.id===turn.selectedRedlineId)?.original??turn.dialogue.at(-1);modes.push(turn.mode);spoken.push(text);return new Promise<boolean>(resolve=>{finish=resolve;});}}
  const f=fixture({Voice,intelligence:{reply:async(binding:any,_signal:any,mode:string)=>{modes.push(mode);return f.sessions.publicSpeech(binding);}},presenter:{prepare:async(_b:any,_d:any,q:string[])=>{located.push(q[0]);},close:async()=>{},frame:async()=>undefined}});
@@ -210,11 +210,12 @@ test('walkthrough navigates before each spoken redline and quiet interrupts the 
   const ws=new WebSocket(`ws://127.0.0.1:${(server.address() as {port:number}).port}${path}`);await once(ws,'open');
   await f.transport.control(s,f.event('share your screen and walk us through the redlines'));await tick();
   assert.equal(spoken.length,1);assert.match(spoken[0],/thirty days/);assert.equal(located.at(-1),'thirty days');
-  finish(true);await tick();assert.equal(spoken.length,2);assert.match(spoken[1],/ten days/);assert.equal(located.at(-1),'ten days');
+  finish(true);await tick();assert.equal(spoken.length,1);assert.equal(f.sessions.get(s).selectedRedlineId,'r1');
+  await f.transport.control(s,f.event('next redline'));await tick();assert.equal(spoken.length,1);assert.equal(located.at(-1),'ten days');
   await f.transport.control(s,f.event('let me speak'));await tick();assert.equal(f.sessions.get(s).speak,false);assert.equal(f.transport.status(s).walkthrough,'off');
   f.sessions.transcript(s,{id:'unrelated-turn',text:'What about a different payment term?',at:new Date().toISOString()});
   await f.transport.control(s,f.event('share your screen and explain this redline to everyone'));await tick();
-  assert.equal(spoken.length,3);assert.match(spoken[2],/ten days/);assert.deepEqual(modes,['walkthrough','walkthrough','walkthrough']);finish(true);
+  assert.equal(spoken.length,2);assert.match(spoken[1],/ten days/);assert.deepEqual(modes,['walkthrough','walkthrough']);finish(true);
  }finally{await f.transport.close();await new Promise<void>(r=>server.close(()=>r()));f.sessions.close();}
 });
 

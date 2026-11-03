@@ -101,6 +101,7 @@ export class MeetingSessions {
       CREATE TABLE IF NOT EXISTS meeting_ingress(owner TEXT,event TEXT,text TEXT,at INTEGER,PRIMARY KEY(owner,event));
       CREATE TABLE IF NOT EXISTS meeting_deliveries(session TEXT,event TEXT,status TEXT,PRIMARY KEY(session,event));
       CREATE TABLE IF NOT EXISTS meeting_transcripts(session TEXT,event TEXT,text TEXT,at INTEGER,PRIMARY KEY(session,event));
+      CREATE TABLE IF NOT EXISTS meeting_transcript_context(session TEXT,event TEXT,speaker TEXT,trace TEXT,PRIMARY KEY(session,event));
       CREATE TABLE IF NOT EXISTS meeting_public_speech(session TEXT,text TEXT,at INTEGER);`);
     // Never resume a public output grant after process restart or reconstruct queued audio.
     for (const row of this.db.prepare('SELECT id,data FROM meeting_sessions').all()) {
@@ -182,11 +183,6 @@ export class MeetingSessions {
   bindGoogleDocument(b:MeetingBinding,id:string) {
     if(!/^[\w-]{10,200}$/.test(id))throw new DocumentError('Invalid Google review document.');
     const s=this.requireActive(b);s.googleDocumentId=id;this.save(s);
-  }
-  advanceWalkthrough(b:MeetingBinding,revision:number,redlineId:string) {
-    const s=this.requireActive(b);
-    if(!s.speak||s.speechRevision!==revision||!this.publicView(b).redlines.some(r=>r.id===redlineId))throw new DocumentError('Walkthrough was interrupted.');
-    s.selectedRedlineId=redlineId;this.save(s);this.revoke(s,['presentation']);return s;
   }
   byProvider(id:string): MeetingSession | undefined {
     return this.db.prepare('SELECT data FROM meeting_sessions').all().map(r=>JSON.parse(String(r.data)) as MeetingSession).find(s=>s.providerBotId===id);
@@ -304,6 +300,16 @@ export class MeetingSessions {
     return this.db.prepare('SELECT text FROM meeting_transcripts WHERE session=? ORDER BY at DESC,rowid DESC LIMIT 10')
       .all(b.sessionId).reverse().map(row => String(row.text).slice(0,2000));
   }
+  publicDialogue(b:MeetingBinding) {
+    this.requireActive(b);
+    // Keep both sides in time order. Appending all Cleo replies after all human
+    // turns made the latest follow-up disappear when the interpreter took six.
+    return this.db.prepare(`SELECT role,text,at,speakerId,traceId FROM (
+      SELECT 'participant' AS role,t.text,t.at,t.rowid AS sequence,c.speaker AS speakerId,c.trace AS traceId FROM meeting_transcripts t LEFT JOIN meeting_transcript_context c ON c.session=t.session AND c.event=t.event WHERE t.session=?
+      UNION ALL SELECT 'cleo' AS role,text,at,rowid AS sequence,NULL AS speakerId,NULL AS traceId FROM meeting_public_speech WHERE session=?
+    ) ORDER BY at DESC,sequence DESC LIMIT 12`).all(b.sessionId,b.sessionId).reverse()
+      .map(row=>({role:row.role as 'participant'|'cleo',text:String(row.text).slice(0,2000),at:Number(row.at),speakerId:row.speakerId?String(row.speakerId):undefined,traceId:row.traceId?String(row.traceId):undefined}));
+  }
   recordPublicSpeech(b:MeetingBinding,text:string) {
     this.requireActive(b);
     if(!bounded(text,6000))throw new DocumentError('Invalid public speech.');
@@ -314,12 +320,29 @@ export class MeetingSessions {
     return this.db.prepare('SELECT text FROM meeting_public_speech WHERE session=? ORDER BY rowid DESC LIMIT 6')
       .all(b.sessionId).reverse().map(row=>String(row.text));
   }
-  transcript(b:MeetingBinding,event:{id:string;text:string;at:string}) {
+  transcript(b:MeetingBinding,event:{id:string;text:string;at:string;speakerId?:string;traceId?:string}) {
     this.requireActive(b);const at=Date.parse(event.at);
     if(!idOK(event.id)||!bounded(event.text,6000)||!Number.isFinite(at)||Math.abs(this.now()-at)>300000)throw new DocumentError('Invalid or stale meeting transcript.');
     const old=this.db.prepare('SELECT text FROM meeting_transcripts WHERE session=? AND event=?').get(b.sessionId,event.id);
     if(old&&old.text!==event.text)throw new DocumentError('Conflicting transcript event.');
-    return this.db.prepare('INSERT INTO meeting_transcripts VALUES(?,?,?,?) ON CONFLICT DO NOTHING').run(b.sessionId,event.id,event.text,at).changes===1;
+    const inserted=this.db.prepare('INSERT INTO meeting_transcripts VALUES(?,?,?,?) ON CONFLICT DO NOTHING').run(b.sessionId,event.id,event.text,at).changes===1;
+    if(inserted)this.db.prepare('INSERT INTO meeting_transcript_context VALUES(?,?,?,?)').run(b.sessionId,event.id,/^speaker-[a-f0-9]{16}$/.test(event.speakerId??'')?event.speakerId??null:null,/^[a-f0-9-]{36}$/.test(event.traceId??'')?event.traceId??null:null);
+    return inserted;
+  }
+  enrichTranscriptSpeaker(b:MeetingBinding,event:{id:string;traceId:string;speakerId?:string}) {
+    this.requireActive(b);
+    if(event.speakerId!==undefined&&!/^speaker-[a-f0-9]{16}$/.test(event.speakerId))return;
+    const row=this.db.prepare('SELECT speaker FROM meeting_transcript_context WHERE session=? AND event=? AND trace=?').get(b.sessionId,event.id,event.traceId);
+    if(!row||row.speaker==='')return;
+    // NULL is unknown. Empty string permanently marks conflicting/mixed
+    // evidence, so a subsequent caption cannot reassign that turn to one person.
+    const speaker=!event.speakerId||(row.speaker&&row.speaker!==event.speakerId)?'':event.speakerId;
+    this.db.prepare('UPDATE meeting_transcript_context SET speaker=? WHERE session=? AND event=? AND trace=?').run(speaker,b.sessionId,event.id,event.traceId);
+  }
+  speakerForTurn(b:MeetingBinding,traceId:string) {
+    this.requireActive(b);
+    const rows=this.db.prepare('SELECT speaker FROM meeting_transcript_context WHERE session=? AND trace=?').all(b.sessionId,traceId);
+    return rows.length===1&&rows[0].speaker?String(rows[0].speaker):undefined;
   }
   claimDelivery(b:MeetingBinding,eventId:string) {
     this.requireActive(b);if(!idOK(eventId))throw new DocumentError('Invalid private reply event ID.');

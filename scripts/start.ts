@@ -1,3 +1,4 @@
+import {meetingVadProfile} from '../src/meeting-latency.ts';
 import { PostgresStore } from '../src/store.ts';
 import { Workflow } from '../src/workflow.ts';
 import { createApp } from '../src/server.ts';
@@ -54,7 +55,9 @@ if (process.env.CLEO_MEETINGS_ENABLED === 'true') {
   const messenger = process.env.KEIKI_NOTICE_API_KEY ? new KeikiPrivateMessenger({ apiKey: process.env.KEIKI_NOTICE_API_KEY, agentId: identity.agentId,
     resolveRecipient: owner => store.getSender(owner,identity.agentId,identity.line) }) : undefined;
   const transport = new MeetingTransport(sessions, { path, publicUrl: config.publicUrl, attendee: new Attendee(attendeeKey), openaiKey,
-    diagnose: (binding,event) => { try { meetingTrace?.record(binding,event); } catch { /* Diagnostics cannot disrupt a live turn. */ } },
+    fastFollowups:process.env.CLEO_MEETING_FAST_FOLLOWUPS!=='false',
+    vadProfile:meetingVadProfile(process.env.CLEO_MEETING_VAD_PROFILE),
+    diagnose: (binding,event,context) => { try { meetingTrace?.record(binding,event,Date.now(),context); } catch { /* Diagnostics cannot disrupt a live turn. */ } },
     webhookSecret: process.env.ATTENDEE_WEBHOOK_SECRET, intelligence: planner, intent:new RealtimeMeetingIntent(openaiKey),messenger,
     presenter:process.env.MARITIME_COMPUTERS_KEY?new MaritimeMeetingPresenter(process.env.MARITIME_COMPUTERS_KEY):undefined,
     onTranscript: async (binding, event) => {

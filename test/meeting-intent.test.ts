@@ -63,3 +63,8 @@ test('prewarming sends no utterance, reuses the room lane, and stale tool result
  await new Promise<void>(r=>setImmediate(r));await invoke(messages[0].request_id,'share');assert.equal(finished,false);
  await invoke(messages[1].request_id,'quiet');assert.equal((await second).command.action,'quiet');assert.equal(created.length,1);intent.close();
 });
+
+test('an explicit redline selection scopes a model walkthrough decision to one explanation',()=>{
+ const result=validateMeetingIntent({addressed:true,actions:[{action:'select',redline_id:'r2'},{action:'walkthrough',redline_id:''}]},input);
+ assert.deepEqual(result.command,{action:'combined',actions:[{action:'select',redlineId:'r2'},{action:'explain'}]});
+});

@@ -59,10 +59,11 @@ test('deployment ZIP includes only tracked app inputs and the requested revision
   const head = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
   const zip = await JSZip.loadAsync(await sourceArchive(head));
   for (const name of Object.keys(zip.files)) {
-    assert.match(name, /^(Dockerfile|package(?:-lock)?\.json|src\/|skills\/|web\/|scripts\/(?:$|start\.ts|container-entrypoint\.sh|container-run\.sh))/);
+    assert.match(name, /^(Dockerfile|package(?:-lock)?\.json|src\/|skills\/|web\/|scripts\/(?:$|start\.ts|meeting-latency\.ts|container-entrypoint\.sh|container-run\.sh))/);
     assert.ok(!name.includes('.env') && !name.startsWith('.local/'));
   }
   assert.ok((await zip.file('Dockerfile').async('string')).endsWith(`ENV CLEO_BUILD_SHA=${head}\n`));
+  if(zip.file('src/meeting-latency.ts'))assert.ok(zip.file('scripts/meeting-latency.ts'));
   assert.ok(zip.file('web/index.html'));
   assert.ok(zip.file('web/vite.config.ts'));
   await assert.rejects(sourceArchive('main'));

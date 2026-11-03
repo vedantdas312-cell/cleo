@@ -1,4 +1,4 @@
-import { RealtimeTurnState } from './vendor/qwen-audio-agent/realtime-turn-state.mjs';
+import { RealtimeTurnState } from './realtime-turn-state.mjs';
 import { AnnouncementWindow } from './vendor/qwen-audio-agent/announcement-window.mjs';
 
 // Upstream owns turn correlation and the speaking/playback boundary. Cleo owns

@@ -59,14 +59,13 @@ test('combined requests distinguish private reminders, public walkthroughs and i
  for(const message of ['They said take over and share your screen','If I ask, share your screen and explain this redline to everyone','remind me this redline and tell them my private limit'])assert.equal(parseMeetingCommand(message).action,'note');
  sessions.control(s,event('stop and take over'));assert.equal(sessions.get(s).speak,false);assert.equal(sessions.get(s).status,'ended');sessions.close();
 });
-test('redline navigation is source bound and private guidance preserves progression while speech interruption stops advancement',()=>{
+test('redline navigation is source bound and private guidance does not move the selected edit',()=>{
  const sessions=new MeetingSessions(':memory:',{now:()=>now});
  const s=sessions.create({owner:'owner-a',sourceId:'source-a',meetingUrl:'https://meet.google.com/abc-defg-hij',publicDocument:{...doc,paragraphs:[...doc.paragraphs,{id:'p1',text:'Payment is due.'}],redlines:[...doc.redlines,{id:'r2',paragraphId:'p1',original:'due',replacement:'due in 30 days'}]}});
  sessions.control(s,event('next redline'));assert.equal(sessions.get(s).selectedRedlineId,'r2');
  assert.throws(()=>sessions.control(s,event('next redline')));sessions.control(s,event('previous redline'));
  assert.equal(sessions.get(s).selectedRedlineId,'r1');sessions.control(s,event('walk us through the redlines'));
- const revision=sessions.get(s).speechRevision;sessions.advanceWalkthrough(s,revision,'r2');assert.equal(sessions.get(s).speechRevision,revision);
- sessions.control(s,event('New private guidance.'));sessions.advanceWalkthrough(s,revision,'r1');sessions.interruptSpeech(s);assert.throws(()=>sessions.advanceWalkthrough(s,revision,'r2'));sessions.close();
+ sessions.control(s,event('New private guidance.'));assert.equal(sessions.get(s).selectedRedlineId,'r1');sessions.interruptSpeech(s);assert.equal(sessions.get(s).selectedRedlineId,'r1');sessions.close();
 });
 test('quiet join; separate grants; revocation invalidates all pending frames, including a rapid re-grant',()=>{
  const sessions=new MeetingSessions(':memory:',{now:()=>now}),s=make(sessions);let cancelled=0;sessions.onRevoke(()=>cancelled++);

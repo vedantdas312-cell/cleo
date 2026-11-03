@@ -27,3 +27,16 @@ test('durable trace keeps bounded timing markers and rejects arbitrary private c
     } finally { db.close(); }
   } finally { await rm(directory,{recursive:true,force:true}); }
 });
+
+test('correlated timings persist across reopen without exporting caller supplied payloads',async()=>{
+ const directory=await mkdtemp(join(tmpdir(),'cleo-timing-')),path=join(directory,'trace.db');
+ const binding={owner:'PRIVATE_OWNER',sourceId:'PRIVATE_SOURCE',sessionId:'12345678-1234-1234-1234-123456789012'};
+ try{
+  const trace=new MeetingTrace(path);
+  trace.record(binding,'meeting_voice_response_created',100,{turnId:binding.sessionId,spanId:binding.sessionId,profile:'server_300',text:'PRIVATE_TRANSCRIPT',audio:'PRIVATE_AUDIO',operation:'SECRET_TOOL'} as any);
+  trace.record(binding,'meeting_tool_started',110,{turnId:'SECRET_TURN'});
+  trace.close();const reopened=new MeetingTrace(path);reopened.close();
+  const db=new DatabaseSync(path,{readOnly:true});
+  try{const rows=db.prepare('SELECT * FROM meeting_timing_trace').all();assert.equal(rows.length,1);assert.equal(rows[0].profile,'server_300');assert.equal(rows[0].operation,'');assert.doesNotMatch(JSON.stringify(rows),/PRIVATE|SECRET/);}finally{db.close();}
+ }finally{await rm(directory,{recursive:true,force:true});}
+});
