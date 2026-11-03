@@ -183,11 +183,6 @@ export class MeetingSessions {
     if(!/^[\w-]{10,200}$/.test(id))throw new DocumentError('Invalid Google review document.');
     const s=this.requireActive(b);s.googleDocumentId=id;this.save(s);
   }
-  advanceWalkthrough(b:MeetingBinding,revision:number,redlineId:string) {
-    const s=this.requireActive(b);
-    if(!s.speak||s.speechRevision!==revision||!this.publicView(b).redlines.some(r=>r.id===redlineId))throw new DocumentError('Walkthrough was interrupted.');
-    s.selectedRedlineId=redlineId;this.save(s);this.revoke(s,['presentation']);return s;
-  }
   byProvider(id:string): MeetingSession | undefined {
     return this.db.prepare('SELECT data FROM meeting_sessions').all().map(r=>JSON.parse(String(r.data)) as MeetingSession).find(s=>s.providerBotId===id);
   }
@@ -303,6 +298,16 @@ export class MeetingSessions {
     this.requireActive(b);
     return this.db.prepare('SELECT text FROM meeting_transcripts WHERE session=? ORDER BY at DESC,rowid DESC LIMIT 10')
       .all(b.sessionId).reverse().map(row => String(row.text).slice(0,2000));
+  }
+  publicDialogue(b:MeetingBinding) {
+    this.requireActive(b);
+    // Keep both sides in time order. Appending all Cleo replies after all human
+    // turns made the latest follow-up disappear when the interpreter took six.
+    return this.db.prepare(`SELECT role,text,at FROM (
+      SELECT 'participant' AS role,text,at,rowid AS sequence FROM meeting_transcripts WHERE session=?
+      UNION ALL SELECT 'cleo' AS role,text,at,rowid AS sequence FROM meeting_public_speech WHERE session=?
+    ) ORDER BY at DESC,sequence DESC LIMIT 12`).all(b.sessionId,b.sessionId).reverse()
+      .map(row=>({role:row.role as 'participant'|'cleo',text:String(row.text).slice(0,2000),at:Number(row.at)}));
   }
   recordPublicSpeech(b:MeetingBinding,text:string) {
     this.requireActive(b);

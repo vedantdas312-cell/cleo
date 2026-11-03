@@ -36,7 +36,7 @@ test('public request reconstructs document and bounded steering, never forwards 
  const voice=new MeetingRealtime({apiKey:'fixture',valid:()=>true,send:()=>true,Session:Session as unknown as typeof RealtimeSession});await voice.connect();
  const request=voice.respond({document:{...doc,privateNotes:'PRIVATE_SENTINEL'} as any,dialogue:['Hello'],steering:{direction:'clarify',privateText:'PRIVATE_SENTINEL'} as any},{revision:1});
  const session=Session.latest,config=session.config;assert.equal(config.model,'gpt-realtime-2.1');assert.equal(config.config.audio.output.voice,'marin');
- const sent=JSON.stringify(session.sent);assert.doesNotMatch(sent,/PRIVATE_SENTINEL|SCRIPT/);assert.match(sent,/greeting only needs a greeting/);assert.equal(session.sent.at(-1).response.conversation,undefined);
+ const sent=JSON.stringify(session.sent);assert.doesNotMatch(sent,/PRIVATE_SENTINEL|SCRIPT/);assert.match(sent,/Internal boundaries, not a speech script/);assert.equal(session.sent.at(-1).response.conversation,undefined);
  session.start();session.audio(960);session.done();await delay(25);assert.equal(await request,true);voice.close();
 });
 test('voice reports direct transcription, cancels on human VAD and caps queued audio',async()=>{
@@ -216,7 +216,7 @@ test('a greeting requests one friendly acknowledgement without an agenda or nego
  const voice=new MeetingRealtime({apiKey:'fixture',valid:()=>true,send:()=>true,Session:Session as unknown as typeof RealtimeSession});await voice.connect();
  const result=voice.respond({document:doc,dialogue:['Hello Cleo'],mode:'greeting',steering:{direction:'defer'}},{revision:1});
  const instructions=Session.latest.sent.at(-1).response.instructions;
- assert.match(instructions,/exactly one short, friendly, natural acknowledgement/);assert.match(instructions,/No agenda/);assert.doesNotMatch(instructions,/at most three short sentences|Generic approach:|ask a neutral clarifying question/);
+ assert.match(instructions,/one short, warm acknowledgement/);assert.match(instructions,/No agenda/);assert.doesNotMatch(instructions,/at most three short sentences|Generic approach:|ask a neutral clarifying question/);
  voice.cancel();assert.equal(await result,false);voice.close();
 });
 
@@ -274,7 +274,8 @@ test('an existing private focus does not override explicit walkthrough progressi
   f.sessions.control(f.binding,f.event('share your screen'));await delay(10);
   const token=new URL(f.calls.find(c=>c?.screenshare_url).screenshare_url).hash.slice(1);
   await f.transport.control(f.binding,f.event('walk us through the redlines'));await delay(10);
-  assert.deepEqual(f.turns.map(t=>t.selectedRedlineId),['r1','r2']);assert.equal(f.transport.presentation(token)?.selectedRedlineId,'r2');
+  assert.deepEqual(f.turns.map(t=>t.selectedRedlineId),['r1']);assert.equal(f.transport.presentation(token)?.selectedRedlineId,'r1');
+  f.sessions.control(f.binding,f.event('next redline'));await delay(10);
   await f.transport.control(f.binding,f.event('previous redline'));await delay(10);
   f.voice().onTranscript({id:'explicit-followup',text:'Could you explain where we are now?'});await delay(10);
   assert.equal(f.turns.at(-1).selectedRedlineId,'r1');assert.equal(f.transport.presentation(token)?.selectedRedlineId,'r1');
@@ -379,4 +380,50 @@ test('late steering for an old topic is discarded after the room moves on',async
   release({action:'push_back'});await delay(10);f.sessions.control(f.binding,f.event('speak'));
   await f.transport.respond(f.binding);assert.equal(f.turns.at(-1).steering.direction,'explain');
  }finally{await f.close();}
+});
+
+test('follow-up context remains chronological after six Cleo replies and expires after quiet',async()=>{
+ const f=await transportFixture();
+ try{
+  for(let i=0;i<7;i++){
+   f.sessions.transcript(f.binding,{id:'earlier-'+i,text:'Question '+i,at:new Date(f.now()).toISOString()});
+   f.advance(1);f.sessions.recordPublicSpeech(f.binding,'Answer '+i);f.advance(1);
+  }
+  f.voice().onTranscript({id:'followup',text:'Could you make that simpler?'});await delay(10);
+  const input=f.inputs.at(-1);
+  assert.equal(input.conversationActive,true);
+  assert.deepEqual(input.recentPublicTurns.slice(-3),['Participant: Question 6','Cleo: Answer 6','Participant: Could you make that simpler?']);
+  f.sessions.control(f.binding,f.event('wait'));
+  assert.equal((f.transport as any).intentInput(f.binding,'Side conversation','meeting').conversationActive,false);
+  f.sessions.control(f.binding,f.event('speak'));f.advance(91000);
+  assert.equal((f.transport as any).intentInput(f.binding,'Unrelated topic','meeting').conversationActive,false);
+ }finally{await f.close();}
+});
+
+test('VAD, interpretation and response carry the same opaque turn ID without content in diagnostics',async()=>{
+ const events:any[]=[];const f=await transportFixture({vadProfile:'server_300',diagnose:(_b:any,event:string,context:any)=>events.push({event,context})});
+ try{
+  f.voice().onSpeechStart('provider-secret-id');f.voice().onSpeechStop('provider-secret-id');
+  f.voice().onTranscript({id:'provider-secret-id',text:'Hello Cleo, PRIVATE_CONTENT'});await delay(10);
+  const stop=events.find(e=>e.event==='meeting_room_speech_stopped');
+  const start=events.find(e=>e.event==='meeting_tool_started'&&e.context.operation==='intent');
+  const end=events.find(e=>e.event==='meeting_tool_completed'&&e.context.operation==='intent');
+  assert.ok(stop.context.turnId);assert.equal(start.context.turnId,stop.context.turnId);
+  assert.equal(start.context.spanId,end.context.spanId);assert.equal(f.turns[0].traceContext.turnId,stop.context.turnId);
+  assert.equal(stop.context.profile,'server_300');assert.doesNotMatch(JSON.stringify(events),/PRIVATE_CONTENT|provider-secret-id/);
+ }finally{await f.close();}
+});
+
+test('voice records response creation and first generated audio separately from paced send',async()=>{
+ const events:any[]=[];const voice=new MeetingRealtime({apiKey:'fixture',valid:()=>true,send:()=>true,Session:Session as unknown as typeof RealtimeSession,vadProfile:'server_500',diagnose:(event,context)=>events.push({event,context})});
+ await voice.connect();
+ try{
+  assert.equal(Session.latest.config.config.audio.input.turnDetection.silenceDurationMs,500);
+  const result=voice.respond({document:doc,dialogue:['Talk to me like a friend'],traceContext:{turnId:'12345678-1234-1234-1234-123456789012'}},{revision:1});
+  Session.latest.start();Session.latest.audio(960);Session.latest.done();assert.equal(await result,true);
+  const stages=events.filter(e=>['meeting_voice_response_requested','meeting_voice_response_created','meeting_voice_first_audio_received','meeting_voice_first_frame_sent'].includes(e.event));
+  assert.equal(stages.length,4);assert.equal(new Set(stages.map(e=>e.context.spanId)).size,1);
+  assert.ok(stages.every(e=>e.context.turnId==='12345678-1234-1234-1234-123456789012'));
+  assert.doesNotMatch(JSON.stringify(events),/friend|Payment/);
+ }finally{voice.close();}
 });

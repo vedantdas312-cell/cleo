@@ -18,7 +18,9 @@ export async function sourceArchive(commit) {
   const directory = await mkdtemp(join(tmpdir(), 'cleo-deploy-'));
   try {
     const source = join(directory, 'source.zip'), output = join(directory, 'deploy.zip');
-    execFileSync('git', ['archive', '--format=zip', `--output=${source}`, commit, 'Dockerfile', 'package.json', 'package-lock.json', 'src', 'skills', 'web', 'scripts/start.ts', 'scripts/container-entrypoint.sh', 'scripts/container-run.sh']);
+    // Keep rollbacks to revisions before the diagnostic CLI valid.
+    const diagnosticScripts = execFileSync('git', ['ls-tree', '--name-only', commit, 'scripts/meeting-latency.ts'], { encoding: 'utf8' }).trim() ? ['scripts/meeting-latency.ts'] : [];
+    execFileSync('git', ['archive', '--format=zip', `--output=${source}`, commit, 'Dockerfile', 'package.json', 'package-lock.json', 'src', 'skills', 'web', 'scripts/start.ts', ...diagnosticScripts, 'scripts/container-entrypoint.sh', 'scripts/container-run.sh']);
     // Maritime has no build-arg option. Stamp this exact source revision into the
     // ZIP's Dockerfile; no working-tree files, credentials or build caches enter it.
     execFileSync('python3', ['-c', `import sys,zipfile
