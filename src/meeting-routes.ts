@@ -115,14 +115,14 @@ export class MeetingRoutes {
             if('private_reminder' in result&&result.private_reminder)reply=result.private_reminder;
             else if ('action' in result && result.action !== 'note') reply = result.action==='combined'
               ? 'Your combined requests were applied to the current meeting. Speech and screen delivery remain subject to the connection status.'
-              : result.action==='walkthrough' ? 'I will walk through the saved redlines when meeting audio is connected.'
+              : result.action==='walkthrough' ? 'I will walk through the saved document one passage at a time when meeting audio is connected.'
               : ['speak','explain','takeover','greet','propose'].includes(result.action)
               ? 'I received your request to speak in the meeting. Audio delivery is not confirmed yet.'
-              : result.action === 'share' ? 'Contract sharing requested. Only the dedicated public contract view can be shown.'
+              : result.action === 'share' ? 'Document sharing requested. Only the dedicated saved document view can be shown.'
               : result.action === 'stop' ? 'Public output stopped. Leaving the meeting was requested.'
               : result.action === 'quiet' ? 'Public speech stopped.'
               : result.action === 'stop_share' ? 'The public contract view is closed. Stopping the provider screen share was requested.'
-              : 'Selected proposal updated. Nothing has been accepted or signed.';
+              : 'Selected passage updated. Nothing has been accepted or signed.';
           } catch { reply = 'That meeting action was not confirmed. Public output remains subject to the current permissions; please check the meeting status.'; }
         }
       }
@@ -142,19 +142,20 @@ export class MeetingRoutes {
       }
     }
     if (path === '/tools/join_meeting') {
-      if (typeof input.source_id !== 'string' || typeof input.meeting_url !== 'string' || typeof input.request_id !== 'string' ||
-        (input.output_id !== undefined && typeof input.output_id !== 'string')) throw new DocumentError('Choose an imported contract, Google Meet link and stable request ID.');
+      if (typeof input.meeting_url !== 'string' || typeof input.request_id !== 'string' ||
+        ['source_id','output_id','draft_id'].some(k=>input[k]!==undefined&&typeof input[k]!=='string')) throw new DocumentError('Choose a saved document, Google Meet link and stable request ID.');
       const channel = body.context.channel as Record<string, unknown> | undefined;
       const requestId = typeof channel === 'object' && typeof channel.messageId === 'string' ? channel.messageId : input.request_id;
       await this.transport.requireJoinIntent(owner, input.meeting_url, requestId);
-      const outputId=await this.workflow.meetingOutputId?.(owner,input.source_id,input.output_id as string|undefined)??input.output_id as string|undefined;
-      const document = await this.workflow.meetingDocument(owner, input.source_id, outputId);
-      const session = this.transport.sessions.create({ owner, sourceId: input.source_id, meetingUrl: input.meeting_url,
-        requestId, publicDocument: document });
-      const googleDocument=await this.workflow.meetingGoogleDocument?.(owner,input.source_id,outputId);
-      if(googleDocument)this.transport.sessions.bindGoogleDocument(session,googleDocument);
+      const selected=await this.workflow.meetingSelection(owner,input);
+      const {sourceId,outputId,document}=selected;
+      const session = this.transport.sessions.create({ owner, sourceId, meetingUrl: input.meeting_url,requestId,publicDocument:document });
+      if(!document.sections){
+        const googleDocument=await this.workflow.meetingGoogleDocument?.(owner,sourceId,outputId);
+        if(googleDocument)this.transport.sessions.bindGoogleDocument(session,googleDocument);
+      }
       const result = await this.transport.join(session);
-      return { ...result, source_id: session.sourceId, output_id:outputId, saved_redlines:document.redlines.length, presentation:'saved_contract_view', instruction: meetingCommandHelp(),
+      return { ...result, source_id: session.sourceId, output_id:outputId, saved_redlines:document.redlines.length,saved_passages:document.sections?.length, presentation:document.sections?'saved_document_view':'saved_contract_view', instruction: meetingCommandHelp(),
         meeting_context: 'Cleo listens for meeting context. Text questions receive private answers; ordinary guidance applies at a natural sentence boundary.' };
     }
     const session = this.transport.sessions.active(owner);
@@ -162,7 +163,7 @@ export class MeetingRoutes {
       let directMessageVerified = false;
       try { verifiedKeikiToolEvent(body,this.identity.agentId,this.identity.line,owner); directMessageVerified = true; } catch { /* Read-only setup result. */ }
       return { status: 'no_active_meeting', meetings_enabled: true, direct_message_controls_verified: directMessageVerified,
-        instruction: directMessageVerified ? 'Ready to receive a direct Meet link and imported contract. Joining will be quiet.' : 'The current request lacks verified direct iMessage evidence. Do not claim meeting controls are connected.' };
+        instruction: directMessageVerified ? 'Ready to receive a direct Meet link and saved contract or generated draft. Joining will be quiet.' : 'The current request lacks verified direct iMessage evidence. Do not claim meeting controls are connected.' };
     }
     if (input.session_id !== undefined && input.session_id !== session.sessionId) throw new DocumentError('This meeting is not the current owner session.');
     return this.transport.status(session);
