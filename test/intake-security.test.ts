@@ -164,6 +164,8 @@ test('Drive recovery blocks ambiguous names and never downloads moved folders or
     if(url.pathname.endsWith('/permissions')) return Response.json({permissions:[{type:'user',emailAddress:email,role:'organizer'}]});
     if(url.pathname.endsWith('/folder')) return Response.json({id:'folder',driveId:'shared',trashed:false,
       mimeType:'application/vnd.google-apps.folder',parents:[wrongFolder?'other':'shared']});
+    if(url.pathname.endsWith('/section')) return Response.json({id:'section',driveId:'shared',trashed:false,
+      mimeType:'application/vnd.google-apps.folder',parents:['another-matter']});
     if(url.pathname.endsWith('/file')) return Response.json({id:'file',driveId:'other',trashed:false,parents:['folder'],
       size:20,sha256Checksum:'digest',headRevisionId:'head'});
     downloaded=true;
@@ -173,6 +175,7 @@ test('Drive recovery blocks ambiguous names and never downloads moved folders or
   const file={driveId:'file',sharedDrive:'shared',folder:'folder',revision:'head',size:20,sha256:'digest'};
   await assert.rejects(vault.download(file),/storage unavailable/);
   wrongFolder=false;
+  await assert.rejects(vault.download({...file,folder:'section',matterFolder:'folder'}),/storage unavailable/);
   await assert.rejects(vault.download(file),/storage unavailable/);
   assert.equal(downloaded,false);
 });

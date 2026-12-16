@@ -14,14 +14,40 @@ CREATE TABLE IF NOT EXISTS intake_rooms (
 -- A legacy unmapped room stays inaccessible until separately migrated.
 ALTER TABLE intake_rooms ADD COLUMN IF NOT EXISTS shared_drive text;
 ALTER TABLE intake_rooms ADD COLUMN IF NOT EXISTS provisioned boolean NOT NULL DEFAULT false;
+CREATE TABLE IF NOT EXISTS intake_sections (
+  room uuid NOT NULL REFERENCES intake_rooms(id),
+  category text NOT NULL CHECK(category IN ('client','review','draft')),
+  folder text UNIQUE NOT NULL, ready boolean NOT NULL DEFAULT false,
+  PRIMARY KEY(room,category), UNIQUE(room,folder)
+);
+CREATE TABLE IF NOT EXISTS intake_outputs (
+  id uuid PRIMARY KEY, room uuid NOT NULL, version int NOT NULL CHECK(version>=0),
+  name text NOT NULL, size int NOT NULL CHECK(size>0), folder text NOT NULL,
+  drive_id text UNIQUE NOT NULL, sha256 text NOT NULL, revision text,
+  created timestamptz NOT NULL DEFAULT now(), published boolean NOT NULL DEFAULT false,
+  FOREIGN KEY(room,folder) REFERENCES intake_sections(room,folder), UNIQUE(room,version,name),
+  CHECK (NOT published OR revision IS NOT NULL)
+);
 CREATE TABLE IF NOT EXISTS intake_passes (
   id uuid PRIMARY KEY, room uuid NOT NULL REFERENCES intake_rooms(id),
   invitation text UNIQUE NOT NULL, recipient text NOT NULL, profile jsonb, files uuid[],
   expires timestamptz NOT NULL, revoked timestamptz,
   sent timestamptz, challenge text, attempts int NOT NULL DEFAULT 0,
-  session_hash text UNIQUE, session_until timestamptz,
-  CHECK ((profile IS NULL AND files IS NULL) OR (profile IS NOT NULL AND cardinality(files)>0))
+  session_hash text UNIQUE, session_until timestamptz
 );
+ALTER TABLE intake_passes ADD COLUMN IF NOT EXISTS whole boolean NOT NULL DEFAULT false;
+-- Older rows represent owner sessions or explicit per-file invitations only.
+ALTER TABLE intake_passes DROP CONSTRAINT IF EXISTS intake_passes_check;
+DO $$
+BEGIN
+  IF NOT EXISTS(SELECT FROM pg_constraint WHERE conrelid='intake_passes'::regclass AND conname='intake_pass_scope') THEN
+    ALTER TABLE intake_passes ADD CONSTRAINT intake_pass_scope CHECK (
+      (profile IS NULL AND files IS NULL AND NOT whole) OR
+      (profile IS NOT NULL AND ((whole AND files IS NULL) OR
+        (NOT whole AND files IS NOT NULL AND cardinality(files)>0)))
+    );
+  END IF;
+END; $$;
 CREATE INDEX IF NOT EXISTS intake_pass_room ON intake_passes(room);
 CREATE INDEX IF NOT EXISTS intake_pass_recipient ON intake_passes(recipient,sent);
 CREATE TABLE IF NOT EXISTS intake_receipts (
@@ -30,6 +56,8 @@ CREATE TABLE IF NOT EXISTS intake_receipts (
   stage text NOT NULL DEFAULT 'uploading', created timestamptz NOT NULL DEFAULT now(),
   lease uuid, deadline timestamptz, sha256 text, drive_id text UNIQUE, revision text, transfer text
 );
+-- A NULL parent identifies pre-section uploads. Their pinned originals stay in place.
+ALTER TABLE intake_receipts ADD COLUMN IF NOT EXISTS client_folder text REFERENCES intake_sections(folder);
 CREATE INDEX IF NOT EXISTS intake_receipt_room ON intake_receipts(room,created);
 CREATE TABLE IF NOT EXISTS intake_blocks (
   receipt uuid NOT NULL REFERENCES intake_receipts(id), position int NOT NULL, bytes bytea NOT NULL,
@@ -75,7 +103,7 @@ export async function transaction<T>(pool: Pool, action: (db: PoolClient) => Pro
 }
 
 type Profile = { id: string; name: string; organization: string; owner: string };
-export type Session = { id: string; room: string; owner: string; matter: string; folder: string; sharedDrive: string;
+export type Session = { whole:boolean; id: string; room: string; owner: string; matter: string; folder: string; sharedDrive: string;
   profile: Profile | null; files: string[] | null; expires: Date; recipient: string };
 export function visible(p: Profile) { return { id: p.id, name: p.name, organization: p.organization }; }
 function profiles(env: NodeJS.ProcessEnv): Profile[] {
@@ -122,12 +150,12 @@ export class Access {
     return createHmac('sha256', key).update('otp:' + invitation + ':' + code).digest('hex');
   }
 
-  async issue(db: PoolClient, room: string, recipient: string, profile?: Profile, files?: string[]) {
+  async issue(db: PoolClient, room: string, recipient: string, profile?: Profile, files?: string[], whole = false) {
     const origin = secureOrigin(this.env.PUBLIC_URL);
     const token = secret();
     const id = randomUUID();
-    await db.query(`INSERT INTO intake_passes(id,room,invitation,recipient,profile,files,expires)
-      VALUES($1,$2,$3,$4,$5,$6,now()+interval '24 hours')`, [id,room,hash(token),recipient,profile ?? null,files ?? null]);
+    await db.query(`INSERT INTO intake_passes(id,room,invitation,recipient,profile,files,whole,expires)
+      VALUES($1,$2,$3,$4,$5,$6,$7,now()+interval '24 hours')`, [id,room,hash(token),recipient,profile ?? null,files ?? null,whole]);
     await audit(db,id,profile ? 'lawyer_invited' : 'client_invited');
     return { id, url: origin + '/intake#' + token };
   }
@@ -140,25 +168,36 @@ export class Access {
     for (const p of rows) await audit(db,p.id,'revoked');
   }
 
-  async approve(s: Session, body: Record<string, unknown>) {
+  async approve(s: Session, body: Record<string, unknown>, connection?: PoolClient) {
     ensure(!s.profile && body.approved === true && body.hours === 24,403);
     const p = profiles(this.env).find(x => x.id === body.lawyer && x.owner !== s.owner);
     ensure(p && p.name === body.name && p.organization === body.organization && body.binding === this.binding(p),403);
-    ensure(Array.isArray(body.files) && body.files.length > 0 && body.files.length <= 200);
-    const files = body.files.map(uuid);
-    return transaction(this.pool,async db => {
-      const active = await db.query(`SELECT id FROM intake_passes WHERE id=$1 AND revoked IS NULL AND
-        expires>now() AND session_until>now() AND session_hash IS NOT NULL FOR UPDATE`,[s.id]);
+    const whole = body.whole === true;
+    let files: string[] | undefined;
+    if (whole) {
+      ensure(body.includeFuture === true && body.files === undefined,403);
+    } else {
+      ensure(!body.includeFuture && Array.isArray(body.files) && body.files.length > 0 && body.files.length <= 200);
+      files = body.files.map(uuid);
+    }
+    const grant = async(db:PoolClient) => {
+      const active = await db.query(`SELECT p.id FROM intake_passes p JOIN intake_rooms r ON p.room=r.id
+        WHERE p.id=$1 AND p.room=$2 AND r.owner=$3 AND r.matter=$4 AND p.recipient=r.owner
+        AND p.profile IS NULL AND p.revoked IS NULL AND p.expires>now() AND p.session_until>now()
+        AND p.session_hash IS NOT NULL FOR UPDATE OF p`,[s.id,s.room,s.owner,s.matter]);
       ensure(active.rowCount,401);
-      const result = await db.query(`SELECT id FROM intake_receipts WHERE room=$1 AND id=ANY($2::uuid[]) AND stage='received'`,[s.room,files]);
-      ensure(result.rowCount === files.length,403);
-      const invite = await this.issue(db,s.room,p.owner,p,files);
-      await audit(db,s.id,'approved',invite.id);
+      if (files) {
+        const result = await db.query(`SELECT id FROM intake_receipts WHERE room=$1 AND id=ANY($2::uuid[]) AND stage='received'`,[s.room,files]);
+        ensure(result.rowCount === files.length,403);
+      }
+      const invite = await this.issue(db,s.room,p.owner,p,files,whole);
+      await audit(db,s.id,whole?'approved_matter':'approved',invite.id);
       return invite;
-    });
+    };
+    return connection ? grant(connection) : transaction(this.pool,grant);
   }
 
-  async challenge(token: unknown, send: (owner: string, code: string) => Promise<void>) {
+  async challenge(token: unknown, send: (owner: string, code: string, lawyer?:string) => Promise<void>) {
     const digest = fingerprint(token);
     const code = String(randomInt(100_000_000)).padStart(8,'0');
     const recipient = await transaction(this.pool,async db => {
@@ -174,9 +213,9 @@ export class Access {
       await db.query('UPDATE intake_passes SET challenge=$2,sent=now(),attempts=0 WHERE id=$1',
         [pass.id,this.challengeHash(digest,code)]);
       await audit(db,pass.id,'challenge');
-      return pass.recipient;
+      return {owner:pass.recipient,lawyer:pass.profile?.id};
     });
-    try { await send(recipient, code); }
+    try { await send(recipient.owner,code,recipient.lawyer); }
     catch {
       await this.pool.query('UPDATE intake_passes SET challenge=NULL WHERE invitation=$1 AND challenge=$2',
         [digest,this.challengeHash(digest,code)]);
@@ -209,7 +248,7 @@ export class Access {
   }
 
   async authenticate(cookie: unknown): Promise<Session> {
-    const pass = (await this.pool.query(`SELECT p.id,p.room,p.profile,p.files,p.recipient,p.expires,r.owner,r.matter,r.folder,
+    const pass = (await this.pool.query(`SELECT p.id,p.room,p.profile,p.files,p.whole,p.recipient,p.expires,r.owner,r.matter,r.folder,
       w.shared_drive AS "sharedDrive" FROM intake_passes p JOIN intake_rooms r ON r.id=p.room AND r.provisioned
       JOIN intake_workspaces w ON w.owner=r.owner AND w.shared_drive=r.shared_drive
       WHERE session_hash=$1 AND session_until>now() AND revoked IS NULL AND expires>now()`,[fingerprint(cookie)])).rows[0];

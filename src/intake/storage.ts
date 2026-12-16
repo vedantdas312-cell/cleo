@@ -9,7 +9,7 @@ export const formats = {
 };
 export type Upload = { id: string; name: string; size: number; mime: string };
 // driveId is the receipt's Google file ID. sharedDrive is the tester boundary.
-export type Stored = { sharedDrive: string; driveId: string; sha256: string; revision: string; folder: string; size: number };
+export type Stored = { matterFolder?: string; sharedDrive: string; driveId: string; sha256: string; revision: string; folder: string; size: number };
 export type ReadBlock = (offset: number) => Promise<Buffer>;
 export class Rejected extends Error {}
 
@@ -169,19 +169,20 @@ export class Vault {
     return info;
   }
 
-  async folder(sharedDrive: string, folder: string, create = false) {
-    await this.privateAccess(sharedDrive,true);
+  async folder(sharedDrive: string, folder: string, create = false, matterFolder?:string, name=folder):Promise<string> {
+    const parent = matterFolder ? await this.folder(sharedDrive,matterFolder) : sharedDrive;
+    if (!matterFolder) await this.privateAccess(sharedDrive,true);
     if (create) {
       // Persist the pre-allocated folder ID first. A retry after a crash can
       // return 409. Validate the existing resource before accepting it.
       const result = await this.request(api + '?supportsAllDrives=true&fields=id', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id:id(folder),name:folder,mimeType:folderMime,parents:[sharedDrive] }),
+        body: JSON.stringify({ id:id(folder),name,mimeType:folderMime,parents:[parent] }),
       });
       configured(result.status === 409 || (result.ok && (await result.json()).id === folder));
     }
     const info = await this.inspect(sharedDrive,folder);
-    configured(info.parents?.length === 1 && info.parents[0] === sharedDrive && info.mimeType === folderMime);
+    configured(info.parents?.length === 1 && info.parents[0] === parent && info.mimeType === folderMime);
     return folder;
   }
 
@@ -216,7 +217,7 @@ export class Vault {
   }
 
   async transfer(file: Upload & Omit<Stored, 'revision'>, block: ReadBlock, sealed: string | null, save: (value: string) => Promise<void>) {
-    await this.folder(file.sharedDrive,file.folder);
+    await this.folder(file.sharedDrive,file.folder,false,file.matterFolder);
     const existing = await this.check(file, true);
     if (existing) return existing;
     let uri = sealed ? this.open(sealed, file.driveId) : '';
@@ -263,7 +264,7 @@ export class Vault {
   }
 
   async download(file: Stored): Promise<ReadableStream<Uint8Array>> {
-    await this.folder(file.sharedDrive,file.folder);
+    await this.folder(file.sharedDrive,file.folder,false,file.matterFolder);
     await this.check(file);
     const result = await this.request(api + '/' + id(file.driveId) + '/revisions/' + id(file.revision) + '?alt=media');
     configured(result.status === 200 && result.body);

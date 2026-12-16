@@ -2,10 +2,12 @@ import type { Pool, PoolClient } from 'pg';
 import { randomUUID } from 'node:crypto';
 import { audit, ensure, hash, transaction, uuid, type Session } from './access.ts';
 import { chunkSize, formats, Rejected, scan, Vault, type Stored, type Upload } from './storage.ts';
+import { openGenerated } from './matter-files.ts';
+import { initializeSections } from './workspace.ts';
 
 export type Receipt = { driveId: string; name: string; sha256: string; size: number; mime: string };
 export type Hooks = {
-  sendCode: (owner: string, code: string) => Promise<void>;
+  sendCode: (owner: string, code: string, lawyer?:string) => Promise<void>;
   received: (owner: string, matterId: string, file: Receipt) => Promise<void>;
   status: (owner: string, matterId: string) => Promise<unknown>;
   done: (owner: string, matterId: string, db: PoolClient) => Promise<void>;
@@ -33,12 +35,17 @@ export class Uploads {
 
   async begin(s: Session, body: Record<string, unknown>) {
     const { name, size, mime } = metadata(body.name,body.size);
+    ensure(!s.profile,403);
+    await initializeSections(this.pool,this.vault,s.owner,s.matter,s.room);
     const id = randomUUID();
     await transaction(this.pool,async db => {
       await db.query('SELECT id FROM intake_rooms WHERE id=$1 FOR UPDATE',[s.room]);
       const stats = (await db.query("SELECT count(*) AS files,coalesce(sum(size),0) AS bytes FROM intake_receipts WHERE room=$1 AND stage NOT IN ('discarded','rejected')",[s.room])).rows[0];
       ensure(Number(stats.files) < 200 && Number(stats.bytes) + size <= 2048 * chunkSize,413);
-      await db.query('INSERT INTO intake_receipts(id,room,name,size,mime) VALUES($1,$2,$3,$4,$5)',[id,s.room,name,size,mime]);
+      const result = await db.query(`INSERT INTO intake_receipts(id,room,name,size,mime,client_folder)
+        SELECT $1,$2,$3,$4,$5,folder FROM intake_sections WHERE room=$2 AND category='client' AND ready`,
+        [id,s.room,name,size,mime]);
+      ensure(result.rowCount,503);
       await audit(db,s.id,'started',id);
     });
     return { id };
@@ -83,7 +90,7 @@ export class Uploads {
     const lease = randomUUID();
     const row = (await this.pool.query(`UPDATE intake_receipts SET lease=$3,deadline=now()+interval '5 minutes',stage='checking'
       WHERE id=$1 AND room=$2 AND position=size AND stage IN ('uploading','retry','checking')
-      AND (deadline IS NULL OR deadline<now()) RETURNING name,size,mime,drive_id,revision,transfer,sha256`,[id,s.room,lease])).rows[0];
+      AND (deadline IS NULL OR deadline<now()) RETURNING name,size,mime,drive_id,revision,transfer,sha256,client_folder`,[id,s.room,lease])).rows[0];
     if (!row) {
       const received = await this.pool.query("SELECT id FROM intake_receipts WHERE id=$1 AND room=$2 AND stage='received'",[id,s.room]);
       ensure(received.rowCount,409);
@@ -106,7 +113,8 @@ export class Uploads {
       }
       const receipt: Receipt = { name: file.name, size: file.size, mime: file.mime, sha256: row.sha256, driveId: row.drive_id };
       if (!row.revision) {
-        const revision = await this.vault.transfer({ ...file,...receipt,sharedDrive:s.sharedDrive,folder: s.folder },block,row.transfer,async sealed => {
+        const revision = await this.vault.transfer({ ...file,...receipt,sharedDrive:s.sharedDrive,
+          folder:row.client_folder??s.folder,matterFolder:row.client_folder?s.folder:undefined },block,row.transfer,async sealed => {
           ensure((await this.pool.query('UPDATE intake_receipts SET transfer=$3 WHERE id=$1 AND lease=$2',[id,lease,sealed])).rowCount,409);
         });
         await transaction(this.pool,async db => {
@@ -134,11 +142,13 @@ export class Uploads {
   }
 
   async done(s: Session) {
-    const files = (await this.pool.query(`SELECT id,stage,drive_id AS "driveId",revision,size,sha256
+    const files = (await this.pool.query(`SELECT id,stage,drive_id AS "driveId",revision,size,sha256,client_folder
       FROM intake_receipts WHERE room=$1 AND stage NOT IN ('discarded','rejected') ORDER BY id`,[s.room])).rows;
     ensure(files.length && files.every(f => f.stage === 'received'),409);
-    await this.vault.folder(s.sharedDrive,s.folder);
-    for (const f of files) await this.vault.check({ ...f,sharedDrive:s.sharedDrive,folder: s.folder });
+    for (const child of new Set(files.map(f=>f.client_folder))) {
+      await this.vault.folder(s.sharedDrive,child??s.folder,false,child?s.folder:undefined);
+    }
+    for (const f of files) await this.vault.check({ ...f,sharedDrive:s.sharedDrive,folder:f.client_folder??s.folder });
     await transaction(this.pool,async db => {
       // Serialize the last comparison with begin() and seal the ledger in the same transaction.
       await db.query('SELECT id FROM intake_rooms WHERE id=$1 FOR UPDATE',[s.room]);
@@ -150,21 +160,31 @@ export class Uploads {
   }
 
   async download(owner: string, matter: string, driveId: string) {
-    const file: Stored = (await this.pool.query(`SELECT r.drive_id AS "driveId",r.revision,r.size,r.sha256,m.folder,w.shared_drive AS "sharedDrive"
+    const file: Stored = (await this.pool.query(`SELECT r.drive_id AS "driveId",r.revision,r.size,r.sha256,
+      COALESCE(r.client_folder,m.folder) AS folder,CASE WHEN r.client_folder IS NOT NULL THEN m.folder END AS "matterFolder",
+      w.shared_drive AS "sharedDrive"
       FROM intake_receipts r JOIN intake_rooms m ON m.id=r.room AND m.provisioned
       JOIN intake_workspaces w ON w.owner=m.owner AND w.shared_drive=m.shared_drive
-      WHERE r.drive_id=$1 AND m.owner=$2 AND m.matter=$3 AND r.revision IS NOT NULL`,[driveId,owner,matter])).rows[0];
+      WHERE r.drive_id=$1 AND m.owner=$2 AND m.matter=$3 AND r.revision IS NOT NULL
+      AND (r.client_folder IS NULL OR EXISTS (SELECT FROM intake_sections c
+        WHERE c.room=m.id AND c.category='client' AND c.ready AND c.folder=r.client_folder))`,[driveId,owner,matter])).rows[0];
     ensure(file,404);
     return this.vault.download(file);
   }
 
   async shared(s: Session, input: unknown) {
     const id = uuid(input);
-    if (!s.profile || !s.files?.includes(id)) {
+    const generated = await openGenerated(this.pool,this.vault,s,id);
+    if (generated) return generated;
+    if (!s.profile || (!s.whole && !s.files?.includes(id))) {
       await audit(this.pool,s.id,'download_denied',id);
       ensure(false,403);
     }
-    const row = (await this.pool.query(`SELECT name,size,drive_id FROM intake_receipts WHERE id=$1 AND room=$2 AND stage='received'`,[id,s.room])).rows[0];
+    const row = (await this.pool.query(`SELECT r.name,r.size,r.drive_id FROM intake_receipts r
+      JOIN intake_passes p ON p.room=r.room AND p.id=$3
+      WHERE r.id=$1 AND r.room=$2 AND r.stage='received' AND p.profile IS NOT NULL AND p.recipient=$4
+      AND p.revoked IS NULL AND p.expires>now() AND p.session_until>now() AND p.session_hash IS NOT NULL
+      AND (p.whole OR r.id=ANY(p.files))`,[id,s.room,s.id,s.recipient])).rows[0];
     ensure(row,404);
     await audit(this.pool,s.id,'download_requested',id);
     const stream = await this.download(s.owner,s.matter,row.drive_id);
