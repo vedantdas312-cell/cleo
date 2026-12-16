@@ -16,11 +16,6 @@ export class Rejected extends Error {}
 function configured(value: unknown): asserts value {
   if (!value) throw new Error('Intake storage unavailable');
 }
-export function secureOrigin(value = '') {
-  const u = new URL(value);
-  configured(u.protocol === 'https:' && !u.username && !u.password && !u.search && !u.hash && u.pathname === '/');
-  return u.origin;
-}
 export function key(env: NodeJS.ProcessEnv) {
   configured(env.INTAKE_SECRET && env.INTAKE_SECRET.length >= 32);
   return createHash('sha256').update('intake-storage:').update(env.INTAKE_SECRET).digest();
@@ -72,10 +67,21 @@ function id(value: string) {
   configured(typeof value === 'string' && /^[a-zA-Z0-9_-]{1,256}$/.test(value));
   return value;
 }
+type Permission={id:string;type:string;emailAddress?:string;role:string;deleted?:boolean;expirationTime?:string};
+type InputFile={id:string;name:string;size:number;mime:string;sha256:string;revision:string;folder:boolean};
+type Scope={client:string; uploads:string;lawyer?:string;until?:Date};
+export async function matterVault(pool:import('pg').Pool|import('pg').PoolClient,env:NodeJS.ProcessEnv,owner:string,matter:string){
+  const {rows:[scope]}=await pool.query(`SELECT r.client_email AS client,s.folder AS uploads,g.email AS lawyer,g.expires AS until
+    FROM intake_rooms r JOIN intake_sections s ON s.room=r.id AND s.category='client'
+    LEFT JOIN drive_grants g ON g.room=r.id AND g.revoked IS NULL AND g.expires>now()
+    WHERE r.owner=$1 AND r.matter=$2`,[owner,matter]);
+  return new Vault(env,scope);
+}
 export class Vault {
+  private scope?:Scope;
   private env: NodeJS.ProcessEnv;
   private access?: { token: string; until: number; email: string };
-  constructor(env: NodeJS.ProcessEnv) { this.env = env; }
+  constructor(env: NodeJS.ProcessEnv,scope?:Scope) { this.env = env;this.scope=scope; }
 
   private account() {
     const { client_id,client_secret,refresh_token,email } = JSON.parse(this.env.INTAKE_DRIVE_OAUTH_JSON || '{}');
@@ -115,14 +121,103 @@ export class Vault {
     return response;
   }
 
-  private async privateAccess(file: string, root = false) {
-    const response = await this.request(api + '/' + id(file) +
-      '/permissions?supportsAllDrives=true&pageSize=100&fields=nextPageToken,permissions(type,emailAddress,deleted,role)');
+  private async permissions(file:string):Promise<Permission[]>{
+    const response=await this.request(api+'/'+id(file)+'/permissions?supportsAllDrives=true&pageSize=100&fields=nextPageToken,permissions(id,type,emailAddress,deleted,role,expirationTime)');
     configured(response.ok);
-    const acl = await response.json();
-    const [p] = acl.permissions ?? [];
-    configured(!acl.nextPageToken && acl.permissions?.length === 1 && p.type === 'user' && !p.deleted &&
-      p.emailAddress?.toLowerCase() === this.principal() && (!root || p.role === 'organizer'));
+    const list=await response.json();
+    configured(!list.nextPageToken&&Array.isArray(list.permissions));
+    return list.permissions;
+  }
+  private async privateAccess(file:string,root=false,writable=false){
+    const acl=await this.permissions(file);
+    configured(acl.some(p=>p.emailAddress?.toLowerCase()===this.principal()&&(!root||p.role==='organizer')));
+    for(const p of acl){
+      configured(p.type==='user'&&!p.deleted&&p.emailAddress);
+      const email=p.emailAddress.toLowerCase();
+      if(email===this.principal())continue;
+      configured(!root&&this.scope);
+      if(email===this.scope.client){
+        configured(p.role==='reader'||(p.role==='writer'&&(writable||file===this.scope.uploads)));
+      }else{
+        configured(email===this.scope.lawyer&&p.role==='reader'&&p.expirationTime&&this.scope.until&&
+          Date.parse(p.expirationTime)<=this.scope.until.getTime()+1000);
+      }
+    }
+  }
+
+  async share(file:string,email:string,role:'writer'|'reader',until?:Date){
+    configured(email!==this.principal()&&this.scope);
+    if(until)configured(role==='reader'&&email===this.scope.lawyer&&until>new Date()&&until.getTime()===this.scope.until?.getTime());
+    else configured(email===this.scope.client&&(role==='reader'||file===this.scope.uploads));
+    const find=async()=> (await this.permissions(file)).find(p=>p.type==='user'&&!p.deleted&&p.emailAddress?.toLowerCase()===email&&p.role===role);
+    const existing=await find();
+    if(!existing){
+      const response=await this.request(api+'/'+id(file)+'/permissions?supportsAllDrives=true&sendNotificationEmail=false&fields=id',{
+        method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({type:'user',emailAddress:email,role,...(until?{expirationTime:until.toISOString()}:{})})
+      });
+      configured(response.ok);
+    }
+    const grant=existing??await find();
+    configured(grant?.id);
+    if(until&&(!grant.expirationTime||Math.abs(Date.parse(grant.expirationTime)-until.getTime())>1000||!Number.isFinite(Date.parse(grant.expirationTime)))){
+      if(!existing)await this.remove(file,email);
+      throw Error('Drive could not confirm expiring access.');
+    }
+    await this.privateAccess(file);
+    return id(grant.id);
+  }
+
+  async remove(file:string,email:string){
+    configured(email!==this.principal());
+    const find=async()=> (await this.permissions(file)).find(p=>p.type==='user'&&p.emailAddress?.toLowerCase()===email);
+    const grant=await find();
+    if(!grant)return;
+    const r=await this.request(api+'/'+id(file)+'/permissions/'+id(grant.id)+'?supportsAllDrives=true',{method:'DELETE'});
+    configured((r.ok||r.status===404)&&!(await find()));
+  }
+  async listInputs(sharedDrive:string,folder:string){
+    let token='';
+    const inputs:InputFile[]=[];
+    do{
+      const query=new URLSearchParams({corpora:'drive',driveId:id(sharedDrive),supportsAllDrives:'true',includeItemsFromAllDrives:'true',
+        q:"'"+id(folder)+"' in parents and trashed=false",pageSize:'100',fields:'nextPageToken,incompleteSearch,files(name,'+fields+')'});
+      if(token)query.set('pageToken',token);
+      const response=await this.request(api+'?'+query);
+      configured(response.ok);
+      const data=await response.json();
+      configured(Array.isArray(data.files)&&!data.incompleteSearch);
+      for(const f of data.files){
+        configured(f.driveId===sharedDrive&&f.parents?.length===1&&f.parents[0]===folder&&f.trashed===false&&typeof f.name==='string');
+        inputs.push({id:id(f.id),name:f.name,size:Number(f.size),mime:f.mimeType,sha256:f.sha256Checksum,revision:f.headRevisionId,folder:f.mimeType===folderMime});
+      }
+      token=data.nextPageToken;
+      configured(inputs.length<=2000);
+    }while(token);
+    return inputs;
+  }
+  async validatePath(sharedDrive:string,root:string,parents:string[]){
+    configured(this.scope?.uploads===parents[0]);
+    await this.folder(sharedDrive,root);
+    let parent=root;
+    for(const folder of parents){
+      const f=await this.inspect(sharedDrive,folder,false,true);
+      configured(f.mimeType===folderMime&&f.parents?.length===1&&f.parents[0]===parent);
+      parent=folder;
+    }
+  }
+  async source(file:Stored,root:string,parents:string[]){
+    await this.validatePath(file.sharedDrive,root,parents);
+    configured(parents.at(-1)===file.folder);
+    const info=await this.inspect(file.sharedDrive,file.driveId,false,true);
+    configured(info.parents?.length===1&&info.parents[0]===file.folder);
+    // Ordinary Drive uploads are not marked keepForever. Read the head directly.
+    // Never silently substitute the latest bytes for an older revision.
+    const head=info.headRevisionId===file.revision;
+    if(head)configured(info.sha256Checksum===file.sha256&&Number(info.size)===file.size);
+    const r=await this.request(api+'/'+id(file.driveId)+(head?'?alt=media&supportsAllDrives=true':'/revisions/'+id(file.revision)+'?alt=media'));
+    configured(r.status===200&&r.body);
+    return r.body;
   }
 
   async createDrive(requestId: string) {
@@ -159,13 +254,13 @@ export class Vault {
     return sharedDrive;
   }
 
-  private async inspect(sharedDrive: string, file: string, missingOk = false) {
+  private async inspect(sharedDrive: string, file: string, missingOk = false,writable=false) {
     const response = await this.request(api + '/' + id(file) + '?supportsAllDrives=true&fields=' + fields);
     if (missingOk && response.status === 404) return null;
     configured(response.ok);
     const info = await response.json();
     configured(info.id === file && info.trashed === false && info.driveId === id(sharedDrive));
-    await this.privateAccess(file);
+    await this.privateAccess(file,false,writable);
     return info;
   }
 

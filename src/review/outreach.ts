@@ -19,7 +19,7 @@ function clarification(question:string) {
     return 'Which version, if any, did you sign?';
   if (/\b(approval|approved|consent)\b/i.test(question))
     return 'Which approvals are confirmed, and which are still pending?';
-  return 'Could you check the open question on your private review page and reply here?';
+  return 'Could you check the open question in this chat and reply here?';
 }
 
 async function currentNotice(q:PoolClient,job:Job,current:Matter) {
@@ -32,7 +32,7 @@ async function currentNotice(q:PoolClient,job:Job,current:Matter) {
       WHERE i.owner=$3 AND i.matter=$4 AND r.stage NOT IN ('discarded','received')) AS outstanding`,
     [current.id,current.revision,current.owner,current.id]);
   if (stage.outstanding) return ref==='reviewed' ?
-    {message:'There are outstanding uploads. Check your private page for files needing attention. The review is partial.',question:false}:undefined;
+    {message:'There are outstanding uploads. Check the Drive folder for files needing attention. The review is partial.',question:false}:undefined;
   if (ref==='received') return !stage.analyzing && !stage.ready ?
     {message:'Your file list is confirmed. I’ll check each document and flag anything I can’t read.',question:false}:undefined;
   const {rows:[r]}=await q.query(`SELECT count(*)::int n,count(p.note)::int reviewed FROM cr_pages p
@@ -48,7 +48,7 @@ async function currentNotice(q:PoolClient,job:Job,current:Matter) {
   if(ref==='reminder' && !v.question)return;
   const message=ref==='reminder'?'One question is still open. ':r.reviewed<r.n?'Some evidence needs attention. The review is partial. ':
     !v.n||v.confirmed<v.n||v.question?'Some conclusions still need human review. ':'The preliminary review is ready to inspect. ';
-  return {message:message+(v.question?clarification(v.question):'Your private status page shows the current checks.'),question:!!v.question};
+  return {message:message+(v.question?clarification(v.question):'I can show the current checks here.'),question:!!v.question};
 }
 
 function mediumAllowed(m:Matter,medium:Medium,svc:Outreach) {

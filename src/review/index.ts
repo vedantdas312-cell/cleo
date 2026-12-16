@@ -8,7 +8,10 @@ import { KeikiPrivateMessenger } from '../keiki.mjs';
 import { matterNamespace, Supermemory } from '../supermemory.ts';
 import { Ledger, schema } from './ledger.ts';
 import { Runner } from './runner.ts';
-import { Coordinator,profile,card } from '../handoff/index.ts';
+import {consume,propose,type Proof} from './approvals.ts';
+import {quietHours} from './quiet.ts';
+import {address} from '../handoff/mail.ts';
+import { Coordinator,card } from '../handoff/index.ts';
 import { publishReview,reportSchema } from '../handoff/reports.ts';
 import { Dispatch } from './dispatch.ts';
 
@@ -31,19 +34,9 @@ export class Review {
     this.voice=env.CLEO_KEIKI_VOICE_NOTES==='true';
     this.call=env.CLEO_KEIKI_OUTBOUND_CALLS==='true';
     if(env.CLEO_HANDOFF_ENABLED==='true'){
-      env={...env,INTAKE_VERIFIED_LAWYERS_JSON:JSON.stringify([profile])};
       this.handoff=new Coordinator(db,env,notify);
     }
-    const intake=this.intake=new Intake(pool,{
-      sendCode:async(owner,code,lawyer)=>{
-        if(this.handoff&&lawyer===profile.id&&owner===profile.owner)return this.handoff.code(card.email,code);
-        const result=await notify(owner,'Private upload verification code: '+code+'. Enter it on the secure page. Do not share it.');
-        if(!['queued','accepted_for_agent'].includes(result)) throw Error('Delivery unavailable');
-      },
-      received:(owner,id,receipt)=>db.receipt(owner,id,receipt),
-      done:(owner,id,q)=>db.finish(owner,id,undefined,undefined,q),
-      status:(owner,id)=>this.status(owner,id)
-    },env,this.handoff,(s,b)=>db.setUpdates(s.owner,s.matter,b.enabled,this.voice&&b.voice_notes===true,this.call&&b.call_once===true,b.quiet));
+    const intake=this.intake=new Intake(db,env);
     const investigator=new Investigator(env);
     if(env.SUPERMEMORY_API_KEY) this.memory=new Supermemory(env.SUPERMEMORY_API_KEY);
     const runner=new Runner(db,{
@@ -51,7 +44,8 @@ export class Review {
         const stream=await intake.download(owner,matterId,file.driveId);
         for await(const row of extractEvidence(stream,file.name,{env})){
           if(row.path===file.name&&row.sha256&&row.sha256!==file.sha256)throw Error('Source changed');
-          yield row;
+          yield file.location&&row.path.startsWith(file.name)
+            ? {...row,path:file.location+row.path.slice(file.name.length)}:row;
         }
       },
       review:x=>investigator.review(x),analyze:x=>investigator.analyze(x),verify:x=>investigator.verify(x),
@@ -64,6 +58,12 @@ export class Review {
   async start(){
     await this.db.pool.query(schema);
     await this.intake.migrate();
+    let polling=false;
+    setInterval(async()=>{
+      if(polling)return;
+      polling=true;
+      try{await this.intake.poll();}catch{console.warn('Drive check deferred.');}finally{polling=false;}
+    },15000).unref();
     await this.db.pool.query(reportSchema);
     if(this.handoff){
       await this.handoff.migrate();
@@ -79,7 +79,7 @@ export class Review {
   }
   async handle(req:IncomingMessage,res:ServerResponse,url:URL){
     if(this.handoff&&url.pathname==='/internal/agentmail')return this.handoff.handle(req,res);
-    return await this.dispatch.handle(req,res,url)||await this.intake.handle(req,res,url);
+    return this.dispatch.handle(req,res,url);
   }
   async status(owner:string,id:string){
     return this.db.tx(async q=>{
@@ -106,34 +106,78 @@ export class Review {
       const {rows:pendingUploads}=await q.query(`SELECT r.name,r.stage FROM intake_rooms i
         JOIN intake_receipts r ON r.room=i.id WHERE i.owner=$1 AND i.matter=$2 AND r.stage NOT IN ('discarded','received')
         ORDER BY r.created`,[owner,id]);
-      const state=t.budget_paused?'work paused for budget review':t.blocked||s.unreadable||pendingUploads.length?'needs attention':!m.sealed?'awaiting upload confirmation':
+      const {rows:[sync]}=await q.query('SELECT sync_failed,synced FROM intake_rooms WHERE owner=$1 AND matter=$2',[owner,id]);
+      const state=sync?.sync_failed?'Drive refresh failed':t.budget_paused?'work paused for budget review':t.blocked||s.unreadable||pendingUploads.length?'needs attention':!m.sealed?'awaiting upload confirmation':
         t.ready?(questions.length||t.checked>t.verified||!t.checked?'needs human review':'preliminary review ready'):
         t.delayed?'delayed':s.extracted<s.files?'extracting':s.reviewed<s.units?'reviewing':'cross-checking';
-      return {state,revision:m.revision,lastUpdate:now.changed,updates:m.updates,voice_notes:m.voice_notes,call_once:m.call_once,quiet:m.quiet,voiceAvailable:this.voice,callAvailable:this.call,...s,...t,
+      return {state,driveChecked:sync?.synced,revision:m.revision,lastUpdate:now.changed,updates:m.updates,voice_notes:m.voice_notes,call_once:m.call_once,quiet:m.quiet,voiceAvailable:this.voice,callAvailable:this.call,...s,...t,
         pendingUploads,ready:state==='preliminary review ready',issues,questions:questions.map(q=>q.question)};
     });
   }
-  async tool(owner:string,action:string,i:Record<string,unknown>){
+  async tool(owner:string,action:string,i:Record<string,unknown>,context?:Proof){
     const db=this.db;
     if(action==='open_review'){
       const m=await db.create(owner,field(i.objective),field(i.request_id),false);
-      return {matter_id:m.id,upload:await this.intake.invite(owner,m.id),instruction:'Use the private link for all confidential files. Re-uploading does not erase the chat copy.'};
+      return {matter_id:m.id,instruction:'Ask which Google account the client will use. Call review_invitation with that email. Never request files in chat.'};
     }
     const id=field(i.matter_id);
     const m=await db.owned(owner,id);
-    if(action==='review_invitation')return {upload:await this.intake.invite(owner,id)};
+    if(action==='approve_review_action'){
+      const decision=await consume(db,m,i,context);
+      if(!decision)return {valid:true};
+      const {kind,data,details}=decision;
+      if(kind==='drive')return this.intake.connect(owner,id,field(data.email));
+      if(kind==='preferences')return db.setUpdates(owner,id,true,this.voice&&data.voice_notes===true,this.call&&data.call_once===true,data.quiet);
+      if(kind==='intro'&&this.handoff)return this.handoff.authorize(owner,id,details);
+      if(kind==='reply'&&this.handoff)return this.handoff.answer(owner,id,{...data,approved:true,recipient:card.email},true);
+      if(kind==='revoke'&&this.handoff)return this.handoff.revoke(owner,id,field(data.grant));
+      if(kind==='reindex'&&this.memory)return {scheduled:await db.rebuildMemory(owner,id)};
+      throw new DocumentError('Action unavailable. No action taken.');
+    }
+    if(action==='review_invitation'){
+      const links=await this.intake.links(owner,id);
+      const email=address(field(i.email));
+      if(links.connected&&(!email||email===links.email))return links;
+      if(!email||email===card.email||email===this.handoff?.mail.inbox||links.connected)
+        throw new DocumentError('Use the client’s Google sign-in address. Existing Drive access cannot be reassigned.');
+      return propose(db,m,'drive','Share this matter in Google Drive',
+        'Google account: '+email+'\nMatter: '+id.slice(0,8)+'\nAllow uploads and editing in Client Documents, plus viewing reports and drafts. Sign in to Google to access these folders.',{email});
+    }
+    if(action==='review_uploads'){
+      const sync=await this.intake.refresh(owner,id,true);
+      return {...sync,progress:await this.status(owner,id)};
+    }
     if(action==='review_answer'){
       await db.finish(owner,id,field(i.answer),field(i.request_id));
       return this.status(owner,id);
     }
     if(action==='review_updates'){
-      if(typeof i.enabled!=='boolean') throw new DocumentError('Specify whether updates are requested.');
-      return db.setUpdates(owner,id,i.enabled);
+      if(i.enabled===false)return db.setUpdates(owner,id,false);
+      if(i.enabled!==true)throw new DocumentError('Specify whether updates are requested.');
+      const quiet=i.quiet===undefined?m.quiet??null:quietHours(i.quiet);
+      const voice=this.voice&&i.voice_notes===true,phone=this.call&&i.call_once===true;
+      return propose(db,m,'preferences','Allow proactive iMessage updates',
+        'Matter '+id.slice(0,8)+' · progress and questions from counsel.\nVoice notes: '+(voice?'up to four':'off')+
+        '\nCalls: '+(phone?'one attempt':'off')+'\nQuiet hours: '+(quiet?quiet.from+':00 to '+quiet.until+':00 '+quiet.zone:'off'),
+        {voice_notes:voice,call_once:phone,quiet});
     }
-    if(action==='rebuild_review_memory'&&this.memory)return {scheduled:await db.rebuildMemory(owner,id)};
+    if(action==='rebuild_review_memory'&&this.memory)return propose(db,m,'reindex','Rebuild this matter’s search index',
+      'Resubmit stored evidence and client statements for matter '+id.slice(0,8)+' to Supermemory. This may use additional quota.');
     if(action==='lawyer_questions'&&this.handoff)return {questions:await this.handoff.questions(owner,id)};
-    if(action==='draft_lawyer_reply'&&this.handoff)return {...await this.handoff.answer(owner,id,i),instruction:'Review and approve the exact reply on your private page. Nothing has been sent.'};
-    if(action==='review_status')return this.status(owner,id);
+    if(action==='draft_lawyer_reply'&&this.handoff){
+      const draft=await this.handoff.answer(owner,id,i);
+      const question=(await this.handoff.questions(owner,id)).find(x=>x.id===i.question_id);
+      if(!question||!draft.answer)throw new DocumentError('Question unavailable.');
+      return propose(db,m,'reply','Send a private email to Jesse Strauss',
+        'To: '+card.email+'\nMatter '+id.slice(0,8)+'\nQuestion: '+question.question+'\n\nYour exact reply:\n'+draft.answer,
+        {question_id:i.question_id,answer:draft.answer});
+    }
+    if(action==='revoke_handoff'&&this.handoff){
+      const {current}=await this.handoff.view(owner,id);
+      if(!current)throw new DocumentError('No active lawyer access.');
+      return propose(db,m,'revoke','Revoke Jesse’s access','Stop sharing matter '+id.slice(0,8)+' and stop future follow-ups. This cannot recall downloaded files or sent email.',{grant:current.id});
+    }
+    if(action==='review_status')return {...await this.status(owner,id),...this.handoff?{handoff:await this.handoff.view(owner,id)}:{}};
     const offset=Number.isSafeInteger(i.offset)&&Number(i.offset)>0?Math.min(Number(i.offset),1000000):0;
     if(action==='review_evidence'){
       const query=field(i.query).slice(0,512);
@@ -160,10 +204,10 @@ export class Review {
     }
     if(action==='prepare_handoff'){
       const {rows}=await db.pool.query(`SELECT receipt->>'name' AS name,digest FROM cr_files WHERE matter=$1 ORDER BY created`,[id]);
-      if(this.handoff)return {card,objective:m.objective,files:rows,status:await this.status(owner,id),
-        instruction:'Show Jesse’s card. Ask whether to introduce by email and share this entire matter, including future uploads for 24 hours. Only the authenticated client can approve on the private page.'};
-      return {objective:m.objective,files:rows,status:await this.status(owner,id),
-        instruction:'Use review_findings to build the cited preliminary handoff. Client selects recipient and exact file versions in the authenticated portal. No permission granted by this call.'};
+      const preview=await this.handoff?.preview(owner,id);
+      const status=await this.status(owner,id);
+      if(!preview)return {files:rows,status,instruction:'No new introduction is available. Check review and sharing status.'};
+      return {card,files:rows,review:status,...await propose(db,m,'intro','Introduce Jesse and share for 24 hours',preview.details)};
     }
     throw new DocumentError('Unknown review operation.');
   }

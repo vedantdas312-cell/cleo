@@ -75,6 +75,9 @@ test('verified channel identity scopes review tools and source references across
     db,handle:async()=>false,
   });
   const base=await serve(t,createApp(workflow,undefined,undefined,review));
+  for(const [path,method] of [['/intake','GET'],['/intake/approve','POST'],['/intake/handoff','GET']]){
+    assert.equal((await fetch(base+path,{method})).status,404);
+  }
   const ownerPhone='+12025550123';
   const owner=workflow.ownerForSender(ownerPhone);
   const first=await db.create(owner,'First offer','a',false);
@@ -105,6 +108,18 @@ test('verified channel identity scopes review tools and source references across
   const correct=await request(ownerPhone,'review_evidence',first.id);
   assert.equal(correct.status,200);
   assert.match(await correct.text(),/Distinctive passage/);
+  const proposed=await (await request(ownerPhone,'review_updates',first.id)).json();
+  const proof={actionId:randomUUID(),decidedVia:'keiki_vault'};
+  const approve=(extra:Record<string,unknown>)=>fetch(base+'/tools/approve_review_action',{method:'POST',
+    headers:{'x-orchid-api-key':key,'content-type':'application/json'},
+    body:JSON.stringify({input:{...proposed.approval_input,approval:proof},context:{agentId:identity.agentId,
+      phone:ownerPhone,channel:{provider:'photon',channel:'imessage',isDirect:true,userId:ownerPhone,teamId:identity.line},...extra}})});
+  assert.equal((await approve({})).status,422);
+  assert.equal((await approve({preflight:true})).status,200);
+  assert.equal((await db.owned(owner,first.id)).updates,false);
+  assert.equal((await approve({approval:proof})).status,200);
+  assert.equal((await db.owned(owner,first.id)).updates,true);
+  assert.equal((await approve({approval:proof})).status,422);
 });
 
 test('replayed and superseded callbacks cannot publish obsolete findings, unreadable sources stay visible', {skip:!database}, async t=>{

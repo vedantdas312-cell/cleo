@@ -21,6 +21,11 @@ export function revisionConfig(commit, read = (path) => execFileSync('git', ['sh
     assert.ok(!names.has(tool.name) && !paths.has(tool.path), 'Duplicate tool definition.');
     assert.ok(server.includes(`'${tool.path}'`), 'Tool is absent from the target server.');
     assert.ok(tool.description && tool.input_schema?.type === 'object', 'Invalid tool definition.');
+    if(tool.name==='approve_review_action'){
+      assert.ok(tool.policy?.approval==='ask' && tool.policy.approvalProof==='verified' &&
+        tool.policy.approvalFallback==='refuse' && tool.policy.preflight===true &&
+        tool.policy.card?.blocks?.[1]?.fields?.[0]?.value==='$.details','Missing verified review approval policy.');
+    }
     names.add(tool.name); paths.add(tool.path);
   }
   return { prompt, tools };
@@ -71,10 +76,11 @@ export async function syncKeiki({ apiKey, commit, desired = revisionConfig(commi
   let changed = 0;
   for (const definition of desired.tools) {
     const old = live.find(t => t.name === definition.name);
-    if (old?.enabled === true && old.description === definition.description && isDeepStrictEqual(old.input_schema, definition.input_schema)) continue;
+    if (old?.enabled === true && old.description === definition.description && isDeepStrictEqual(old.input_schema, definition.input_schema) && (!definition.policy || isDeepStrictEqual(old.policy,definition.policy))) continue;
     // No blind retries: even a lost response to tool creation can have succeeded.
     await api(old ? `tools/${encodeURIComponent(old.id)}` : 'tools', old ? 'PATCH' : 'POST', {
       agent_id: agentId, name: definition.name, description: definition.description, inputSchema: definition.input_schema,
+      ...(definition.policy?{policy:definition.policy}:{}),
       executionType: 'webhook', webhookUrl: target.origin + definition.path, enabled: true, timeout: old?.timeout ?? 120000,
     });
     changed++;
@@ -84,18 +90,24 @@ export async function syncKeiki({ apiKey, commit, desired = revisionConfig(commi
   for (const tool of retired.filter(t => t.enabled)) {
     await api(`tools/${encodeURIComponent(tool.id)}`, 'PATCH', { agent_id: agentId, enabled: false }); changed++;
   }
-  if (before.system_prompt?.trim() !== desired.prompt.trim()) {
-    await api('config', 'PATCH', { agent_id: agentId, system_prompt: desired.prompt }); changed++;
+  const cards = desired.tools.some(t => t.name === 'approve_review_action' && t.policy?.approvalProof === 'verified');
+  const enableCards = cards && before.features?.dynamicUi !== true;
+  if (before.system_prompt?.trim() !== desired.prompt.trim() || enableCards) {
+    await api('config', 'PATCH', { agent_id: agentId, system_prompt: desired.prompt,
+      ...(enableCards ? { features: { dynamicUi: true } } : {}) }); changed++;
   }
   const after = await api(`config?agent_id=${agentId}`), afterTools = (await api(`tools?agent_id=${agentId}`)).tools;
   inventory(after, afterTools, desired);
   assert.equal(after.system_prompt?.trim(), desired.prompt.trim(), 'Keiki instructions did not match after syncing.');
   for (const key of Object.keys(before).filter(k => !['system_prompt', 'updated_at'].includes(k))) {
+    if (key === 'features' && enableCards) continue;
     assert.ok(isDeepStrictEqual(after[key], before[key]), 'Unexpected Keiki configuration change.');
   }
+  if (cards) assert.ok(isDeepStrictEqual(after.features, { ...before.features, dynamicUi: true }), 'Keiki did not confirm Dynamic UI or changed unrelated features.');
   assert.equal(afterTools.length, live.length + desired.tools.filter(d => !live.some(t => t.name === d.name)).length, 'Tool inventory changed unexpectedly.');
   for (const definition of desired.tools) {
     const tool = afterTools.find(t => t.name === definition.name);
+    if(definition.policy)assert.ok(isDeepStrictEqual(tool?.policy,definition.policy),'Keiki did not confirm the approval policy.');
     assert.ok(tool?.enabled === true && tool.description === definition.description && isDeepStrictEqual(tool.input_schema, definition.input_schema), 'Keiki tool did not match after syncing.');
   }
   for (const old of live) {
@@ -103,7 +115,7 @@ export async function syncKeiki({ apiKey, commit, desired = revisionConfig(commi
     assert.ok(updated, 'An existing tool disappeared.');
     const managed = desired.tools.some(d => d.name === old.name), removed = retired.some(t => t.id === old.id);
     if (removed) assert.equal(updated.enabled, false, 'Retired tool is still enabled.');
-    const allowed = ['updated_at', ...(managed ? ['description', 'input_schema', 'enabled'] : removed ? ['enabled'] : [])];
+    const allowed = ['updated_at', ...(desired.tools.find(d=>d.name===old.name)?.policy?['policy']:[]), ...(managed ? ['description', 'input_schema', 'enabled'] : removed ? ['enabled'] : [])];
     for (const key of Object.keys(old).filter(k => !allowed.includes(k))) assert.ok(isDeepStrictEqual(updated[key], old[key]), 'Unexpected tool configuration change.');
   }
   report(`Verified Keiki instructions and ${desired.tools.length} tools at revision ${commit}; ${changed} settings updated.`);

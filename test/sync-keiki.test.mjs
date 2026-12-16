@@ -27,6 +27,7 @@ function harness(options = {}) {
     const body = JSON.parse(init.body);
     if (path.endsWith('/config')) {
       config.system_prompt = body.system_prompt;
+      if(body.features && !options.ignoreFeatures)config.features={...config.features,...body.features};
       if (options.mutateModel) config.model = 'unexpected';
     } else if (!options.ignoreToolWrite) {
       let tool = tools.find(t => path.endsWith('/' + t.id));
@@ -38,7 +39,7 @@ function harness(options = {}) {
     }
     return Response.json({ ok: true });
   };
-  return { calls, get tools() { return tools; }, args: { apiKey: 'synthetic-key', commit, desired, fetchImpl, report: () => {} } };
+  return { calls, get features(){return config.features;}, get tools() { return tools; }, args: { apiKey: 'synthetic-key', commit, desired, fetchImpl, report: () => {} } };
 }
 test('sync verifies instructions and schemas without changing model or unrelated settings', async () => {
   const h = harness(); assert.deepEqual(await syncKeiki(h.args), { commit, tools: 1, changed: 2 });
@@ -79,4 +80,20 @@ test('configuration comes from the exact requested revision including rollback',
   const actual = revisionConfig(head);
   assert.equal(actual.prompt, execFileSync('git', ['show', `${head}:config/cleo-instructions.md`], { encoding: 'utf8' }).trim());
   assert.ok(actual.tools.some(t => t.name === 'join_meeting'));
+});
+
+test('sync repairs missing Vault policy and refuses an unverified write',async()=>{
+  const {readFileSync}=await import('node:fs');
+  const tool=revisionConfig(commit,path=>readFileSync(path,'utf8')).tools.find(t=>t.name==='approve_review_action');
+  assert.equal(tool.policy.approvalProof,'verified');
+  assert.equal(tool.policy.approvalFallback,'refuse');
+  const plan={...desired,tools:[tool]};
+  const h=harness({current:true,missing:true});
+  await syncKeiki({...h.args,desired:plan});
+  assert.deepEqual(h.tools[0].policy,tool.policy);
+  assert.deepEqual(h.features,{memory:true,dynamicUi:true});
+  const noCards=harness({current:true,missing:true,ignoreFeatures:true});
+  await assert.rejects(syncKeiki({...noCards.args,desired:plan}),/Dynamic UI/);
+  const bad=harness({current:true,ignoreToolWrite:true});
+  await assert.rejects(syncKeiki({...bad.args,desired:{...desired,tools:[{...definition,policy:tool.policy}]}}),/approval policy/);
 });

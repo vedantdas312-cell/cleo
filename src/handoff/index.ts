@@ -1,8 +1,9 @@
 import type {PoolClient} from 'pg';
 import type {IncomingMessage,ServerResponse} from 'node:http';
-import {createHmac,randomInt,randomUUID,timingSafeEqual} from 'node:crypto';
-import {Access,ensure,hash,Problem,uuid,type Session} from '../intake/access.ts';
-import {secureOrigin} from '../intake/storage.ts';
+import {randomUUID} from 'node:crypto';
+import {ensure,uuid} from '../intake/access.ts';
+import {link} from '../intake/index.ts';
+import {matterVault,Vault} from '../intake/storage.ts';
 import {resumeAt} from '../review/quiet.ts';
 import {Ledger,type Matter} from '../review/ledger.ts';
 import {AgentMail,address,authentic,forFounder,ProviderError,wake,type Letter,type Mail} from './mail.ts';
@@ -11,15 +12,21 @@ export const profile={id:'jesse-strauss',name:'Jesse Strauss',organization:'Your
 export const card={name:profile.name,organization:profile.organization,email:'jesse@yourfractionalgc.com',website:'https://www.yfgc.ai/',practice:'Business counsel for startups'};
 const intro='Jesse, I’m introducing you to the founder copied here at their request. A separate private message will include the preliminary review and time-limited file access. Please use that message for private questions.';
 const schema=`
-CREATE TABLE IF NOT EXISTS cr_addresses(
-  pass uuid PRIMARY KEY REFERENCES intake_passes ON DELETE CASCADE,email text NOT NULL,
-  digest text NOT NULL, sent timestamptz NOT NULL DEFAULT now(), attempts int NOT NULL DEFAULT 0
-);
 CREATE TABLE IF NOT EXISTS cr_handoffs(
-  id uuid PRIMARY KEY REFERENCES intake_passes ON DELETE CASCADE,
+  id uuid PRIMARY KEY REFERENCES drive_grants ON DELETE CASCADE,
   matter uuid NOT NULL REFERENCES cr_matters ON DELETE CASCADE, revision int NOT NULL, email text NOT NULL,
   thread text UNIQUE, next_poll timestamptz NOT NULL DEFAULT now(), last_check timestamptz
 );
+ALTER TABLE cr_handoffs ADD COLUMN IF NOT EXISTS brief text;
+-- Existing portal-era handoffs stay inactive. Only new Drive grants can be used.
+DO $$ BEGIN
+  IF EXISTS(SELECT FROM pg_constraint WHERE conrelid='cr_handoffs'::regclass
+    AND conname='cr_handoffs_id_fkey' AND confrelid=to_regclass('intake_passes')) THEN
+    ALTER TABLE cr_handoffs DROP CONSTRAINT cr_handoffs_id_fkey;
+    ALTER TABLE cr_handoffs ADD CONSTRAINT cr_handoffs_drive_fkey
+      FOREIGN KEY(id) REFERENCES drive_grants(id) ON DELETE CASCADE NOT VALID;
+  END IF;
+END $$;
 CREATE TABLE IF NOT EXISTS cr_letters(
   id uuid PRIMARY KEY, access_id uuid NOT NULL REFERENCES cr_handoffs ON DELETE CASCADE,
   kind text NOT NULL, state text NOT NULL DEFAULT 'queued', created timestamptz DEFAULT now(),
@@ -32,86 +39,77 @@ CREATE INDEX IF NOT EXISTS cr_handoff_matter ON cr_handoffs(matter);
 CREATE TABLE IF NOT EXISTS cr_received(
   message text PRIMARY KEY, access_id uuid NOT NULL REFERENCES cr_handoffs ON DELETE CASCADE
 );`;
-const active=`p.revoked IS NULL AND p.expires>now() AND p.whole AND p.recipient='counsel:jesse'`;
-const match=`FROM cr_handoffs h JOIN intake_passes p ON p.id=h.id JOIN cr_matters m ON m.id=h.matter`;
+const active=`p.revoked IS NULL AND p.expires>now() AND p.email='jesse@yourfractionalgc.com'`;
+const match=`FROM cr_handoffs h JOIN drive_grants p ON p.id=h.id JOIN cr_matters m ON m.id=h.matter`;
 
 export class Coordinator {
   db:Ledger;
   mail:AgentMail;
-  access:Access;
+
   env:NodeJS.ProcessEnv;
   notify:(owner:string,text:string)=>Promise<string>;
   constructor(db:Ledger,env:NodeJS.ProcessEnv,notify:Coordinator['notify'],http=fetch){
     this.db=db;this.mail=new AgentMail(env,http);this.env=env;this.notify=notify;
     ensure((env.INTAKE_SECRET?.length??0)>=32 && this.mail.inbox!==card.email,503);
-    this.access=new Access(db.pool,env);
+
   }
   async migrate(){await this.db.pool.query(schema);}
-  private sign(data:string){return createHmac('sha256',this.env.INTAKE_SECRET!).update('handoff:v1:'+data).digest('base64url');}
-  async code(email:string,code:string){
-    await this.mail.send({to:email,subject:'Cleo verification code',text:'Enter '+code+' on the private Cleo page within five minutes. Never share this code. If you did not request it, ignore this email.'});
-  }
-  async verify(s:Session,input:unknown){
-    const email=address(input);
-    ensure(!s.profile && email && email!==card.email && email!==this.mail.inbox,400);
-    const code=String(randomInt(100000000)).padStart(8,'0'),digest=this.sign(s.id+email+code);
-    await this.db.tx(async q=>{
-      await q.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[s.owner]);
-      const {rows:[rate]}=await q.query(`SELECT max(a.happened)>now()-interval '60 seconds' AS recent,count(*)::int AS n
-        FROM intake_audit a JOIN intake_passes p ON a.pass=p.id WHERE p.recipient=$1 AND a.event='address_requested'
-        AND a.happened>now()-interval '1 hour'`,[s.owner]);
-      ensure(!rate.recent&&rate.n<5,429);
-      await q.query(`INSERT INTO cr_addresses(pass,email,digest) VALUES($1,$2,$3)
-        ON CONFLICT(pass) DO UPDATE SET email=$2,digest=$3,sent=now(),attempts=0`,[s.id,email,digest]);
-      await q.query("INSERT INTO intake_audit(pass,event) VALUES($1,'address_requested')",[s.id]);
-    });
-    try{await this.code(email,code);}catch{
-      await this.db.pool.query('DELETE FROM cr_addresses WHERE pass=$1 AND digest=$2',[s.id,digest]);throw new Problem(503);
-    }
-    return {email};
-  }
   private async queue(q:PoolClient,m:Matter,access:string,kind:string,parent?:string,question?:string){
     const id=randomUUID();
     await q.query(`INSERT INTO cr_letters(id,access_id,kind,parent,question) VALUES($1,$2,$3,$4,$5)`,[id,access,kind,parent,question]);
     await this.db.enqueue(q,{...m,revision:0},'handoff',id);
   }
-  private async report(m:Matter,q:PoolClient){
-    const {rows:[r]}=await q.query(`SELECT result->>'lawyerBrief' AS brief FROM cr_jobs
-      WHERE matter=$1 AND revision=$2 AND kind='report' AND state='done'`,[m.id,m.revision]);
-    return m.sealed&&r?.brief?{brief:r.brief as string,preview:this.sign(JSON.stringify([m.id,m.revision,card,intro,r.brief]))}:null;
+  async preview(owner:string,matter:string,q:PoolClient|Ledger['pool']=this.db.pool){
+    const {rows:[r]}=await q.query(`SELECT j.result->>'lawyerBrief' AS brief,m.revision,r.id AS room,r.folder,r.client_email AS email
+      FROM cr_matters m JOIN intake_rooms r ON r.owner=m.owner AND r.matter=m.id::text
+      JOIN cr_jobs j ON j.matter=m.id AND j.revision=m.revision AND j.kind='report' AND j.state='done'
+      WHERE m.id=$1 AND m.owner=$2 AND m.sealed AND r.provisioned AND r.sync_due IS NOT NULL AND NOT r.sync_failed
+      AND NOT EXISTS(SELECT FROM drive_grants g WHERE g.room=r.id AND NOT g.removed AND (g.expires>now() OR g.revoked IS NOT NULL))`,[matter,owner]);
+    if(!r?.brief||!address(r.email)||r.email===card.email||r.email===this.mail.inbox)return;
+    const url=link(r.folder);
+    const privateText='For '+card.name+' only. Founder email '+r.email+'.\nSign in to Google Drive within 24 hours of approval.\n'+url+
+      '\n\nReply only to Cleo. To ask the founder a question, start the first line with “Ask founder: ” and end it with a question mark. Only that line is relayed. Use one question per message.\n\n'+(r.brief.length<=5800?r.brief:r.brief.slice(0,5700)+'\n[Excerpt. See the complete counsel memorandum in the Drive folder.]');
+    return {room:r.room,email:r.email,revision:r.revision,privateText,details:'Share the entire Drive matter '+matter.slice(0,8)+' with Jesse Strauss ('+card.email+') as a viewer for 24 hours, including future uploads and all drafts. Downloaded copies cannot be recalled.\n\nIntroduction copied to '+r.email+'\n'+intro+'\n\nPrivate email to Jesse only\n'+privateText};
   }
-  async authorize(s:Session,b:Record<string,unknown>){
-    const email=address(b.email);
-    ensure(!s.profile&&email&&b.approved===true&&b.includeFuture===true&&b.hours===24&&b.recipient===card.email,403);
-    const ok=await this.db.tx(async q=>{
-      const m=await this.db.owned(s.owner,s.matter,q,true);
-      const review=await this.report(m,q);
-      ensure(review&&b.preview===review.preview,409);
-      ensure(!(await q.query(`SELECT 1 `+match+` WHERE h.matter=$1 AND `+active,[m.id])).rowCount,409);
-      const {rows:[a]}=await q.query(`UPDATE cr_addresses SET attempts=attempts+1 WHERE pass=$1 AND email=$2
-        AND sent>now()-interval '5 minutes' AND attempts<5 RETURNING digest`,[s.id,email]);
-      if(!a||typeof b.code!=='string'||!/^\d{8}$/.test(b.code)||!timingSafeEqual(Buffer.from(a.digest),Buffer.from(this.sign(s.id+email+b.code))))return false;
-      const lawyer=this.access.lawyers(s.owner).find(l=>l.id===profile.id);
-      ensure(lawyer,403);
-      const grant=await this.access.approve(s,{...lawyer,lawyer:profile.id,approved:true,includeFuture:true,hours:24,whole:true},q);
-      // Reconstruct the capability only for dispatch. Never persist its plaintext in a job.
-      await q.query('UPDATE intake_passes SET invitation=$2 WHERE id=$1',[grant.id,hash(this.sign('invite:'+grant.id))]);
-      await q.query('DELETE FROM cr_addresses WHERE pass=$1',[s.id]);
-      await q.query('INSERT INTO cr_handoffs(id,matter,revision,email) VALUES($1,$2,$3,$4)',[grant.id,m.id,m.revision,email]);
-      await this.queue(q,m,grant.id,'intro');
-      return true;
-    });
-    ensure(ok,422);
-    return {queued:true};
-  }
-  async view(s:Session){
-    ensure(!s.profile,403);
+  async authorize(owner:string,matter:string,details:string){
     return this.db.tx(async q=>{
-      const m=await this.db.owned(s.owner,s.matter,q,true);
-      const {rows:[current]}=await q.query(`SELECT h.id,h.email,h.last_check,p.expires `+match+` WHERE h.matter=$1 AND p.room=$2 AND `+active,[m.id,s.room]);
+      const m=await this.db.owned(owner,matter,q,true);
+      const review=await this.preview(owner,matter,q);
+      ensure(review&&review.details===details,409);
+      const id=randomUUID();
+      await q.query(`INSERT INTO drive_grants(id,room,email,expires) VALUES($1,$2,$3,now()+interval '24 hours')`,[id,review.room,card.email]);
+      await q.query('INSERT INTO cr_handoffs(id,matter,revision,email,brief) VALUES($1,$2,$3,$4,$5)',[id,matter,m.revision,review.email,review.privateText]);
+      await this.queue(q,m,id,'intro');
+      return {id,queued:true};
+    });
+  }
+  async view(owner:string,matter:string){
+    return this.db.tx(async q=>{
+      const m=await this.db.owned(owner,matter,q);
+      const {rows:[current]}=await q.query(`SELECT h.id,h.email,h.last_check,p.expires,p.permission IS NOT NULL AS shared `+match+` WHERE h.matter=$1 AND `+active,[m.id]);
       const letters=current?(await q.query(`SELECT id,kind,state,question,answer,created, (SELECT r.state FROM cr_letters r WHERE r.access_id=l.access_id AND r.parent=l.parent AND r.kind='reply') AS reply_status FROM cr_letters l
         WHERE access_id=$1 ORDER BY created`,[current.id])).rows:[];
-      return {card,intro,current,letters,review:current?null:await this.report(m,q)};
+      return {card,current,letters};
+    });
+  }
+  async revoke(owner:string,matter:string,id:string){
+    await this.db.owned(owner,matter);
+    const revoked=await this.db.pool.query(`UPDATE drive_grants p SET revoked=coalesce(revoked,now()) FROM cr_handoffs h
+      WHERE p.id=$1 AND h.id=p.id AND h.matter=$2 AND p.expires>now() AND NOT p.removed RETURNING p.id`,[uuid(id),matter]);
+    ensure(revoked.rowCount,404);
+    await this.withdraw(id);
+    return {revoked:true};
+  }
+  private async withdraw(id:string){
+    await this.db.tx(async q=>{
+      const {rows:[r]}=await q.query(`SELECT p.email,r.folder,w.principal FROM drive_grants p JOIN intake_rooms r ON r.id=p.room
+        JOIN intake_workspaces w ON w.owner=r.owner AND w.shared_drive=r.shared_drive
+        WHERE p.id=$1 AND p.revoked IS NOT NULL AND NOT p.removed FOR UPDATE OF p`,[id]);
+      if(!r)return;
+      const vault=new Vault(this.env);
+      ensure(r.email===card.email&&vault.principal()===r.principal,403);
+      await vault.remove(r.folder,r.email);
+      await q.query('UPDATE drive_grants SET removed=true WHERE id=$1',[id]);
     });
   }
   async questions(owner:string,matter:string){
@@ -138,7 +136,7 @@ export class Coordinator {
       }
       if(!confirm){
         await q.query('UPDATE cr_letters SET answer=$2 WHERE id=$1',[id,text]);
-        return {drafted:true};
+        return {drafted:true,answer:text,recipient:card.email};
       }
       ensure(b.approved===true&&b.recipient===card.email&&r.answer===text,409);
       await this.queue(q,m,r.access_id,'reply',r.parent);
@@ -149,7 +147,7 @@ export class Coordinator {
   async deliver(id:string,matter:Matter){
     const claim=await this.db.tx(async q=>{
       const m=await this.db.owned(matter.owner,matter.id,q,true);
-      const {rows:[l]}=await q.query(`SELECT l.*,h.email,h.revision,h.thread AS private_thread, (`+active+`) AS active
+      const {rows:[l]}=await q.query(`SELECT l.*,h.email,h.brief,h.revision,h.thread AS private_thread, (`+active+`) AS active
         `+match+` JOIN cr_letters l ON l.access_id=h.id WHERE h.matter=$1 AND l.id=$2 FOR UPDATE OF p,l`,[m.id,id]);
       if(!l||l.state!=='queued')return;
       let mail:Letter|undefined;
@@ -161,14 +159,20 @@ export class Coordinator {
         const due=resumeAt(m.quiet);
         if(due)return due;
       }
-      if(l.kind==='intro')mail={to:card.email,cc:l.email,subject:'Cleo introduction · '+l.access_id.slice(0,8),text:intro};
-      else if(l.kind==='brief'){
-        const review=await this.report(m,q);
-        ensure(review,409);
-        const link=secureOrigin(this.env.PUBLIC_URL)+'/intake#'+this.sign('invite:'+l.access_id);
-        mail={to:card.email,subject:'Private founder review · '+l.access_id.slice(0,8),
-          text:'For '+card.name+' only. Founder email '+l.email+'.\nOpen the private matter within 24 hours of approval. Verify by email.\n'+link+
-            '\n\nReply only to Cleo. To ask the founder a question, start the first line with “Ask founder: ” and end it with a question mark. Only that line is relayed. Use one question per message.\n\n'+review.brief};
+      if(l.kind==='intro'){
+        // Lock the grant through the Drive write. A timeout is recoverable by listing the ACL.
+        const {rows:[r]}=await q.query(`SELECT r.folder,r.shared_drive,p.expires,w.principal FROM drive_grants p
+          JOIN intake_rooms r ON r.id=p.room JOIN intake_workspaces w ON w.owner=r.owner AND w.shared_drive=r.shared_drive
+          WHERE p.id=$1 AND r.owner=$2 AND r.matter=$3 AND r.client_email=$4`,[l.access_id,m.owner,m.id,l.email]);
+        const vault=await matterVault(q,this.env,m.owner,m.id);
+        ensure(r&&vault.principal()===r.principal,403);
+        await vault.folder(r.shared_drive,r.folder);
+        const permission=await vault.share(r.folder,card.email,'reader',r.expires);
+        await q.query('UPDATE drive_grants SET permission=$2 WHERE id=$1',[l.access_id,permission]);
+        mail={to:card.email,cc:l.email,subject:'Cleo introduction · '+l.access_id.slice(0,8),text:intro};
+      }else if(l.kind==='brief'){
+        ensure(l.brief,409);
+        mail={to:card.email,subject:'Private founder review · '+l.access_id.slice(0,8),text:l.brief};
       }else if(l.kind==='reply'){
         const {rows:[a]}=await q.query("SELECT answer FROM cr_letters WHERE access_id=$1 AND parent=$2 AND kind='question'",[l.access_id,l.parent]);
         ensure(a?.answer&&l.private_thread,409);
@@ -181,7 +185,7 @@ export class Coordinator {
     if(claim instanceof Date)return claim;
     const {mail,l,m}=claim;
     let message:string|undefined,thread:string|undefined,state='unknown';
-    try{
+    const send=async()=>{
       if(mail){
         if(mail.parent){
           const parent=await this.mail.message(mail.parent).catch(()=>{throw new ProviderError('retry');});
@@ -196,6 +200,18 @@ export class Coordinator {
         if(['queued','accepted_for_agent'].includes(result))state='requested';
         else if(['not_configured','unavailable'].includes(result))state='unavailable';
       }
+    };
+    try{
+      // Serialize the irreversible send with revocation. A completed revocation
+      // wins even when a worker already claimed the letter.
+      await this.db.tx(async q=>{
+        const current=await this.db.owned(m.owner,m.id,q,true);
+        const live=await q.query(`SELECT p.id `+match+` WHERE h.id=$1 AND h.matter=$2 AND `+active+` FOR SHARE OF p`,[l.access_id,m.id]);
+        if(!live.rowCount||(!mail&&!current.updates)||(['intro','brief'].includes(l.kind)&&l.revision!==current.revision)){
+          state='skipped';return;
+        }
+        await send();
+      });
     }catch(error){
       if(error instanceof ProviderError)state=error.outcome;
     }
@@ -239,16 +255,20 @@ export class Coordinator {
       const m=await this.db.owned(owner,matter,q,true);
       const {rows:[h]}=await q.query(`SELECT h.id `+match+` WHERE h.id=$1 AND h.matter=$2 AND h.thread=$3 AND `+active+` FOR UPDATE OF p`,[grant,matter,thread]);
       if(!h||msg.thread_id!==thread||!msg.message_id)return;
-      if(!(await q.query('INSERT INTO cr_received(message,access_id) VALUES($1,$2) ON CONFLICT DO NOTHING',[msg.message_id,grant])).rowCount)return;
-      if(!authentic(msg,card.email,this.mail.inbox)||!msg.in_reply_to)return;
-      if(!(await q.query(`SELECT FROM cr_letters WHERE access_id=$1 AND message=$2 AND thread=$3
-        AND kind IN ('brief','reply') AND state='accepted'`,[grant,msg.in_reply_to,thread])).rowCount)return;
+      const valid=authentic(msg,card.email,this.mail.inbox)&&msg.in_reply_to;
+      const parent=valid&&(await q.query(`SELECT FROM cr_letters WHERE access_id=$1 AND message=$2 AND thread=$3
+        AND kind IN ('brief','reply') AND state='accepted'`,[grant,msg.in_reply_to,thread])).rowCount;
+      // A reply may arrive while the outbound receipt is still being reconciled.
+      if(valid&&!parent&&(await q.query(`SELECT FROM cr_letters WHERE access_id=$1 AND kind IN ('brief','reply')
+        AND state IN ('sending','unknown') LIMIT 1`,[grant])).rowCount)return;
+      if(!(await q.query('INSERT INTO cr_received(message,access_id) VALUES($1,$2) ON CONFLICT DO NOTHING',[msg.message_id,grant])).rowCount||!parent)return;
       const question=forFounder(msg.extracted_text||'');
       if(question)await this.queue(q,m,grant,'question',msg.message_id,question);
     });
   }
   async poll(){
-    await this.db.pool.query("DELETE FROM cr_addresses WHERE sent<now()-interval '5 minutes'");
+    const {rows:pending}=await this.db.pool.query('SELECT id FROM drive_grants WHERE revoked IS NOT NULL AND NOT removed LIMIT 10');
+    for(const grant of pending)await this.withdraw(grant.id).catch(()=>console.warn('Drive revocation pending.'));
     await this.db.pool.query(`UPDATE cr_letters SET state='unknown' WHERE state='sending' AND NOT EXISTS(
       SELECT FROM cr_jobs j WHERE j.kind='handoff' AND j.ref=cr_letters.id::text AND j.state='running' AND j.until_at>now()) AND created<now()-interval '10 minutes'`);
     await this.reconcile().catch(()=>console.warn('Email reconciliation deferred.'));

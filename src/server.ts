@@ -22,7 +22,7 @@ async function readJson(request: IncomingMessage): Promise<{body: ToolRequest; r
 }
 
 export function createApp(workflow: Workflow, skills = new LegalSkillLibrary(), meetings?: MeetingRoutes, review?: Review) {
-  const reviewTools = new Set(['/tools/open_review', '/tools/review_invitation', '/tools/review_status', '/tools/review_findings', '/tools/review_evidence', '/tools/review_answer', '/tools/review_updates', '/tools/prepare_handoff', '/tools/rebuild_review_memory', '/tools/lawyer_questions', '/tools/draft_lawyer_reply']);
+  const reviewTools = new Set(['/tools/open_review', '/tools/review_invitation', '/tools/approve_review_action', '/tools/revoke_handoff', '/tools/review_uploads', '/tools/review_status', '/tools/review_findings', '/tools/review_evidence', '/tools/review_answer', '/tools/review_updates', '/tools/prepare_handoff', '/tools/rebuild_review_memory', '/tools/lawyer_questions', '/tools/draft_lawyer_reply']);
   const server = createServer(async (request, response) => {
     response.setHeader('Cache-Control', 'no-store');
     response.setHeader('X-Content-Type-Options', 'nosniff');
@@ -81,7 +81,7 @@ export function createApp(workflow: Workflow, skills = new LegalSkillLibrary(), 
       if (reviewTools.has(url.pathname)) {
         if (!review) return json(200,{status:'not_configured',instruction:'Private review is unavailable. Do not request confidential uploads in chat.'});
         if (!body.input || typeof body.input!=='object' || Array.isArray(body.input)) return json(400,{error:'Expected review input.'});
-        return json(200,await review.tool(workflow.owner(body),url.pathname.slice(7),body.input));
+        return json(200,await review.tool(workflow.owner(body),url.pathname.slice(7),body.input,body.context));
       }
       if (['/tools/join_meeting','/tools/meeting_status','/tools/meeting_control'].includes(url.pathname)) return json(200, meetings ? await meetings.tool(url.pathname, body) : {status:'not_configured',instruction:'Meeting attendance is not configured.'});
       if (url.pathname === '/tools/remember_contract_context' || url.pathname === '/tools/recall_contract_context') {

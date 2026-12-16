@@ -76,10 +76,8 @@ try {
   assert.match(port, /^127\.0\.0\.1:\d+$/);
   base = `http://${port}`;
   await ready();
-  const portal=await request('/intake');
-  assert.equal(portal.status,200,'Private review must start with Workspace OAuth alone.');
-  assert.match(portal.headers.get('cache-control') || '', /no-store/);
-  assert.match(await portal.text(), /Review progress/);
+  assert.equal((await request('/intake')).status,404,'The retired intake portal must stay unavailable.');
+  assert.equal((await request('/intake/status')).status,404);
   const homepage = await request('/');
   assert.equal(homepage.status, 200, 'The built homepage must ship in the production image.');
   const html = await homepage.text();

@@ -4,7 +4,7 @@ import {quietHours,type Quiet} from './quiet.ts';
 import { DocumentError } from '../docx.ts';
 
 export const roles = ['transaction','finance','IP','chronology','contradictions'] as const;
-export type FileReceipt = {driveId:string; name:string; size:number; sha256:string; mime:string};
+export type FileReceipt = {driveId:string; name:string; location?:string; size:number; sha256:string; mime:string};
 export type Job = {id:string; matter:string; revision:number; kind:string; ref:string; attempts:number; lease:string};
 export type Matter = {id:string; owner:string; revision:number; objective:string; sealed:boolean; answers:string[]; updates:boolean; voice_notes?:boolean; call_once?:boolean; quiet?:Quiet|null};
 export const schema = `
@@ -125,8 +125,8 @@ export class Ledger {
       [m.id,++m.revision,m.sealed,JSON.stringify(m.answers)]);
     await q.query(`UPDATE cr_jobs SET state='superseded' WHERE matter=$1 AND revision>0 AND revision<$2 AND state IN ('pending','running','blocked','budget')`,[m.id,m.revision]);
   }
-  async receipt(owner:string,id:string,file:FileReceipt) {
-    return this.tx(async q=>{
+  async receipt(owner:string,id:string,file:FileReceipt,db?:PoolClient) {
+    const record=async(q:PoolClient)=>{
       const m=await this.owned(owner,id,q,true);
       if (!/^[a-f0-9]{64}$/i.test(file.sha256)) throw new DocumentError('Missing source digest.');
       const fid=randomUUID();
@@ -134,11 +134,13 @@ export class Ledger {
        ON CONFLICT(matter,digest) DO UPDATE SET digest=EXCLUDED.digest RETURNING id`,[fid,id,file,file.sha256.toLowerCase()]);
       const recorded=await q.query('INSERT INTO cr_receipts(matter,file_id,drive_id,metadata) VALUES($1,$2,$3,$4) ON CONFLICT(matter,drive_id) DO UPDATE SET drive_id=EXCLUDED.drive_id RETURNING file_id',[id,f.rows[0].id,file.driveId,file]);
       if (recorded.rows[0].file_id!==f.rows[0].id) throw new DocumentError('File version changed. Upload a separate copy.');
-      if (f.rows[0].id!==fid) return;
+      if (f.rows[0].id!==fid) return false;
       m.sealed=false;
       await this.advance(q,m);
       await this.enqueue(q,{...m,revision:0},'extract',fid);
-    });
+      return true;
+    };
+    return db?record(db):this.tx(record);
   }
   async finish(owner:string,id:string,answer?:string,event?:string,db?:PoolClient) {
     const seal=async(q:PoolClient)=>{
