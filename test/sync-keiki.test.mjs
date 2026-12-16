@@ -4,14 +4,14 @@ import { execFileSync } from 'node:child_process';
 import { syncKeiki, revisionConfig, agentId } from '../scripts/sync-keiki.mjs';
 import { target } from '../scripts/deploy-maritime.mjs';
 const commit = 'a'.repeat(40);
-const definition = { name: 'join_meeting', path: '/tools/join_meeting', description: 'Use saved drafts.', input_schema: { type: 'object', properties: { draft_id: { type: 'string' } } } };
+const definition = { name: 'create_legal_draft', path: '/tools/create_legal_draft', description: 'Use saved drafts.', input_schema: { type: 'object', properties: { draft_id: { type: 'string' } } } };
 const desired = { prompt: 'Current instructions.', tools: [definition] };
 function harness(options = {}) {
   let config = { agent_id: agentId, name: 'Teya', system_prompt: 'Old instructions.', model: 'keep-model', api_key: 'synthetic-secret', features: { memory: true } };
   let tools = [{ id: 'tool-1', dev_agent_id: agentId, name: definition.name, webhook_url: target.origin + definition.path, execution_type: 'webhook', description: 'Old description.', input_schema: { type: 'object' }, enabled: true, timeout: 120000 }];
   if (options.current) { config.system_prompt = desired.prompt; tools[0].description = definition.description; tools[0].input_schema = definition.input_schema; }
   if (options.wrongAgent) config.agent_id = 'other';
-  if (options.wrongUrl) tools[0].webhook_url = 'https://other.example/tools/join_meeting';
+  if (options.wrongUrl) tools[0].webhook_url = 'https://other.example/tools/create_legal_draft';
   if (options.missing) tools = [];
   if (options.extra) tools.push({ ...tools[0], id: 'retired', name: 'retired_tool', webhook_url: target.origin + '/tools/retired_tool' },
     { ...tools[0], id: 'unrelated', name: 'calendar', webhook_url: 'https://calendar.example/tool' });
@@ -72,14 +72,14 @@ test('uncertain mutations fail without retrying or reporting transport secrets',
   assert.equal(h.calls.filter(c => c.method !== 'GET').length, 1);
 });
 test('configuration comes from the exact requested revision including rollback', () => {
-  const paths = [], read = path => { paths.push(path); return path.endsWith('.md') ? 'Historical instructions.' : path.endsWith('.json') ? JSON.stringify({ tools: [definition] }) : "const paths = ['/tools/join_meeting'];"; };
+  const paths = [], read = path => { paths.push(path); return path.endsWith('.md') ? 'Historical instructions.' : path.endsWith('.json') ? JSON.stringify({ tools: [definition] }) : "const paths = ['/tools/create_legal_draft'];"; };
   assert.equal(revisionConfig(commit, read).prompt, 'Historical instructions.');
   assert.equal(paths.length, 3); assert.throws(() => revisionConfig('main', read));
   assert.throws(() => revisionConfig(commit, path => path.endsWith('.ts') ? 'missing endpoint' : read(path)));
   const head = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
   const actual = revisionConfig(head);
   assert.equal(actual.prompt, execFileSync('git', ['show', `${head}:config/cleo-instructions.md`], { encoding: 'utf8' }).trim());
-  assert.ok(actual.tools.some(t => t.name === 'join_meeting'));
+  assert.ok(actual.tools.some(t => t.name === 'create_legal_draft'));
 });
 
 test('sync repairs missing Vault policy and refuses an unverified write',async()=>{
@@ -91,7 +91,7 @@ test('sync repairs missing Vault policy and refuses an unverified write',async()
   const h=harness({current:true,missing:true});
   await syncKeiki({...h.args,desired:plan});
   assert.deepEqual(h.tools[0].policy,tool.policy);
-  assert.deepEqual(h.features,{memory:true,dynamicUi:true});
+  assert.deepEqual(h.features,{memory:true,dynamicUi:true,media:true,auto:true});
   const noCards=harness({current:true,missing:true,ignoreFeatures:true});
   await assert.rejects(syncKeiki({...noCards.args,desired:plan}),/Dynamic UI/);
   const bad=harness({current:true,ignoreToolWrite:true});

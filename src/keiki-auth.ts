@@ -1,0 +1,34 @@
+import type { IncomingMessage } from 'node:http';
+import { createHmac, timingSafeEqual } from 'node:crypto';
+import { DocumentError } from './docx.ts';
+import type { Workflow, ToolRequest } from './workflow.ts';
+import { verifiedKeikiSender } from './keiki-sender.ts';
+
+export function verifyKeikiIdentity(input:{rawBody:string;timestamp:string;signature:string;secret:string;agentId:string;line:string;
+  resolveOwner:(phone:string)=>string|undefined;now?:number}) {
+  const now=input.now??Date.now(),instant=Number(input.timestamp)<1e12?Number(input.timestamp)*1000:Number(input.timestamp);
+  if(input.secret.length<32||!/^\d+$/.test(input.timestamp)||!Number.isFinite(instant)||Math.abs(now-instant)>300000||!/^sha256=[a-f0-9]{64}$/.test(input.signature)||Buffer.byteLength(input.rawBody)>64000)throw new DocumentError('Invalid identity signature.');
+  const expected=createHmac('sha256',input.secret).update(`${input.timestamp}.${input.rawBody}`).digest();
+  if(!timingSafeEqual(expected,Buffer.from(input.signature.slice(7),'hex')))throw new DocumentError('Invalid identity signature.');
+  let body:any;try{body=JSON.parse(input.rawBody);}catch{throw new DocumentError('Invalid identity payload.');}
+  if(body?.agent?.id!==input.agentId||!['photon','blooio'].includes(body?.sender?.channel)||(body.sender.channel==='blooio'?body.sender.gateway:body.sender.teamId)!==input.line||body.sender.addressing?.isDm!==true
+    ||typeof body.sender.userId!=='string'||body.internal===true||body.heldBack===true||body.silent===true)throw new DocumentError('Teya tools require verified direct iMessage identity.');
+  const owner=input.resolveOwner(body.sender.userId);
+  if(!owner)throw new DocumentError('Sender is not paired.');
+  return {owner,phone:body.sender.userId};
+}
+
+export function authenticateKeikiTool(raw:string,request:IncomingMessage,body:ToolRequest,
+  identity:{secret:string;agentId:string;line:string},workflow:Workflow){
+    // Same documented signing algorithm as the identity callback. The unique
+    // configured agent secret authenticates the sender; ChannelEnvelope is
+    // platform-stamped, outside the model's input object.
+    const timestamp = request.headers['x-keiki-timestamp'], signature = request.headers['x-keiki-signature'];
+    if (!identity.agentId || !identity.line || identity.secret.length < 32 || typeof timestamp !== 'string' ||
+      typeof signature !== 'string' || !/^\d+$/.test(timestamp) || !/^sha256=[a-f0-9]{64}$/.test(signature)) return false;
+    const instant = Number(timestamp) < 1e12 ? Number(timestamp) * 1000 : Number(timestamp);
+    if (!Number.isFinite(instant) || Math.abs(Date.now() - instant) > 300000) return false;
+    const expected = createHmac('sha256', identity.secret).update(timestamp + '.' + raw).digest();
+    if (!timingSafeEqual(expected, Buffer.from(signature.slice(7), 'hex'))) return false;
+    try { verifiedKeikiSender(body,identity); workflow.owner(body); return true; } catch { return false; }
+}

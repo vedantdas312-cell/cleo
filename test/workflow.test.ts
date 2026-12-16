@@ -243,6 +243,9 @@ test('retired meeting-link creation endpoints stay unavailable with valid creden
   t.after(()=>{server.closeAllConnections();server.close();workflow.matter?.close();});
   const addr=server.address();assert.ok(addr&&typeof addr==='object');const base=`http://127.0.0.1:${addr.port}`;
   const post=(path:string,key:string,value:string)=>fetch(base+path,{method:'POST',headers:{'content-type':'application/json',[key]:value},body:JSON.stringify({input:{request_id:'retired'},context:request.context})});
+  for(const name of ['join_meeting','meeting_status','meeting_control']){
+    assert.equal((await post('/tools/'+name,'x-orchid-api-key',config.webhookKey)).status,404);
+  }
   assert.equal((await post('/tools/create_meeting_link','x-orchid-api-key',config.webhookKey)).status,404);
   assert.equal((await post('/desktop/meeting','x-cleo-desktop-key',workflow.config.desktopToken!)).status,404);
 });

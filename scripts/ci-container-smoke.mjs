@@ -78,6 +78,9 @@ try {
   await ready();
   assert.equal((await request('/intake')).status,404,'The retired intake portal must stay unavailable.');
   assert.equal((await request('/intake/status')).status,404);
+  for (const name of ['join_meeting','meeting_control','meeting_status']) {
+    assert.equal((await request('/tools/'+name,{method:'POST',body})).status,404);
+  }
   const homepage = await request('/');
   assert.equal(homepage.status, 200, 'The built homepage must ship in the production image.');
   const html = await homepage.text();

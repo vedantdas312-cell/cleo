@@ -62,7 +62,7 @@ export class KeikiPrivateMessenger {
     let phone;
     try { phone = await this.resolveRecipient(owner); } catch { return { status: 'unavailable' }; }
     if (typeof phone !== 'string' || !/^\+[1-9]\d{7,14}$/u.test(phone)) return { status: 'not_configured' };
-    if (typeof text !== 'string' || !text.trim() || text.length > 6000) throw new Error('Invalid private meeting reply.');
+    if (typeof text !== 'string' || !text.trim() || text.length > 6000) throw new Error('Invalid private reply.');
     if (signal?.aborted) return { status: 'cancelled' };
     try {
       const response = await this.fetch(`https://onkeiki.com/api/v1/developer/agents/${encodeURIComponent(this.agentId)}/notice`, {

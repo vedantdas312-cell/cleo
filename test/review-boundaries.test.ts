@@ -75,7 +75,7 @@ test('verified channel identity scopes review tools and source references across
     db,handle:async()=>false,
   });
   const identitySecret=randomUUID();
-  const base=await serve(t,createApp(workflow,undefined,undefined,review,identitySecret));
+  const base=await serve(t,createApp(workflow,undefined,review,identitySecret));
   for(const [path,method] of [['/intake','GET'],['/intake/approve','POST'],['/intake/handoff','GET']]){
     assert.equal((await fetch(base+path,{method})).status,404);
   }

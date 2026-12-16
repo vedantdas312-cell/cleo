@@ -1,4 +1,4 @@
-// Paired context, requested Meet links and tracked suggestions in this user's
+// Paired context and tracked suggestions in this user's
 // verified Google review copies only. No source-file or other-owner access.
 export class DesktopContextClient {
   constructor(base, token, fetchImpl=fetch) {
@@ -9,7 +9,7 @@ export class DesktopContextClient {
   }
   async request(action,input={}) {
     const response=await this.fetch(`${this.base}/desktop/${action}`, {method:'POST',headers:{'Content-Type':'application/json','x-cleo-desktop-key':this.token},
-      body:JSON.stringify({input}),redirect:'error',signal:AbortSignal.timeout(action === 'suggest_document' ? 65000 : action === 'meeting' ? 45000 : action === 'read_document' ? 25000 : 8000)});
+      body:JSON.stringify({input}),redirect:'error',signal:AbortSignal.timeout(action === 'suggest_document' ? 65000 : action === 'read_document' ? 25000 : 8000)});
     if(!response.ok)throw new Error('Shared contract context is unavailable.');
     return response.json();
   }

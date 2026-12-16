@@ -15,7 +15,7 @@ RUN npm ci --omit=dev --ignore-scripts
 COPY src ./src
 COPY --from=landing /app/dist/landing ./dist/landing
 COPY skills ./skills
-COPY scripts/start.ts scripts/meeting-latency.ts ./scripts/
+COPY scripts/start.ts ./scripts/
 COPY scripts/container-entrypoint.sh scripts/container-run.sh ./scripts/
 RUN chmod +x scripts/container-*.sh
 ENV PATH="/usr/lib/postgresql/15/bin:${PATH}"

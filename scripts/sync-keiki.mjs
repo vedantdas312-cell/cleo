@@ -91,10 +91,11 @@ export async function syncKeiki({ apiKey, commit, desired = revisionConfig(commi
     await api(`tools/${encodeURIComponent(tool.id)}`, 'PATCH', { agent_id: agentId, enabled: false }); changed++;
   }
   const cards = desired.tools.some(t => t.name === 'approve_review_action' && t.policy?.approvalProof === 'verified');
-  const enableCards = cards && before.features?.dynamicUi !== true;
+  const requested = {dynamicUi:true,media:true,auto:true};
+  const enableCards = cards && Object.keys(requested).some(k=>before.features?.[k]!==true);
   if (before.system_prompt?.trim() !== desired.prompt.trim() || enableCards) {
     await api('config', 'PATCH', { agent_id: agentId, system_prompt: desired.prompt,
-      ...(enableCards ? { features: { dynamicUi: true } } : {}) }); changed++;
+      ...(enableCards ? { features: requested } : {}) }); changed++;
   }
   const after = await api(`config?agent_id=${agentId}`), afterTools = (await api(`tools?agent_id=${agentId}`)).tools;
   inventory(after, afterTools, desired);
@@ -103,7 +104,7 @@ export async function syncKeiki({ apiKey, commit, desired = revisionConfig(commi
     if (key === 'features' && enableCards) continue;
     assert.ok(isDeepStrictEqual(after[key], before[key]), 'Unexpected Keiki configuration change.');
   }
-  if (cards) assert.ok(isDeepStrictEqual(after.features, { ...before.features, dynamicUi: true }), 'Keiki did not confirm Dynamic UI or changed unrelated features.');
+  if (cards) assert.ok(isDeepStrictEqual(after.features, { ...before.features, ...requested }), 'Keiki did not confirm Dynamic UI or changed unrelated features.');
   assert.equal(afterTools.length, live.length + desired.tools.filter(d => !live.some(t => t.name === d.name)).length, 'Tool inventory changed unexpectedly.');
   for (const definition of desired.tools) {
     const tool = afterTools.find(t => t.name === definition.name);

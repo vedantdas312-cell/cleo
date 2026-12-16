@@ -64,7 +64,7 @@
     {
       "name": "redline_contract",
       "path": "/tools/redline_contract",
-      "description": "Create a separate Word copy with precise tracked changes and explanatory comments using exact source paragraphs, plus a PDF showing visible red/blue changes for phone viewing. Only editable paragraphs; one replacement per paragraph. Returns two verified files and signed transfer URLs, not delivery. Use Keiki download_url then send_file to attach both original files to the requesting conversation; keep transfer URLs internal unless the user asks for links. When Google is connected, also creates and verifies a separate extracted-text Google Doc with native suggestions and returns its exact link. Google copies are restricted by default. Only an existing account-specific sharing grant enables anyone-with-link Viewer. Return a Google link only when sharing=anyone_with_link_viewer; otherwise deliver Word/PDF attachments and use the saved meeting view. Originals and private context are not shared.",
+      "description": "Create a separate Word copy with precise tracked changes and explanatory comments using exact source paragraphs, plus a PDF showing visible red/blue changes for phone viewing. Only editable paragraphs; one replacement per paragraph. Returns two verified files and signed transfer URLs, not delivery. Use Keiki download_url then send_file to attach both original files to the requesting conversation; keep transfer URLs internal unless the user asks for links. When Google is connected, also creates and verifies a separate extracted-text Google Doc with native suggestions and returns its exact link. Google copies are restricted by default. Only an existing account-specific sharing grant enables anyone-with-link Viewer. Return a Google link only when sharing=anyone_with_link_viewer; otherwise deliver Word/PDF attachments. Originals and private context are not shared.",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -161,7 +161,7 @@
     {
       "name": "create_legal_draft",
       "path": "/tools/create_legal_draft",
-      "description": "Create a new Word draft from complete user-authorised text after intake and source selection. Checks text round-trip and persistence, not legal accuracy or visual layout. Return the exact download_url as a temporary download link to the requesting conversation; it expires in 15 minutes. If an attachment is requested, use Keiki download_url then send_file to attach the original bytes. Keep draft_id associated with this document. When the user asks to hop on a call or walk through it, use draft_id with join_meeting and their Google Meet invitation; ask for a missing Meet link, not a re-upload. No Google Docs export is needed.",
+      "description": "Create a new Word draft from complete user-authorised text after intake and source selection. Checks text round-trip and persistence, not legal accuracy or visual layout. Return the exact download_url as a temporary download link to the requesting conversation; it expires in 15 minutes. If an attachment is requested, use Keiki download_url then send_file to attach the original bytes. Keep draft_id associated with this document.",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -299,67 +299,6 @@
         "required": [
           "source_id"
         ],
-        "additionalProperties": false
-      }
-    },
-    {
-      "name": "join_meeting",
-      "path": "/tools/join_meeting",
-      "description": "Join quietly after a fresh authenticated direct owner invitation with a Google Meet link, expressed naturally. Use the provider message ID as request_id; the server binds platform identity and exact message. Choose the current imported source_id and an explicit saved output_id when known; one unambiguous saved review can be resolved automatically. Clarify ambiguous contracts or review versions. After an accepted join with attendance pending, reply only: \"Joining, give me a min.\" Confirm being in the room only after attendance is confirmed. Explain an actual failure or uncertain outcome briefly instead of using the pending acknowledgement. Keep permissions and presentation diagnostics internal unless asked or they block the requested action. Do not append command instructions. Pending is not joined. Joining grants neither speaking nor sharing. Reuse the same request_id after uncertain outcomes. For a newly drafted document, supply draft_id from create_legal_draft instead of source_id; omit output_id. When the user says to hop on a call, use the draft being discussed and their direct Meet invitation; ask only for a missing Meet link or an ambiguous document choice. No re-upload or Google Docs copy is needed. Teya shares the saved draft and explains one passage at a time, waiting for questions.",
-      "input_schema": {
-        "type": "object",
-        "properties": {
-          "source_id": {
-            "type": "string",
-            "minLength": 1
-          },
-          "output_id": {
-            "type": "string",
-            "minLength": 1
-          },
-          "meeting_url": {
-            "type": "string",
-            "pattern": "^https://meet\\.google\\.com/[a-z]{3}-[a-z]{4}-[a-z]{3}$"
-          },
-          "request_id": {
-            "type": "string",
-            "minLength": 1,
-            "description": "Exact provider message ID for the direct owner message containing the Meet link."
-          },
-          "draft_id": {
-            "type": "string",
-            "pattern": "^[a-f0-9]{64}$"
-          }
-        },
-        "required": [
-          "meeting_url",
-          "request_id"
-        ],
-        "additionalProperties": false
-      }
-    },
-    {
-      "name": "meeting_status",
-      "path": "/tools/meeting_status",
-      "description": "Read the current owner meeting status and independent speaking/sharing permissions. Report provider pending/failure honestly. This read-only tool cannot grant permissions or join. Controls require the signed owner iMessage path, never model-generated commands.",
-      "input_schema": {
-        "type": "object",
-        "properties": {
-          "session_id": {
-            "type": "string",
-            "minLength": 1
-          }
-        },
-        "additionalProperties": false
-      }
-    },
-    {
-      "name": "meeting_control",
-      "path": "/tools/meeting_control",
-      "description": "Call FIRST for every owner iMessage during an active meeting, including private steering and questions. Interprets the actual platform-authenticated message naturally; accepts no model-written command text. Supports combined requests, takeover/handoff, share/stop/navigation and private reminders. No fixed phrases, codes or hashtags. iMessage answers stay private unless the owner explicitly requests public speech. Spoken questions are public unless private advice is explicitly requested. Any attendee may address Teya and control public speech/sharing; private advice stays with the authenticated owner. Ordinary guidance affects the next natural sentence boundary when ready, without interrupting current speech; text questions receive private answers from the live meeting context; stop interrupts immediately. Report actual status and failures, never infer heard audio or visible content from permission alone.",
-      "input_schema": {
-        "type": "object",
-        "properties": {},
         "additionalProperties": false
       }
     }
