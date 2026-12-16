@@ -127,7 +127,12 @@ export class Investigator {
     const { findings } = await request(this.fetchImpl, this.#apiKey, this.model, 'specialist_findings',
       record({ findings: list(report) }), instructions + '\n' + calculationInstructions, { objective, notes, answers });
     return findings.map(item => {
-      checkSources(item.sources, index);
+      if(!grounded(item.sources,index))return {
+        title:'Unconfirmed '+role+' issue',priority:'high' as const,verified:false,sources:[],
+        consequence:'A candidate finding could not be tied to the supplied passages.',
+        counterpoint:'The proposed source was missing or inaccurate.',
+        action:'Have counsel check the original documents before drawing a conclusion.'
+      };
       const { calculations, question, ...finding } = item;
       return {
         ...finding, consequence: finding.consequence + withCalculations({ calculations, sources: item.sources }),

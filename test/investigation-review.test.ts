@@ -106,11 +106,18 @@ test('role is allowlisted and only exact note excerpts can support a specialist 
   await assert.rejects(investigator.analyze({ ...analysis, role: injection }), /Unknown investigation role/);
   assert.equal(calls.length, 5);
   for (const patch of [
-    { verified: true }, { priority: 'urgent' }, { title: '' }, { sources: [] },
+    { verified: true }, { priority: 'urgent' }, { title: '' },
+  ]) {
+    const invalid = fixture({ findings: [{ ...report, ...patch }] });
+    await assert.rejects(invalid.investigator.analyze(analysis), /structured/);
+  }
+  for(const patch of [
+    { sources: [] },
     { sources: [{ ...sources[0], quote: '$600' }] }, { sources: [{ ...sources[0], pageId: 'unknown' }] },
   ]) {
     const invalid = fixture({ findings: [{ ...report, ...patch }] });
-    await assert.rejects(invalid.investigator.analyze(analysis), /citation|structured/);
+    const [result]=await invalid.investigator.analyze(analysis);
+    assert.equal(result.verified,false);assert.deepEqual(result.sources,[]);
   }
 });
 

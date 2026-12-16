@@ -84,7 +84,7 @@ test('private review, replay, worker recovery, late amendment, verification and 
   assert.equal(initial.reviewed,41);
   assert.ok(initial.verified>0);
   assert.equal(notices.length,2);
-  assert.equal(memory.size,11);
+  assert.equal(memory.size,12);
   const room=randomUUID();
   await pool.query('INSERT INTO intake_rooms(id,owner,matter,folder) VALUES($1,$2,$3,$4)',[room,owner,m.id,'test-folder']);
   await pool.query("INSERT INTO intake_receipts(id,room,name,mime,size,stage) VALUES($1,$2,'late.pdf','application/pdf',20,'uploading')",[randomUUID(),room]);
@@ -103,6 +103,11 @@ test('private review, replay, worker recovery, late amendment, verification and 
   await assert.rejects(db.finish(owner,m.id,'Different','reply1'));
   for(let i=0;i<40 && await advance();i++){}
   const final=await status();
+  assert.equal(memory.size,14);
+  await assert.rejects(db.rebuildMemory('other',m.id));
+  assert.equal(await db.rebuildMemory(owner,m.id),14);
+  for(let i=0;i<20 && await advance();i++){}
+  assert.equal(memory.size,14,'Stable IDs must be reused on rebuild');
   assert.equal(final.revision,3);
   assert.equal(final.reviewed,42);
   assert.equal(coverage.size,42);
@@ -111,4 +116,52 @@ test('private review, replay, worker recovery, late amendment, verification and 
   assert.equal((await db.owned(owner,m.id)).answers.length,1);
   assert.equal((await pool.query('SELECT * FROM cr_staged')).rowCount,0);
   await assert.rejects(Review.prototype.status.call({db} as Review,'other',m.id));
+});
+
+test('failed streams purge staging and malformed citations remain visible without blocking a report', {skip:!database},async t=>{
+  const ns='issues_'+randomUUID().replaceAll('-','');
+  const root=new Pool({connectionString:database});
+  await root.query('CREATE SCHEMA '+ns);
+  const pool=new Pool({connectionString:database,options:'-c search_path='+ns});
+  t.after(async()=>{await pool.end();await root.query('DROP SCHEMA '+ns+' CASCADE');await root.end();});
+  const db=new Ledger(pool);
+  await pool.query(intakeSchema);
+  await pool.query(schema);
+  const owner='founder', m=await db.create(owner,'Review terms','case',false);
+  const file={driveId:'01',name:'Deal.pdf',size:128,mime:'application/pdf',sha256:'a'.repeat(64)};
+  await db.receipt(owner,m.id,file);
+  await db.finish(owner,m.id);
+  let interrupted=true;
+  const runner=new Runner(db,{
+    extract:async function*(){
+      yield {path:file.name,page:1,text:'Payment due today',kind:'pdf'};
+      if(interrupted)throw Error('Interrupted');
+    },
+    review:async({pages})=>pages.map(p=>({pageId:p.id,summary:p.text,quotes:[p.text],issues:[]})),
+    analyze:async({notes,role})=>role!=='finance'?[]:['bad-id',randomUUID(),notes[0].pageId].map((pageId,i)=>({
+      title:'Missing source '+i,priority:'high' as const,consequence:'unclear',action:'clarify',counterpoint:'unknown',
+      sources:[{pageId,quote:'Payment due today'}]
+    })),
+    verify:async({finding})=>({...finding,verified:true,sources:[{pageId:randomUUID(),quote:'Payment due today'}]}),
+    notify:async()=>'queued'
+  });
+  const step=async()=>{
+    const {rows}=await pool.query(`UPDATE cr_jobs SET lease=gen_random_uuid(),due=now()
+      WHERE state='pending' RETURNING id,lease`);
+    for(const job of rows) await runner.run(job.id,job.lease);
+    return rows.length;
+  };
+  assert.equal(await step(),1);
+  assert.equal((await pool.query('SELECT * FROM cr_staged')).rowCount,0);
+  assert.equal((await pool.query('SELECT * FROM cr_pages')).rowCount,0);
+  interrupted=false;
+  for(let i=0;i<9&&await step();i++){}
+  const checks=await pool.query("SELECT state,result FROM cr_jobs WHERE kind='verify'");
+  assert.equal(checks.rowCount,3);
+  for(const row of checks.rows){
+    assert.equal(row.state,'done');
+    assert.equal(row.result.verified,false);
+    assert.deepEqual(row.result.sources,[]);
+  }
+  assert.equal((await pool.query("SELECT * FROM cr_jobs WHERE kind='report' AND state='done'")).rowCount,1);
 });

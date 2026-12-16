@@ -1,3 +1,4 @@
+import { prepareNotice, type Outreach } from './outreach.ts';
 import { randomUUID, createHash } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import { type FileReceipt, type Job, type Matter, Ledger } from './ledger.ts';
@@ -5,13 +6,14 @@ import { type Page, type Note, type Finding } from '../investigation/index.ts';
 import { matterNamespace, type Supermemory } from '../supermemory.ts';
 
 type Unit = {path:string;page:number;text:string;kind:string;blocked?:string};
-type Services = {
+type Services = Outreach & {
   extract:(receipt:FileReceipt,owner:string,matterId:string)=>AsyncIterable<Unit>;
   review:(input:{objective:string;pages:Page[]})=>Promise<Note[]>;
   analyze:(input:{objective:string;role:string;notes:Note[];answers:string[]})=>Promise<Finding[]>;
   verify:(input:{objective:string;finding:Finding;pages:Page[]})=>Promise<Finding>;
   memory?: Pick<Supermemory,'add'>;
-  notify:(owner:string,message:string)=>Promise<string>;
+  publish?:(m:Matter)=>Promise<{summary:string,lawyerBrief:string}>;
+  handoff?:(id:string,m:Matter)=>Promise<void>;
 };
 type Apply = (q:PoolClient,m:Matter)=>Promise<unknown>;
 
@@ -32,19 +34,35 @@ export class Runner {
         const current=await this.ledger.owned(m.owner,m.id,q,true);
         const accepted=await q.query(`UPDATE cr_jobs SET state='done',until_at=NULL WHERE id=$1 AND lease=$2 AND state='running'
           AND revision IN (0,$3)`,[id,job.lease,current.revision]);
-        if(!accepted.rowCount) return;
+        if(!accepted.rowCount) {
+          // This worker did not call apply. Only release a superseded reservation
+          // from this exact lease. A timeout or another worker may have sent.
+          if(job.kind==='notice') await q.query(`DELETE FROM cr_contact_slots s USING cr_jobs j
+            WHERE s.job=j.id AND j.id=$1 AND j.lease=$2 AND j.state='superseded'`,[id,job.lease]);
+          return;
+        }
         const result=await apply(q,current);
         await q.query('UPDATE cr_jobs SET result=$2 WHERE id=$1',[id,JSON.stringify(result??null)]);
         await q.query('UPDATE cr_matters SET changed=now() WHERE id=$1',[m.id]);
-        if (!['report','notice','memory'].includes(job.kind)) await this.ledger.progress(q,current);
+        if (!['report','notice','memory','handoff'].includes(job.kind)) await this.ledger.progress(q,current);
       });
     } catch {
       await pool.query(`UPDATE cr_jobs SET state=CASE WHEN kind='notice' THEN 'unknown' WHEN attempts>=3 THEN 'blocked' ELSE 'pending' END,
        due=now()+attempts*interval '20 seconds',until_at=NULL WHERE id=$1 AND lease=$2 AND state='running'`,[id,job.lease]);
-    } finally { clearInterval(heartbeat); }
+    } finally {
+      clearInterval(heartbeat);
+      // Also remove partial rows after a failed stream, rollback or lost lease.
+      // Dispatch sweeps orphans if this worker exits before cleanup.
+      if(job.kind==='extract') await pool.query('DELETE FROM cr_staged WHERE job=$1 AND attempt=$2',[id,job.lease]);
+    }
   }
   async prepare(job:Job,m:Matter):Promise<Apply>{
     const pool=this.ledger.pool, svc=this.services, {kind,ref}=job;
+    if(kind==='handoff'){
+      if(!svc.handoff) throw Error('Handoff unavailable.');
+      await svc.handoff(ref,m);
+      return async()=>null;
+    }
     if(kind==='extract'){
       const {rows:[f]}=await pool.query('SELECT receipt FROM cr_files WHERE id=$1 AND matter=$2',[ref,m.id]);
       // Keep staged page rows invisible until the complete file has been checked.
@@ -59,19 +77,19 @@ export class Runner {
       if(!pages.length) throw Error('Empty extraction');
       return async q=>{
         await q.query(`INSERT INTO cr_pages(id,file_id,path,page,kind,content,blocked)
-          SELECT id,$1,path,page,kind,content,blocked FROM cr_staged WHERE attempt=$2`,[ref,attempt]);
-        await q.query('DELETE FROM cr_staged WHERE job=$1',[job.id]);
+          SELECT id,$1,path,page,kind,content,blocked FROM cr_staged WHERE attempt=$2 AND job=$3`,[ref,attempt,job.id]);
+        await q.query('DELETE FROM cr_staged WHERE job=$1 AND attempt=$2',[job.id,attempt]);
         await q.query('UPDATE cr_files SET processed=true WHERE id=$1',[ref]);
         const readable=pages.filter(x=>!x.blocked).map(x=>x.id);
         for(let i=0;i<readable.length;i+=4) await this.ledger.enqueue(q,{...m,revision:0},'read',readable.slice(i,i+4).join(','));
         return {total:pages.length,readable:readable.length};
       };
     }
-    const source=async(ids:string[])=>{
+    const source=async(ids:string[],strict=true)=>{
       const {rows}=await pool.query<Page>(`SELECT p.id,p.path as name,p.page,p.content as text FROM cr_pages p
        JOIN cr_files f ON p.file_id=f.id WHERE f.matter=$1 AND p.id=ANY($2::uuid[]) AND p.blocked IS NULL
        ORDER BY f.created,p.path,p.page`,[m.id,ids]);
-      if(!rows.length||rows.length!==new Set(ids).size) throw Error('Unresolved source.');
+      if(strict&&(!rows.length||rows.length!==new Set(ids).size)) throw Error('Unresolved source.');
       return rows;
     };
     if(kind==='read'){
@@ -80,16 +98,34 @@ export class Runner {
       if(notes.length!==pages.length||pages.some(p=>!notes.some(n=>n.pageId===p.id))) throw Error('Incomplete review.');
       return async q=>{
         for(const n of notes) await q.query('UPDATE cr_pages SET note=$2 WHERE id=$1',[n.pageId,n]);
-        if(svc.memory) await this.ledger.enqueue(q,{...m,revision:0},'memory',ref);
+        if(svc.memory) {
+          await this.ledger.enqueue(q,{...m,revision:0},'memory',ref);
+          await this.ledger.enqueue(q,{...m,revision:0},'memory','objective');
+        }
         return {read:notes.length};
       };
     }
     if(kind==='memory'){
-      const {rows}=await pool.query(`SELECT p.id,p.path,p.page,p.note FROM cr_pages p JOIN cr_files f ON f.id=p.file_id
-        WHERE f.matter=$1 AND p.id=ANY($2::uuid[])`,[m.id,ref.split(',')]);
       if(!svc.memory) throw Error('Memory unavailable.');
-      await svc.memory.add(matterNamespace(m.owner,m.id),job.id,JSON.stringify(rows),'source_notes');
-      return async()=>({indexed:rows.length});
+      const ns=matterNamespace(m.owner,m.id);
+      if(ref==='objective'||ref.startsWith('client/')){
+        const position=Number(ref.slice(7));
+        const context=ref==='objective'?{objective:m.objective}:
+          {statement:m.answers[position],sequence:position+1,status:'Client statement, not documentary proof'};
+        if(ref!=='objective' && !m.answers[position])throw Error('Missing client statement.');
+        await svc.memory.add(ns,job.id,JSON.stringify(context),'client_context');
+        return async()=>({submitted:1});
+      }
+      const ids=ref.split(',');
+      const {rows}=await pool.query(`SELECT p.id,p.path,p.page,p.kind,p.content,f.digest AS sha256
+        FROM cr_pages p JOIN cr_files f ON f.id=p.file_id
+        WHERE f.matter=$1 AND p.id=ANY($2::uuid[]) AND p.blocked IS NULL
+        AND p.note IS NOT NULL ORDER BY p.path,p.page,p.id`,[m.id,ids]);
+      if(!rows.length||rows.length!==ids.length)throw Error('Missing memory source.');
+      // Stable provider IDs survive restarts and rebuilds. Ingestion acceptance
+      // does not imply indexing is complete, nor is it proof of legal coverage.
+      await svc.memory.add(ns,job.id,JSON.stringify(rows),'evidence');
+      return async()=>({submitted:rows.length});
     }
     if(kind==='analyze'){
       const [role,offset]=ref.split('/');
@@ -103,10 +139,13 @@ export class Runner {
       const findings=await svc.analyze({objective:m.objective,role,notes:rows.map(r=>r.note),answers:m.answers});
       return async q=>{
         for(const finding of findings){
-          if(!finding.sources.length) throw Error('No sources.');
           const key=createHash('sha256').update(JSON.stringify([finding.title,finding.sources])).digest('hex');
+          // Only accept page IDs supplied to this particular reviewer. Keep the
+          // disputed issue visible, without passing untrusted IDs on as evidence.
+          const sources=Array.isArray(finding.sources)&&finding.sources.every(s=>rows.some(r=>r.note.pageId===s?.pageId))
+            ?finding.sources:[];
           await q.query(`INSERT INTO cr_jobs(id,matter,revision,kind,ref,result) VALUES($1,$2,$3,'verify',$4,$5) ON CONFLICT DO NOTHING`,
-            [randomUUID(),m.id,m.revision,key,{...finding,verified:false}]);
+            [randomUUID(),m.id,m.revision,key,{...finding,sources,verified:false}]);
         }
         return {candidates:findings.length};
       };
@@ -114,6 +153,11 @@ export class Runner {
     if(kind==='verify'){
       const {rows:[f]}=await pool.query('SELECT result FROM cr_jobs WHERE id=$1',[job.id]);
       const finding:Finding=f.result;
+      const invalid=async()=>({...finding,verified:false,sources:[],
+        counterpoint:'Source check failed. A required citation was missing or could not be matched to the reviewed pages.'});
+      if(!Array.isArray(finding.sources)||!finding.sources.length||finding.sources.some(s=>
+        typeof s?.pageId!=='string'||!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(s.pageId)||
+        typeof s.quote!=='string'||!s.quote.trim())) return invalid;
       // Revisit later revisions and contrary pages even when the proposing reviewer omitted them.
       const ids=finding.sources.map(s=>s.pageId);
       const {rows:counter}=await pool.query(`WITH candidates AS (
@@ -125,46 +169,27 @@ export class Runner {
         SELECT id FROM candidates WHERE relevance>0 OR content ~* 'amend|replac|supersed|correction|waiver|notwithstanding'
         ORDER BY (relevance>0) DESC,created DESC,relevance DESC,path DESC,page DESC LIMIT 6`,
         [m.id,(finding.title.match(/[a-zA-Z]{4,}/g)||[]).slice(0,8).join(' OR '),ids]);
-      const pages=await source(ids.concat(counter.map(r=>r.id)));
-      const checked=await svc.verify({objective:m.objective,finding,pages});
+      const pages=await source(ids.concat(counter.map(r=>r.id)),false);
       const norm=(s:string)=>s.replace(/\s+/g,' ').trim();
-      if(!checked.sources.length||checked.sources.some(s=>!norm(s.quote)||!pages.some(p=>p.id===s.pageId&&norm(p.text).includes(norm(s.quote))))) checked.verified=false;
+      const grounded=(s:Finding['sources'][number])=>typeof s?.quote==='string'&&!!norm(s.quote)&&
+        pages.some(p=>p.id===s.pageId&&norm(p.text).includes(norm(s.quote)));
+      if(!finding.sources.every(grounded)) return invalid;
+      const checked=await svc.verify({objective:m.objective,finding,pages});
+      if(!Array.isArray(checked.sources)||!checked.sources.length||!checked.sources.every(grounded))return invalid;
       return async()=>checked;
     }
     if(kind==='report'){
-      return async q=>{
+      const published=await svc.publish?.(m);
+      return async(q,current)=>{
         const {rows:[stats]}=await q.query(`SELECT count(*)::int AS findings,count(*) FILTER(WHERE result->>'verified'='true')::int AS verified
         FROM cr_jobs WHERE matter=$1 AND revision=$2 AND state='done' AND kind='verify'`,[m.id,m.revision]);
-        if(m.updates) await this.ledger.enqueue(q,m,'notice','reviewed');
-        return stats;
+        if(svc.memory)for(let i=0;i<current.answers.length;i++)
+          await this.ledger.enqueue(q,{...current,revision:0},'memory','client/'+i);
+        if(current.updates) await this.ledger.enqueue(q,current,'notice','reviewed');
+        return {...stats,...published};
       };
     }
-    if(kind==='notice'){
-      return async(q,current)=>{
-        if (!current.updates) return {delivery:'skipped'};
-        if (ref==='coverage' && (await q.query("SELECT 1 FROM cr_jobs WHERE matter=$1 AND revision=$2 AND kind='report' AND state='done'",[m.id,m.revision])).rowCount)
-          return {delivery:'superseded'};
-        const pending=(await q.query(`SELECT 1 FROM intake_rooms i JOIN intake_receipts r ON i.id=r.room
-          WHERE i.owner=$1 AND i.matter=$2 AND r.stage NOT IN ('discarded','received') LIMIT 1`,[m.owner,m.id])).rowCount;
-        const {rows:[r]}=await q.query(`SELECT count(*)::int n,count(p.note)::int reviewed FROM cr_pages p JOIN cr_files f ON f.id=p.file_id WHERE f.matter=$1`,[m.id]);
-        const {rows:[v]}=await q.query(`SELECT count(*)::int AS n,
-          count(*) FILTER(WHERE result->>'verified'='true')::int AS confirmed,
-          count(*) FILTER(WHERE length(result->>'question')>0)::int AS questions
-          FROM cr_jobs WHERE matter=$1 AND revision=$2 AND kind='verify' AND state='done'`,[m.id,m.revision]);
-        // Document-derived strings must not become instructions to the messaging agent.
-        const msg=pending ? 'There are outstanding uploads. Check your private page for files needing attention. The review is partial.' : ref==='coverage' ? 'I’ve reviewed '+r.reviewed+' of '+r.n+' evidence units. I’m cross-checking the terms and exceptions now.'
-          : (r.reviewed<r.n?'Some evidence needs attention. The review is partial. ':
-            !v.n||v.confirmed<v.n?'Some conclusions still need human review. ':'The preliminary review is ready to inspect. ')+
-          (v.questions?'There are open questions. Please check your private review page.':'Your private status page shows the current checks.');
-        const delivery=await svc.notify(m.owner,msg);
-        // Only a definitive non-delivery is safe to retry. Unknown outcomes stay visible.
-        if (['unavailable','not_configured'].includes(delivery) && job.attempts<5) {
-          await q.query(`UPDATE cr_jobs SET state='pending',due=now()+attempts*interval '1 minute',lease=NULL
-            WHERE id=$1 AND lease=$2`,[job.id,job.lease]);
-        }
-        return {delivery};
-      };
-    }
+    if(kind==='notice') return prepareNotice(this.ledger,job,m,svc);
     throw Error('Unexpected job.');
   }
 }

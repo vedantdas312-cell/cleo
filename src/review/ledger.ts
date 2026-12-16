@@ -5,13 +5,15 @@ import { DocumentError } from '../docx.ts';
 export const roles = ['transaction','finance','IP','chronology','contradictions'] as const;
 export type FileReceipt = {driveId:string; name:string; size:number; sha256:string; mime:string};
 export type Job = {id:string; matter:string; revision:number; kind:string; ref:string; attempts:number; lease:string};
-export type Matter = {id:string; owner:string; revision:number; objective:string; sealed:boolean; answers:string[]; updates:boolean};
+export type Matter = {id:string; owner:string; revision:number; objective:string; sealed:boolean; answers:string[]; updates:boolean; voice_notes?:boolean; call_once?:boolean};
 export const schema = `
 CREATE TABLE IF NOT EXISTS cr_matters (
  id uuid PRIMARY KEY, owner text NOT NULL, request_id text NOT NULL, objective text NOT NULL,
  revision integer NOT NULL DEFAULT 0, sealed boolean NOT NULL DEFAULT false, updates boolean NOT NULL DEFAULT false,
  answers jsonb NOT NULL DEFAULT '[]', changed timestamptz NOT NULL DEFAULT now(), UNIQUE(owner,request_id)
 );
+ALTER TABLE cr_matters ADD COLUMN IF NOT EXISTS voice_notes boolean NOT NULL DEFAULT false;
+ALTER TABLE cr_matters ADD COLUMN IF NOT EXISTS call_once boolean NOT NULL DEFAULT false;
 CREATE TABLE IF NOT EXISTS cr_files (
  id uuid PRIMARY KEY, matter uuid NOT NULL REFERENCES cr_matters ON DELETE CASCADE,
  receipt jsonb NOT NULL, digest text NOT NULL, created timestamptz NOT NULL DEFAULT now(),
@@ -29,6 +31,14 @@ CREATE TABLE IF NOT EXISTS cr_jobs (
  result jsonb, created timestamptz NOT NULL DEFAULT now(), UNIQUE(matter,revision,kind,ref)
 );
 CREATE INDEX IF NOT EXISTS cr_work ON cr_jobs(state,due);
+-- Reserve before the external request. Unknown outcomes consume a slot even after a crash.
+CREATE TABLE IF NOT EXISTS cr_contact_slots (
+ job uuid PRIMARY KEY REFERENCES cr_jobs ON DELETE CASCADE,
+ matter uuid NOT NULL REFERENCES cr_matters ON DELETE CASCADE,
+ medium text NOT NULL CHECK(medium IN ('voice','call')),
+ slot integer NOT NULL CHECK(slot BETWEEN 1 AND 4 AND (medium='voice' OR slot=1)),
+ UNIQUE(matter,medium,slot)
+);
 CREATE TABLE IF NOT EXISTS cr_staged (
  id uuid PRIMARY KEY, job uuid REFERENCES cr_jobs ON DELETE CASCADE, attempt uuid, path text NOT NULL,
  page int, kind text, content text, blocked text, created timestamptz DEFAULT now()
@@ -71,6 +81,35 @@ export class Ledger {
     await q.query('INSERT INTO cr_jobs(id,matter,revision,kind,ref) VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING',
       [randomUUID(),m.id,m.revision,kind,ref]);
   }
+  async setUpdates(owner:string,id:string,enabled:unknown,voiceNotes?:unknown,callOnce?:unknown) {
+    if(typeof enabled!=='boolean'||(voiceNotes!==undefined&&typeof voiceNotes!=='boolean')||
+      (callOnce!==undefined&&typeof callOnce!=='boolean')) throw new DocumentError('Specify communication preferences.');
+    return this.tx(async q=>{
+      const m=await this.owned(owner,id,q,true);
+      const {rows:[result]}=await q.query(`UPDATE cr_matters SET updates=$2,voice_notes=$3,call_once=$4
+        WHERE id=$1 RETURNING updates,voice_notes,call_once`,
+        [id,enabled,enabled&&(voiceNotes??m.voice_notes),enabled&&(callOnce??m.call_once)]);
+      // Do not deliver old reminders after a later opt-in.
+      if (!enabled) await q.query(`UPDATE cr_jobs SET state='superseded' WHERE matter=$1 AND kind='notice'
+        AND state IN ('pending','running')`,[id]);
+      return result;
+    });
+  }
+  async rebuildMemory(owner:string,id:string) {
+    return this.tx(async q=>{
+      const m=await this.owned(owner,id,q,true);
+      // Reconstruct from the exact successful read groups, even if indexing had been disabled.
+      await q.query(`INSERT INTO cr_jobs(id,matter,revision,kind,ref)
+        SELECT gen_random_uuid(),matter,0,'memory',ref FROM cr_jobs
+        WHERE matter=$1 AND kind='read' AND state='done' ON CONFLICT DO NOTHING`,[m.id]);
+      for(let i=0;i<m.answers.length;i++) await this.enqueue(q,{...m,revision:0},'memory','client/'+i);
+      await this.enqueue(q,{...m,revision:0},'memory','objective');
+      await q.query(`UPDATE cr_jobs SET state='pending',attempts=0,due=now(),result=NULL,lease=NULL,until_at=NULL
+        WHERE matter=$1 AND kind='memory' AND state IN ('done','blocked')`,[id]);
+      return (await q.query(`SELECT count(*)::int AS n FROM cr_jobs WHERE matter=$1 AND kind='memory'
+        AND state IN ('pending','running')`,[id])).rows[0].n as number;
+    });
+  }
   async advance(q:PoolClient,m:Matter) {
     // Lock the matter row before advancing. A late draft invalidates synthesis, never earlier source coverage.
     await q.query(`UPDATE cr_matters SET revision=$2,changed=now(),sealed=$3,answers=$4 WHERE id=$1`,
@@ -108,6 +147,7 @@ export class Ledger {
       } else if (!m.sealed) {
         if (!(await q.query('SELECT 1 FROM cr_files WHERE matter=$1',[id])).rowCount) throw new DocumentError('Upload at least one file first.');
         m.sealed=true;
+        if(m.updates && m.voice_notes) await this.enqueue(q,m,'notice','received');
         await q.query('UPDATE cr_matters SET sealed=true,changed=now() WHERE id=$1',[id]);
       }
       await this.progress(q,m);
