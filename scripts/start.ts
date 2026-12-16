@@ -35,6 +35,7 @@ if (store instanceof PostgresStore) await store.migrate();
 let review: import('../src/review/index.ts').Review | undefined;
 if (process.env.CLEO_REVIEW_ENABLED==='true') {
   if (!(store instanceof PostgresStore) || !config.keikiIdentity) throw Error('Review needs PostgreSQL and verified Keiki identity.');
+  if(required('KEIKI_IDENTITY_SECRET').length<32) throw Error('A valid Keiki signing secret is required for review.');
   for(const name of ['INTAKE_DRIVE_OAUTH_JSON','INTAKE_DRIVE_ADMINS','INTAKE_SECRET',
     'KEIKI_WORKER_KEY','KEIKI_PAGE_AGENT','KEIKI_REVIEW_AGENT','KEIKI_NOTICE_API_KEY']) required(name);
   if(new Set([config.keikiIdentity.agentId,process.env.KEIKI_PAGE_AGENT,process.env.KEIKI_REVIEW_AGENT]).size!==3)

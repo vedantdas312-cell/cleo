@@ -23,6 +23,10 @@ async function readJson(request: IncomingMessage): Promise<{body: ToolRequest; r
 
 export function createApp(workflow: Workflow, skills = new LegalSkillLibrary(), review?: Review, identitySecret?:string) {
   const identity=identitySecret&&workflow.config.keikiIdentity?{...workflow.config.keikiIdentity,secret:identitySecret}:undefined;
+  // Keiki signs the body and timestamp, independent of the route. Consume a
+  // signed delivery once across all tools on this process. Vault actions are
+  // also consumed durably in PostgreSQL, including across restarts.
+  const deliveries = new Map<string,number>();
   const reviewTools = new Set(['/tools/open_review', '/tools/review_invitation', '/tools/approve_review_action', '/tools/revoke_handoff', '/tools/review_uploads', '/tools/review_status', '/tools/review_findings', '/tools/review_evidence', '/tools/review_answer', '/tools/review_updates', '/tools/prepare_handoff', '/tools/rebuild_review_memory', '/tools/lawyer_questions', '/tools/draft_lawyer_reply']);
   const server = createServer(async (request, response) => {
     response.setHeader('Cache-Control', 'no-store');
@@ -35,14 +39,15 @@ export function createApp(workflow: Workflow, skills = new LegalSkillLibrary(), 
       if (request.method === 'GET' && url.pathname === '/health') return json(200, { ok: true, service: 'cleo-redlines', revision: process.env.CLEO_BUILD_SHA ?? 'development' });
       if (identity&&request.method==='POST'&&['/keiki/identity','/meeting/identity'].includes(url.pathname)){
         const {raw}=await readJson(request);
+        let verified;
         try{
-          const verified=verifyKeikiIdentity({...identity,rawBody:raw,
+          verified=verifyKeikiIdentity({...identity,rawBody:raw,
             timestamp:String(request.headers['x-keiki-timestamp']??''),signature:String(request.headers['x-keiki-signature']??''),
             resolveOwner:phone=>/^\+[1-9]\d{7,14}$/.test(phone)?workflow.ownerForSender(phone):undefined});
-          await workflow.registerSender({input:{},context:{phone:verified.phone,agentId:identity.agentId,
-            channel:{channel:'imessage',provider:'photon',teamId:identity.line,userId:verified.phone,isDirect:true}}});
-          return json(200,{userId:verified.owner,role:'owner',scopes:['cleo:contracts'],ttlSeconds:0});
         }catch{return json(401,{error:'Unverified identity.'});}
+        await workflow.registerSender({input:{},context:{phone:verified.phone,agentId:identity.agentId,
+          channel:{channel:'imessage',provider:'photon',teamId:identity.line,userId:verified.phone,isDirect:true}}});
+        return json(200,{userId:verified.owner,role:'owner',scopes:['cleo:contracts'],ttlSeconds:0});
       }
       if (review && await review.handle(request,response,url)) return;
       if (await serveLanding(request, response, url)) return;
@@ -75,7 +80,17 @@ export function createApp(workflow: Workflow, skills = new LegalSkillLibrary(), 
       if (!legacyAuthenticated && !signedCandidate) return denied();
       if (!request.headers['content-type']?.startsWith('application/json')) return json(415, { error: 'Use application/json.' });
       const {body,raw} = await readJson(request);
-      if (!legacyAuthenticated && !(identity&&authenticateKeikiTool(raw,request,body,identity,workflow)))return denied();
+      if (!legacyAuthenticated) {
+        if (!(identity&&authenticateKeikiTool(raw,request,body,identity,workflow))) return denied();
+        const signature=String(request.headers['x-keiki-signature']), now=Date.now();
+        for(const [key,until] of deliveries){
+          if(until>=now) break;
+          deliveries.delete(key);
+        }
+        if(deliveries.has(signature))return json(409,{error:'Duplicate signed delivery.'});
+        if(deliveries.size>=50000)return json(503,{error:'Retry later.'});
+        deliveries.set(signature,now+600000);
+      }
       try { await workflow.registerSender(body); }
       catch (error) {
         const context = body?.context;

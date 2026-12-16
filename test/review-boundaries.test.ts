@@ -81,8 +81,8 @@ test('verified channel identity scopes review tools and source references across
   }
   const ownerPhone='+12025550123';
   const owner=workflow.ownerForSender(ownerPhone);
-  const signed=async(path:string,data:unknown,secret:string=identitySecret)=>{
-    const body=JSON.stringify(data),stamp=String(Date.now());
+  const signed=async(path:string,data:unknown,secret:string=identitySecret,stamp=String(Date.now()))=>{
+    const body=JSON.stringify(data);
     return fetch(base+path,{method:'POST',body,headers:{'content-type':'application/json','x-keiki-timestamp':stamp,
       'x-keiki-signature':'sha256='+createHmac('sha256',secret).update(stamp+'.'+body).digest('hex')}});
   };
@@ -92,7 +92,10 @@ test('verified channel identity scopes review tools and source references across
   assert.equal((await (await signed('/meeting/identity',who)).json()).userId,owner);
   const direct={input:{},context:{agentId:identity.agentId,phone:ownerPhone,
     channel:{channel:'imessage',provider:'photon',teamId:identity.line,userId:ownerPhone,isDirect:true}}};
-  assert.equal((await signed('/tools/list_review_skills',direct)).status,200);
+  const once=String(Date.now());
+  assert.equal((await signed('/tools/list_review_skills',direct,identitySecret,once)).status,200);
+  assert.equal((await signed('/tools/list_review_skills',direct,identitySecret,once)).status,409);
+  assert.equal((await signed('/tools/open_review',direct,identitySecret,once)).status,409);
   assert.equal((await signed('/tools/list_review_skills',direct,'incorrect')).status,401);
   const first=await db.create(owner,'First offer','a',false);
   const other=await db.create(owner,'Unrelated offer','b',false);
