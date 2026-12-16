@@ -1,3 +1,4 @@
+import { budgetPolicy,reserve } from './budget.ts';
 import type { Pool } from 'pg';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { equalSecret } from '../workflow.ts';
@@ -12,7 +13,9 @@ export class Dispatch {
   fetchImpl:typeof fetch;
   timer?:NodeJS.Timeout;
   busy=false;
+  policy:ReturnType<typeof budgetPolicy>;
   constructor(pool:Pool,runner:Runner,env:NodeJS.ProcessEnv,fetchImpl=fetch) {
+    this.policy=budgetPolicy(env.CLEO_REVIEW_BUDGET_MICROS);
     this.pool=pool;this.runner=runner;this.fetchImpl=fetchImpl;
     this.key=env.TRIGGER_SECRET_KEY||'';
     this.secret=env.CLEO_TASK_SECRET||'';
@@ -36,14 +39,22 @@ export class Dispatch {
       const {rows}=await this.runner.ledger.tx(async db=>{
         // Serialize dispatch capacity across replicas. Avoid renewing leases for queued tasks.
         await db.query("SELECT pg_advisory_xact_lock(hashtext('cleo-review-dispatch'))");
+        // Losing a configured cap must never resume paid work without a limit.
+        // Persist its presence across restarts, including a zero-dispatch budget.
+        if(this.policy)await db.query("INSERT INTO cr_budget_required(id) VALUES(true) ON CONFLICT DO NOTHING");
+        else if((await db.query('SELECT FROM cr_budget_required')).rowCount){
+          await db.query("UPDATE cr_jobs SET state='budget' WHERE state='pending' AND (until_at IS NULL OR until_at<now())");
+          return {rows:[]};
+        }
         const n=await db.query("SELECT count(*)::int AS used FROM cr_jobs WHERE state IN ('pending','running') AND until_at>=now()");
         const available=Math.max(0,3-n.rows[0].used);
-        return db.query(`WITH pick AS (
-        SELECT id FROM cr_jobs j WHERE EXISTS (SELECT FROM cr_matters m WHERE m.id=j.matter AND j.revision IN (0,m.revision)) AND state='pending' AND due<=now() AND (until_at IS NULL OR until_at<now())
+        const picked=await db.query(`WITH pick AS (
+        SELECT id FROM cr_jobs j WHERE EXISTS (SELECT FROM cr_matters m WHERE m.id=j.matter AND j.revision IN (0,m.revision)) AND (state='pending' OR ($2::boolean AND state='budget')) AND due<=now() AND (until_at IS NULL OR until_at<now())
         ORDER BY CASE WHEN kind='notice' THEN 0 WHEN kind='memory' THEN 2 ELSE 1 END,created,id
         LIMIT $1 FOR UPDATE SKIP LOCKED)
-        UPDATE cr_jobs SET until_at=now()+interval '5 minutes', lease=gen_random_uuid()
-        FROM pick WHERE cr_jobs.id=pick.id RETURNING cr_jobs.id,lease`,[available]);
+        UPDATE cr_jobs SET state='pending',until_at=now()+interval '5 minutes', lease=gen_random_uuid()
+        FROM pick WHERE cr_jobs.id=pick.id RETURNING cr_jobs.id,lease,kind,matter`,[available,!!this.policy]);
+        return {rows:this.policy?await reserve(db,picked.rows,this.policy):picked.rows};
       });
       await Promise.all(rows.map(({id,lease})=>this.schedule(id,lease)));
     } finally {this.busy=false;}

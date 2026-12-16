@@ -327,6 +327,7 @@ function showProgress(panel,p){
     for(const issue of p.issues)item(list,'li',issue.path+' · Unit '+issue.page+' · '+issue.blocked);
   }
   if(p.checked>p.verified)warn('Still unverified · '+(p.checked-p.verified)+(p.checked-p.verified===1?' finding needs human review.':' findings need human review.'));
+  if(p.budget_paused)warn('Some work is paused at the configured spending limit. Saved results are still available. Contact the team to resume.');
   if(p.delayed)warn('Processing is delayed. Refresh later to see the latest saved progress.');
   if(p.delivery_issue)warn('A message may have been missed. Check this page for updates.');
   if(p.memory_issue)warn('Saved context could not sync. Earlier answers may need checking.');

@@ -52,6 +52,13 @@ export async function setup(url='https://example.invalid'){
   await pool.query(`INSERT INTO intake_receipts(id,room,name,mime,size,position,stage,revision) VALUES(gen_random_uuid(),$1,'Agreement.pdf','application/pdf',12100,12100,'received','1')`,[room]);
   await pool.query(`INSERT INTO cr_jobs(id,matter,kind,ref,revision,state,result) VALUES(gen_random_uuid(),$1,'report','preliminary',1,'done',$2)`,
     [m.id,{summary:'Confirm the second payment before relying on the schedule.',lawyerBrief:'Preliminary review for counsel. Confirm the second payment against the signed schedule.'}]);
+  const source=randomUUID();
+  await pool.query("INSERT INTO cr_files(id,matter,receipt,digest,processed) VALUES($1,$2,$3,$4,true)",
+    [source,m.id,{name:'Agreement.pdf'},'a'.repeat(64)]);
+  await pool.query("INSERT INTO cr_pages(id,file_id,path,page,kind,content,note) VALUES(gen_random_uuid(),$1,'Agreement.pdf',1,'pdf',$2,$3)",
+    [source,'Second payment due upon approval.',{summary:'Conditional second payment.'}]);
+  await pool.query("INSERT INTO cr_jobs(id,matter,kind,ref,revision,state,result) VALUES(gen_random_uuid(),$1,'verify','payment',1,'done',$2)",
+    [m.id,{verified:false,question:'Was the second payment approved?'}]);
   const pass=await db.tx(q=>h.access.issue(q,room,owner));
   const token=pass.url.split('#')[1];
   function inbound(id:string,text:string,extra:Partial<Mail>={}){

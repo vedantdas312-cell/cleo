@@ -92,6 +92,7 @@ export class Review {
         count(*) FILTER(WHERE state='done' AND kind='verify' AND result->>'verified'='true')::int verified,
         bool_or(kind='report' AND state='done') AS ready,
         max(result->>'summary') FILTER(WHERE kind='report' AND state='done') AS summary,
+        bool_or(state='budget') AS budget_paused,
         bool_or(kind='notice' AND (state IN ('unknown','blocked') OR result->>'delivery' IN ('unknown','unavailable','not_configured'))) AS delivery_issue,
         bool_or(kind='memory' AND state='blocked') AS memory_issue,
         max(now()-due) FILTER(WHERE state='pending' AND due<now()-interval '10 minutes') IS NOT NULL AS delayed
@@ -105,7 +106,7 @@ export class Review {
       const {rows:pendingUploads}=await q.query(`SELECT r.name,r.stage FROM intake_rooms i
         JOIN intake_receipts r ON r.room=i.id WHERE i.owner=$1 AND i.matter=$2 AND r.stage NOT IN ('discarded','received')
         ORDER BY r.created`,[owner,id]);
-      const state=t.blocked||s.unreadable||pendingUploads.length?'needs attention':!m.sealed?'awaiting upload confirmation':
+      const state=t.budget_paused?'work paused for budget review':t.blocked||s.unreadable||pendingUploads.length?'needs attention':!m.sealed?'awaiting upload confirmation':
         t.ready?(questions.length||t.checked>t.verified||!t.checked?'needs human review':'preliminary review ready'):
         t.delayed?'delayed':s.extracted<s.files?'extracting':s.reviewed<s.units?'reviewing':'cross-checking';
       return {state,revision:m.revision,lastUpdate:now.changed,updates:m.updates,voice_notes:m.voice_notes,call_once:m.call_once,voiceAvailable:this.voice,callAvailable:this.call,...s,...t,

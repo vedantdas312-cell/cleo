@@ -242,6 +242,7 @@ export class Coordinator {
     });
   }
   async poll(){
+    await this.db.pool.query("DELETE FROM cr_addresses WHERE sent<now()-interval '5 minutes'");
     await this.db.pool.query(`UPDATE cr_letters SET state='unknown' WHERE state='sending' AND NOT EXISTS(
       SELECT FROM cr_jobs j WHERE j.kind='handoff' AND j.ref=cr_letters.id::text AND j.state='running' AND j.until_at>now()) AND created<now()-interval '10 minutes'`);
     await this.reconcile().catch(()=>console.warn('Email reconciliation deferred.'));

@@ -31,6 +31,13 @@ CREATE TABLE IF NOT EXISTS cr_jobs (
  result jsonb, created timestamptz NOT NULL DEFAULT now(), UNIQUE(matter,revision,kind,ref)
 );
 CREATE INDEX IF NOT EXISTS cr_work ON cr_jobs(state,due);
+CREATE TABLE IF NOT EXISTS cr_budget_required(id boolean PRIMARY KEY CHECK(id));
+CREATE TABLE IF NOT EXISTS cr_reservations (
+ lease uuid PRIMARY KEY, matter uuid NOT NULL, amount bigint NOT NULL CHECK(amount>0), breakdown jsonb NOT NULL,
+ created timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS cr_reservation_date ON cr_reservations(created);
+CREATE INDEX IF NOT EXISTS cr_reservation_case ON cr_reservations(matter);
 -- Reserve before the external request. Unknown outcomes consume a slot even after a crash.
 CREATE TABLE IF NOT EXISTS cr_contact_slots (
  job uuid PRIMARY KEY REFERENCES cr_jobs ON DELETE CASCADE,
@@ -91,7 +98,7 @@ export class Ledger {
         [id,enabled,enabled&&(voiceNotes??m.voice_notes),enabled&&(callOnce??m.call_once)]);
       // Do not deliver old reminders after a later opt-in.
       if (!enabled) await q.query(`UPDATE cr_jobs SET state='superseded' WHERE matter=$1 AND kind='notice'
-        AND state IN ('pending','running')`,[id]);
+        AND state IN ('pending','running','budget')`,[id]);
       return result;
     });
   }
@@ -114,7 +121,7 @@ export class Ledger {
     // Lock the matter row before advancing. A late draft invalidates synthesis, never earlier source coverage.
     await q.query(`UPDATE cr_matters SET revision=$2,changed=now(),sealed=$3,answers=$4 WHERE id=$1`,
       [m.id,++m.revision,m.sealed,JSON.stringify(m.answers)]);
-    await q.query(`UPDATE cr_jobs SET state='superseded' WHERE matter=$1 AND revision>0 AND revision<$2 AND state IN ('pending','running','blocked')`,[m.id,m.revision]);
+    await q.query(`UPDATE cr_jobs SET state='superseded' WHERE matter=$1 AND revision>0 AND revision<$2 AND state IN ('pending','running','blocked','budget')`,[m.id,m.revision]);
   }
   async receipt(owner:string,id:string,file:FileReceipt) {
     return this.tx(async q=>{
