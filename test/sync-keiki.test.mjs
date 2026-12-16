@@ -7,7 +7,7 @@ const commit = 'a'.repeat(40);
 const definition = { name: 'join_meeting', path: '/tools/join_meeting', description: 'Use saved drafts.', input_schema: { type: 'object', properties: { draft_id: { type: 'string' } } } };
 const desired = { prompt: 'Current instructions.', tools: [definition] };
 function harness(options = {}) {
-  let config = { agent_id: agentId, name: 'Cleo', system_prompt: 'Old instructions.', model: 'keep-model', api_key: 'synthetic-secret', features: { memory: true } };
+  let config = { agent_id: agentId, name: 'Teya', system_prompt: 'Old instructions.', model: 'keep-model', api_key: 'synthetic-secret', features: { memory: true } };
   let tools = [{ id: 'tool-1', dev_agent_id: agentId, name: definition.name, webhook_url: target.origin + definition.path, execution_type: 'webhook', description: 'Old description.', input_schema: { type: 'object' }, enabled: true, timeout: 120000 }];
   if (options.current) { config.system_prompt = desired.prompt; tools[0].description = definition.description; tools[0].input_schema = definition.input_schema; }
   if (options.wrongAgent) config.agent_id = 'other';
@@ -58,7 +58,7 @@ test('wrong agent, destination, ambiguous inventory and stale backend stop befor
     const h = harness(options); await assert.rejects(syncKeiki(h.args)); assert.ok(h.calls.every(c => c.method === 'GET'));
   }
 });
-test('adds missing tools and disables only retired tools owned by Cleo backend', async () => {
+test('adds missing tools and disables only retired tools owned by Teya backend', async () => {
   const missing = harness({ missing: true }); await syncKeiki(missing.args); assert.equal(missing.calls.filter(c => c.method === 'POST').length, 1);
   const h = harness({ extra: true }); const unrelated = structuredClone(h.tools.find(t => t.id === 'unrelated'));
   await syncKeiki(h.args); assert.equal(h.tools.find(t => t.id === 'retired').enabled, false);

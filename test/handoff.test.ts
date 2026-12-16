@@ -99,7 +99,7 @@ test('a later read of the labeled outbox recovers acceptance without resending t
   provider.found=true;provider.status=200;
   inbound('recovered','',{labels:['sent','cleo-'+letter.id],from:'agent@example.test',to:[card.email],cc:['founder@example.com'],in_reply_to:undefined,thread_id:'joint'});
   await check();await drain();
-  assert.equal(sent.filter(l=>l.subject?.startsWith('Cleo introduction')).length,1);
+  assert.equal(sent.filter(l=>l.subject?.startsWith('Teya introduction')).length,1);
   assert.equal(sent.filter(l=>l.subject?.startsWith('Private')).length,1);
   assert.equal((await view()).letters[0].state,'accepted');
 });
@@ -112,6 +112,7 @@ test('a confirmed rejection requires fresh approval and a changed recipient is n
   await h.answer(owner,m.id,reply);await h.answer(owner,m.id,reply,true);
   provider.status=400;await drain();
   assert.equal((await view()).letters.find(x=>x.kind==='question').reply_status,'refused');
+  assert.equal((await h.questions(owner,m.id))[0].id,reply.question_id);
   provider.status=200;
   await assert.rejects(h.answer(owner,m.id,reply,true));
   await h.answer(owner,m.id,reply);

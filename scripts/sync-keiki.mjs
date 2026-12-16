@@ -35,7 +35,7 @@ function owned(tool) {
 }
 function inventory(config, live, desired) {
   assert.equal(config.agent_id, agentId, 'Wrong Keiki agent.');
-  assert.equal(config.name, 'Cleo', 'Wrong Keiki agent name.');
+  assert.equal(config.name, 'Teya', 'Wrong Keiki agent name.');
   assert.ok(Array.isArray(live), 'Missing Keiki tool inventory.');
   const names = new Set(), ids = new Set();
   for (const tool of live) {

@@ -1,3 +1,4 @@
+import {randomUUID} from 'node:crypto';
 // The same small set of schemas defines both the wire format and the local checks.
 type Schema<T> = { json: object; parse: (value: unknown) => T };
 
@@ -63,33 +64,31 @@ export async function request<T>(
   fetchImpl: typeof fetch, apiKey: string, model: string,
   name: string, schema: Schema<T>, instructions: string, input: unknown,
 ): Promise<T> {
-  if (!apiKey) throw new Error('Investigation requires OPENAI_API_KEY.');
+  if (!apiKey||!model) throw new Error('Investigation requires a Keiki worker credential and agent ID.');
   let response: Response;
   try {
-    response = await fetchImpl('https://api.openai.com/v1/responses', {
-      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(120_000),
-      headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        store: false, model, max_output_tokens: 16_384,
-        instructions: `${boundaries}\n${instructions}`, input: JSON.stringify(input),
-        text: { format: { type: 'json_schema', name, strict: true, schema: schema.json } },
+    // Each isolated Keiki API worker has passthrough enabled, automatic memory
+    // disabled, and no messaging channels. Keiki retains its own request traces.
+    response = await fetchImpl('https://onkeiki.com/api/v1/openai/chat/completions', {
+      method:'POST',redirect:'error',signal:AbortSignal.timeout(240_000),
+      headers:{Authorization:'Bearer '+apiKey,'Content-Type':'application/json','x-conversation-id':randomUUID()},
+      body:JSON.stringify({
+        model,stream:false,tool_choice:'none',
+        messages:[{role:'system',content:boundaries+'\n'+instructions},{role:'user',content:JSON.stringify(input)}],
+        response_format:{type:'json_schema',json_schema:{name,strict:true,schema:schema.json}},
       }),
     });
   } catch {
-    // Network errors and provider bodies may contain private material.
     throw new Error('Investigation request failed.');
   }
-  if (!response.ok) throw new Error(`Investigation request failed (HTTP ${response.status}).`);
-  let result: unknown;
+  if (!response.ok) throw new Error('Investigation request failed (HTTP '+response.status+').');
+  let result:unknown;
   try {
-    const data = await response.json();
-    if (data?.status !== 'completed' || data.error || !Array.isArray(data.output)) invalid();
-    const messages = data.output.filter((item: { type: string }) => item.type !== 'reasoning');
-    const message = messages[0];
-    if (messages.length !== 1 || message.type !== 'message' || message.role !== 'assistant'
-        || message.status !== 'completed' || !Array.isArray(message.content) || message.content.length !== 1
-        || message.content[0].type !== 'output_text' || typeof message.content[0].text !== 'string') invalid();
-    result = JSON.parse(message.content[0].text);
+    const data=await response.json();
+    const choice=data?.choices?.[0],message=choice?.message;
+    if(data.error||!Array.isArray(data.choices)||data.choices.length!==1||choice.finish_reason!=='stop'||
+      message?.role!=='assistant'||message.refusal||message.tool_calls?.length||typeof message.content!=='string')invalid();
+    result=JSON.parse(message.content);
   } catch {
     throw new Error('Investigation response incomplete, refused or malformed.');
   }

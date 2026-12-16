@@ -12,14 +12,16 @@ export class Dispatch {
   secret:string;
   fetchImpl:typeof fetch;
   timer?:NodeJS.Timeout;
+  readonly maritime:boolean;
   busy=false;
   policy:ReturnType<typeof budgetPolicy>;
   constructor(pool:Pool,runner:Runner,env:NodeJS.ProcessEnv,fetchImpl=fetch) {
     this.policy=budgetPolicy(env.CLEO_REVIEW_BUDGET_MICROS);
     this.pool=pool;this.runner=runner;this.fetchImpl=fetchImpl;
+    this.maritime=env.CLEO_REVIEW_EXECUTOR==='maritime';
     this.key=env.TRIGGER_SECRET_KEY||'';
     this.secret=env.CLEO_TASK_SECRET||'';
-    if (!this.key||this.secret.length<32) throw Error('Review task credentials required.');
+    if (!this.maritime&&(!this.key||this.secret.length<32)) throw Error('Review task credentials required.');
   }
   start(){
     this.timer=setInterval(()=>void this.tick().catch(()=>console.warn('Review dispatcher deferred.')),6000);
@@ -60,6 +62,12 @@ export class Dispatch {
     } finally {this.busy=false;}
   }
   async schedule(id:string,lease:string){
+    if(this.maritime){
+      // Dispatch has already reserved a concurrency slot and budget in PostgreSQL.
+      // Keep polling while long jobs run. A worker restart reclaims expired leases.
+      void this.runner.run(id,lease).catch(()=>console.warn('Maritime review deferred.'));
+      return;
+    }
     try{
       const data={payload:{id,lease},options:{idempotencyKey:'review-'+lease}};
       const r=await this.fetchImpl('https://api.trigger.dev/api/v1/tasks/cleo-review/trigger',{
@@ -74,7 +82,7 @@ export class Dispatch {
     }
   }
   async handle(req:IncomingMessage,res:ServerResponse,url:URL){
-    if (url.pathname!=='/internal/review') return false;
+    if (url.pathname!=='/internal/review'||this.maritime) return false;
     const reject=()=>{res.writeHead(403);res.end();return true;};
     if(req.method!=='POST')return reject();
     let raw='';

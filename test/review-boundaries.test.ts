@@ -74,12 +74,26 @@ test('verified channel identity scopes review tools and source references across
   const review=Object.assign(Object.create(Review.prototype) as Review,{
     db,handle:async()=>false,
   });
-  const base=await serve(t,createApp(workflow,undefined,undefined,review));
+  const identitySecret=randomUUID();
+  const base=await serve(t,createApp(workflow,undefined,undefined,review,identitySecret));
   for(const [path,method] of [['/intake','GET'],['/intake/approve','POST'],['/intake/handoff','GET']]){
     assert.equal((await fetch(base+path,{method})).status,404);
   }
   const ownerPhone='+12025550123';
   const owner=workflow.ownerForSender(ownerPhone);
+  const signed=async(path:string,data:unknown,secret:string=identitySecret)=>{
+    const body=JSON.stringify(data),stamp=String(Date.now());
+    return fetch(base+path,{method:'POST',body,headers:{'content-type':'application/json','x-keiki-timestamp':stamp,
+      'x-keiki-signature':'sha256='+createHmac('sha256',secret).update(stamp+'.'+body).digest('hex')}});
+  };
+  const sender={channel:'photon',teamId:identity.line,addressing:{isDm:true},userId:ownerPhone};
+  const who={agent:{id:identity.agentId},sender};
+  assert.equal((await signed('/meeting/identity',who,'incorrect')).status,401);
+  assert.equal((await (await signed('/meeting/identity',who)).json()).userId,owner);
+  const direct={input:{},context:{agentId:identity.agentId,phone:ownerPhone,
+    channel:{channel:'imessage',provider:'photon',teamId:identity.line,userId:ownerPhone,isDirect:true}}};
+  assert.equal((await signed('/tools/list_review_skills',direct)).status,200);
+  assert.equal((await signed('/tools/list_review_skills',direct,'incorrect')).status,401);
   const first=await db.create(owner,'First offer','a',false);
   const other=await db.create(owner,'Unrelated offer','b',false);
   const file=randomUUID(), page=randomUUID();
@@ -178,4 +192,13 @@ test('replayed and superseded callbacks cannot publish obsolete findings, unread
   assert.ok('findings' in results);
   assert.deepEqual(results.findings,[]);
   assert.equal((await db.pool.query("SELECT COUNT(*)::int AS n FROM cr_jobs WHERE state='done' AND kind='verify'")).rows[0].n,0);
+});
+
+test('Maritime executes the same reserved job without a Trigger development key or external callback',async()=>{
+  const id=randomUUID(),lease=randomUUID(),calls:string[][]=[];
+  const dispatch=new Dispatch({} as Pool,{run:async(...a:string[])=>{calls.push(a);}} as unknown as Runner,
+    {CLEO_REVIEW_EXECUTOR:'maritime'},async()=>{throw Error('Network requests forbidden');});
+  await dispatch.schedule(id,lease);
+  assert.deepEqual(calls,[[id,lease]]);
+  assert.equal(await dispatch.handle({} as any,{} as any,new URL('https://test.invalid/internal/review')),false);
 });

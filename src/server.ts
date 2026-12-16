@@ -7,7 +7,8 @@ import { createServer, type IncomingMessage } from 'node:http';
 import { DocumentError } from './docx.ts';
 import { Workflow, equalSecret, type ToolRequest } from './workflow.ts';
 import { LegalSkillLibrary } from './legal-skills.ts';
-import type { MeetingRoutes } from './meeting-routes.ts';
+import { authenticateKeikiTool,type MeetingRoutes } from './meeting-routes.ts';
+import { verifyKeikiMeetingIdentity } from './meeting-keiki.ts';
 import { serveLanding } from './landing.ts';
 
 async function readJson(request: IncomingMessage): Promise<{body: ToolRequest; raw: string}> {
@@ -21,7 +22,8 @@ async function readJson(request: IncomingMessage): Promise<{body: ToolRequest; r
   catch { throw new DocumentError('Send valid JSON.'); }
 }
 
-export function createApp(workflow: Workflow, skills = new LegalSkillLibrary(), meetings?: MeetingRoutes, review?: Review) {
+export function createApp(workflow: Workflow, skills = new LegalSkillLibrary(), meetings?: MeetingRoutes, review?: Review, identitySecret?:string) {
+  const identity=identitySecret&&workflow.config.keikiIdentity?{...workflow.config.keikiIdentity,secret:identitySecret}:undefined;
   const reviewTools = new Set(['/tools/open_review', '/tools/review_invitation', '/tools/approve_review_action', '/tools/revoke_handoff', '/tools/review_uploads', '/tools/review_status', '/tools/review_findings', '/tools/review_evidence', '/tools/review_answer', '/tools/review_updates', '/tools/prepare_handoff', '/tools/rebuild_review_memory', '/tools/lawyer_questions', '/tools/draft_lawyer_reply']);
   const server = createServer(async (request, response) => {
     response.setHeader('Cache-Control', 'no-store');
@@ -32,6 +34,15 @@ export function createApp(workflow: Workflow, skills = new LegalSkillLibrary(), 
     try {
       const url = new URL(request.url ?? '/', workflow.config.publicUrl);
       if (request.method === 'GET' && url.pathname === '/health') return json(200, { ok: true, service: 'cleo-redlines', revision: process.env.CLEO_BUILD_SHA ?? 'development' });
+      if (!meetings&&identity&&request.method==='POST'&&url.pathname==='/meeting/identity'){
+        const {raw}=await readJson(request);
+        try{
+          const verified=verifyKeikiMeetingIdentity({...identity,rawBody:raw,
+            timestamp:String(request.headers['x-keiki-timestamp']??''),signature:String(request.headers['x-keiki-signature']??''),
+            resolveOwner:phone=>/^\+[1-9]\d{7,14}$/.test(phone)?workflow.ownerForSender(phone):undefined});
+          return json(200,{userId:verified.owner,role:'owner',scopes:['cleo:contracts'],ttlSeconds:0});
+        }catch{return json(401,{error:'Unverified identity.'});}
+      }
       if (review && await review.handle(request,response,url)) return;
       if (await serveLanding(request, response, url)) return;
       if (meetings && await meetings.handle(request, response, url)) return;
@@ -51,7 +62,7 @@ export function createApp(workflow: Workflow, skills = new LegalSkillLibrary(), 
       if (request.method !== 'POST' || !reviewTools.has(url.pathname) && !['/tools/join_meeting','/tools/meeting_status','/tools/meeting_control','/tools/remember_contract_context', '/tools/recall_contract_context', '/tools/read_contract', '/tools/read_contract_page', '/tools/redline_contract', '/tools/create_legal_draft', '/tools/list_review_skills', '/tools/get_review_skill'].includes(url.pathname)) return json(404, { error: 'Not found.' });
       const supplied = request.headers['x-orchid-api-key'];
       const legacyAuthenticated = typeof supplied === 'string' && equalSecret(supplied, workflow.config.webhookKey);
-      const signedCandidate = supplied === undefined && meetings && typeof request.headers['x-keiki-signature'] === 'string' && typeof request.headers['x-keiki-timestamp'] === 'string';
+      const signedCandidate = supplied === undefined && (meetings||identity) && typeof request.headers['x-keiki-signature'] === 'string' && typeof request.headers['x-keiki-timestamp'] === 'string';
       const denied = () => {
         // Keyed fingerprint allows an operator to diagnose a mismatched credential without recording it.
         const diagnostic = JSON.stringify({ event: 'webhook_auth_denied', time: new Date().toISOString(), headerPresent: typeof supplied === 'string', credentialLength: typeof supplied === 'string' ? supplied.length : 0,
@@ -64,7 +75,8 @@ export function createApp(workflow: Workflow, skills = new LegalSkillLibrary(), 
       if (!legacyAuthenticated && !signedCandidate) return denied();
       if (!request.headers['content-type']?.startsWith('application/json')) return json(415, { error: 'Use application/json.' });
       const {body,raw} = await readJson(request);
-      if (!legacyAuthenticated && !meetings?.authenticateTool(raw,request,body)) return denied();
+      if (!legacyAuthenticated && !(meetings?meetings.authenticateTool(raw,request,body):
+        identity&&authenticateKeikiTool(raw,request,body,identity,workflow)))return denied();
       try { await workflow.registerSender(body); }
       catch (error) {
         const context = body?.context;

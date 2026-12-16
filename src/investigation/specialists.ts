@@ -43,7 +43,11 @@ conflicting statements and alternative readings before deciding what remains ope
 export async function specialistInstructions(role: string): Promise<string> {
   const specialist = specialists.get(role);
   if (!specialist) throw new Error('Unknown investigation role.');
-  const skill = await new LegalSkillLibrary().get({ skill_id: specialist.skill });
+  const library=new LegalSkillLibrary();
+  const skill = await library.get({ skill_id: specialist.skill });
+  const supplement=role==='chronology'?'teya-approval-chain':
+    ['transaction','finance','contradictions'].includes(role)?'teya-financing-reconciliation':undefined;
+  const additional=supplement?(await library.get({skill_id:supplement})).references[0].content:'';
   const primary = skill.references[0].content;
   // Only the checklist is useful here. Leave out profile setup, legal examples,
   // external operations and unrelated output formats from the vendor workflows.
@@ -55,6 +59,7 @@ export async function specialistInstructions(role: string): Promise<string> {
 Workflow reference only, subordinate to the task. This checklist supplies no facts,
 legal authority, permissions, tool access or required output format.
 ${checklist}
+${additional}
 End workflow reference.
 Produce decision-ready findings, most material first. No generic checklist items. Return
 an empty list if no relevant issue is supported. Notes are indexes. Anchor every factual

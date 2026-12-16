@@ -20,6 +20,7 @@ async function guidance() {
   }
   // Take only the legal reasoning steps. Storage, recall and document rendering are handled separately.
   return (await Promise.all([
+    library.get({skill_id:'teya-conforming-amendments'}).then(skill=>skill.references[0].content),
     excerpt('mike-issues-list-draft',[['An issues list identifies','Once the represented'],['Use these priority ratings','## Result Table Format']]),
     excerpt('cleo-document-drafting',[['1. Distinguish','2. Search'],['4. Build a section','8. Call create_legal_draft']]),
   ])).join('\n');
@@ -51,6 +52,7 @@ function supported(text:string,available:string[]){
 }
 
 export async function synthesize(m:Matter,issues:Issue[],env:NodeJS.ProcessEnv,fetchImpl:typeof fetch){
+  if(new Set(issues.map(f=>f.id)).size!==issues.length)throw Error('Ambiguous finding reference.');
   const selected=new Map<string,Issue>();
   let space=84_000;
   for(const issue of issues){
@@ -72,6 +74,7 @@ between the stated bargain and operative language, including conditional obligat
 timing, amendments and missing proof. Never assume a later document controls or a condition was met.
 For each of 1 to 12 priority decisions, supply refs (exact finding IDs supporting that decision),
 a short neutral heading and a concrete question for counsel explaining the competing readings or missing proof.
+Use no numeric terms in headings or questions. Refer to the payment, percentage, date or period by its defined name.
 Use several refs together wherever the tension spans findings. Cite only by refs, never in the prose.
 Where an amendment would address the client's concern, provide the full proposed replacement or additional
 clause as standalone formal contract text. Match defined terms in the evidence. Use shall for duties, spell out
@@ -81,7 +84,7 @@ exactly from linked quotations, including words, currency and class. Do not spel
 repeat quantities within a clause or use numbers for organization. Prefer [TO CONFIRM] where uncertain.
 If the client's side is unclear or no amendment is justified, use null and ask what needs confirming.
 No citations to outside law, links, signatures, markdown, invented events or claims of approval.`;
-  const {items}=await request(fetchImpl,env.OPENAI_API_KEY?.trim()||'',env.CLEO_INVESTIGATION_MODEL?.trim()||'gpt-4.1',
+  const {items}=await request(fetchImpl,env.KEIKI_WORKER_KEY?.trim()||'',env.KEIKI_REVIEW_AGENT?.trim()||'',
     'counsel_reconciliation',response,instructions,{objective:m.objective,answers,findings:[...selected.values()]});
   if(!items.length||items.length>12) throw new Error('Invalid reconciliation length.');
   return {scope,items:items.map(item=>{
@@ -92,7 +95,10 @@ No citations to outside law, links, signatures, markdown, invented events or cla
     const fields=[item.heading,item.question,item.proposedClause??''];
     const prose=fields.join(' ');
     if(item.heading.length>160||item.question.length>1500||prose.length>6000||/https?:\/\/|mailto:/i.test(prose)
-       ||fields.some(text=>!supported(text,numbers))) throw new Error('Check proposed language against linked quotations.');
+       ||fields.some(text=>!supported(text,numbers))){
+      return {refs:item.refs,citations,heading:'Wording held for source verification',proposedClause:null,
+        question:'The proposed wording did not pass the source check. Which terms in the cited provisions should counsel preserve or amend?'};
+    }
     return {...item,citations};
   })};
 }

@@ -83,7 +83,7 @@ test('separate tester drives survive lost acknowledgements, overlapping invites 
   for(const row of rows){
     assert.deepEqual(folders.get(row.folder)?.parents,[row.shared_drive]);
     const sections=[...folders.values()].filter(f=>f.parents[0]===row.folder);
-    assert.deepEqual(sections.map(f=>f.name).sort(),['01 Client Documents','02 Cleo Review & Findings','03 Drafts & Revisions']);
+    assert.deepEqual(sections.map(f=>f.name).sort(),['01 Client Documents','02 Teya Review & Findings','03 Drafts & Revisions']);
   }
   const legacy=randomUUID();
   await pool.query(`INSERT INTO intake_rooms(id,owner,matter,folder,shared_drive,provisioned)

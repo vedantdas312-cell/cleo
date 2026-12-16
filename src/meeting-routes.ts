@@ -21,17 +21,7 @@ export class MeetingRoutes {
     this.transport = transport; this.workflow = workflow; this.identity = identity;
   }
   authenticateTool(raw: string, request: IncomingMessage, body: ToolRequest) {
-    // Same documented signing algorithm as the identity callback. The unique
-    // configured agent secret authenticates the sender; ChannelEnvelope is
-    // platform-stamped, outside the model's input object.
-    const timestamp = request.headers['x-keiki-timestamp'], signature = request.headers['x-keiki-signature'];
-    if (!this.identity.agentId || !this.identity.line || this.identity.secret.length < 32 || typeof timestamp !== 'string' ||
-      typeof signature !== 'string' || !/^\d+$/.test(timestamp) || !/^sha256=[a-f0-9]{64}$/.test(signature)) return false;
-    const instant = Number(timestamp) < 1e12 ? Number(timestamp) * 1000 : Number(timestamp);
-    if (!Number.isFinite(instant) || Math.abs(Date.now() - instant) > 300000) return false;
-    const expected = createHmac('sha256', this.identity.secret).update(timestamp + '.' + raw).digest();
-    if (!timingSafeEqual(expected, Buffer.from(signature.slice(7), 'hex'))) return false;
-    try { verifiedKeikiSender(body,this.identity); this.workflow.owner(body); return true; } catch { return false; }
+    return authenticateKeikiTool(raw,request,body,this.identity,this.workflow);
   }
   async handle(request: IncomingMessage, response: ServerResponse, url: URL): Promise<boolean> {
     if (!url.pathname.startsWith('/meeting/')) return false;
@@ -168,4 +158,20 @@ export class MeetingRoutes {
     if (input.session_id !== undefined && input.session_id !== session.sessionId) throw new DocumentError('This meeting is not the current owner session.');
     return this.transport.status(session);
   }
+}
+
+
+export function authenticateKeikiTool(raw:string,request:IncomingMessage,body:ToolRequest,
+  identity:{secret:string;agentId:string;line:string},workflow:Workflow){
+    // Same documented signing algorithm as the identity callback. The unique
+    // configured agent secret authenticates the sender; ChannelEnvelope is
+    // platform-stamped, outside the model's input object.
+    const timestamp = request.headers['x-keiki-timestamp'], signature = request.headers['x-keiki-signature'];
+    if (!identity.agentId || !identity.line || identity.secret.length < 32 || typeof timestamp !== 'string' ||
+      typeof signature !== 'string' || !/^\d+$/.test(timestamp) || !/^sha256=[a-f0-9]{64}$/.test(signature)) return false;
+    const instant = Number(timestamp) < 1e12 ? Number(timestamp) * 1000 : Number(timestamp);
+    if (!Number.isFinite(instant) || Math.abs(Date.now() - instant) > 300000) return false;
+    const expected = createHmac('sha256', identity.secret).update(timestamp + '.' + raw).digest();
+    if (!timingSafeEqual(expected, Buffer.from(signature.slice(7), 'hex'))) return false;
+    try { verifiedKeikiSender(body,identity); workflow.owner(body); return true; } catch { return false; }
 }

@@ -30,27 +30,26 @@ const supported = {
 
 function fixture(...replies: unknown[]) {
   const calls: {
-    model: string; input: string; instructions: string; store: boolean;
+    model: string; input: string; instructions: string;
     text: { format: { type: string; name: string; strict: boolean; schema: { additionalProperties: boolean } } };
   }[] = [];
   const fetchImpl: typeof fetch = async (url, init) => {
-    assert.equal(url, 'https://api.openai.com/v1/responses');
+    assert.equal(url, 'https://onkeiki.com/api/v1/openai/chat/completions');
     assert.equal(init?.redirect, 'error');
     assert.equal(init?.method, 'POST');
     const body = JSON.parse(String(init?.body));
-    calls.push(body);
+    assert.equal(body.tool_choice,'none');
+    assert.equal(body.messages.length,2);
+    assert.deepEqual(body.messages.map((m:{role:string})=>m.role),['system','user']);
+    calls.push({...body,input:body.messages[1].content,instructions:body.messages[0].content,
+      text:{format:{...body.response_format.json_schema,type:body.response_format.type}}});
     if (!replies.length) throw new Error('Unexpected request');
     const reply = replies.shift();
     if (reply instanceof Response) return reply;
-    return Response.json({
-      status: 'completed', output: [
-        { type: 'reasoning' },
-        { type: 'message', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text: JSON.stringify(reply) }] },
-      ],
-    });
+    return Response.json({choices:[{finish_reason:'stop',message:{role:'assistant',content:JSON.stringify(reply)}}]});
   };
   const investigator = new Investigator({
-    OPENAI_API_KEY: 'synthetic', CLEO_INVESTIGATION_MODEL: 'reader', CLEO_VERIFICATION_MODEL: 'challenger',
+    KEIKI_WORKER_KEY:'synthetic', KEIKI_PAGE_AGENT:'reader', KEIKI_REVIEW_AGENT:'challenger',
   }, fetchImpl);
   return { investigator, calls };
 }
@@ -64,9 +63,9 @@ test('complete notes in source order, untrusted evidence isolated, stateless str
   const result = await investigator.verify({ objective, finding: candidate, pages });
   assert.deepEqual(result, { ...finding, verified: true });
   assert.equal(candidate.verified, false);
-  assert.deepEqual(calls.map(call => call.model), ['reader', 'reader', 'challenger', 'challenger']);
+  assert.deepEqual(calls.map(call => call.model), ['reader', 'challenger', 'challenger', 'challenger']);
   for (const call of calls) {
-    assert.equal(call.store, false);
+    assert.ok(!('store' in call));
     assert.equal(call.text.format.type, 'json_schema');
     assert.equal(call.text.format.strict, true);
     assert.equal(call.text.format.schema.additionalProperties, false);
@@ -101,7 +100,10 @@ test('role is allowlisted and only exact note excerpts can support a specialist 
   const { investigator, calls } = fixture(...Array(5).fill({ findings: [] }));
   for (const role of ['finance', 'IP', 'transaction', 'contradictions', 'chronology']) {
     assert.deepEqual(await investigator.analyze({ ...analysis, role }), []);
-    assert.ok(calls.at(-1)?.instructions.includes('You are the ' + role + ' reviewer.'));
+    const prompt=calls.at(-1)!.instructions;
+    assert.ok(prompt.includes('You are the ' + role + ' reviewer.'));
+    if(role==='chronology')assert.match(prompt,/Corporate approval and execution checks/);
+    if(role==='finance')assert.match(prompt,/Financing terms and closing documents/);
   }
   await assert.rejects(investigator.analyze({ ...analysis, role: injection }), /Unknown investigation role/);
   assert.equal(calls.length, 5);
@@ -159,11 +161,12 @@ test('both independent citations and reconciliation coverage are checked against
 
 test('no credentials, refusals, malformed, incomplete or failed requests never return partial notes or leak details', async () => {
   await assert.rejects(new Investigator({}, async () => { throw new Error('Unexpected request'); })
-    .review({ objective, pages }), /OPENAI_API_KEY/);
+    .review({ objective, pages }), /Keiki worker/);
   for (const response of [
     new Response('private details', { status: 429 }),
     new Response('private details'),
-    Response.json({ status: 'incomplete', output: [] }),
+    Response.json({choices:[{finish_reason:'length',message:{role:'assistant',content:'{}'}}]}),
+    Response.json({choices:[{finish_reason:'stop',message:{role:'assistant',refusal:'private details',content:'{}'}}]}),
     Response.json({ status: 'completed', output: [{ type: 'message', role: 'assistant', status: 'completed',
       content: [{ type: 'refusal', refusal: 'private details' }] }] }),
   ]) {

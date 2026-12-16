@@ -12,7 +12,7 @@ const reviewEnv = {
   INTAKE_DRIVE_OAUTH_JSON:JSON.stringify({email:'owner@workspace.invalid',client_id:'ci',client_secret:'ci',refresh_token:'ci'}),
   INTAKE_SECRET:randomBytes(32).toString('hex'), CLEO_TASK_SECRET:randomBytes(32).toString('hex'),
   INTAKE_SCAN_URL:'https://scan.invalid', INTAKE_SCAN_TOKEN:'ci',
-  OPENAI_API_KEY:'ci', KEIKI_NOTICE_API_KEY:'ci', TRIGGER_SECRET_KEY:'ci',
+  KEIKI_WORKER_KEY:'ci', KEIKI_PAGE_AGENT:'pages', KEIKI_REVIEW_AGENT:'legal', KEIKI_NOTICE_API_KEY:'ci', TRIGGER_SECRET_KEY:'ci',
 };
 const environment = {
   ...process.env, ...reviewEnv,

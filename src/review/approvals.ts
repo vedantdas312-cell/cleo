@@ -10,7 +10,7 @@ type Payload=Record<string,unknown>;
 // The card is a static Keiki policy over two literal arguments. Validate every
 // visible character at preflight AND at execution against the stored proposal.
 export async function propose(db:Ledger,m:Matter,kind:Decision,title:string,details:string,data:Payload={}){
-  if(!details||details.length>8000||title.length>180||/[\u0000-\u0008\u000b-\u001f\u202a-\u202e\u2066-\u2069]/u.test(details))
+  if(!details||details.length>8000||!title||title.length>180||/[\p{Cc}\p{Cf}]/u.test(title)||/[\u0000-\u0008\u000b-\u001f\u202a-\u202e\u2066-\u2069]/u.test(details))
     throw new DocumentError('Approval cannot display the full details. No action was taken.');
   const id=randomUUID();
   await db.tx(async q=>{

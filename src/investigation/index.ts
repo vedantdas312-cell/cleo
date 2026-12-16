@@ -93,9 +93,9 @@ export class Investigator {
   private readonly fetchImpl: typeof fetch;
 
   constructor(env: NodeJS.ProcessEnv, fetchImpl: typeof fetch = fetch) {
-    this.#apiKey = env.OPENAI_API_KEY?.trim() || '';
-    this.model = env.CLEO_INVESTIGATION_MODEL?.trim() || 'gpt-4.1';
-    this.verifier = env.CLEO_VERIFICATION_MODEL?.trim() || this.model;
+    this.#apiKey = env.KEIKI_WORKER_KEY?.trim() || '';
+    this.model = env.KEIKI_PAGE_AGENT?.trim() || '';
+    this.verifier = env.KEIKI_REVIEW_AGENT?.trim() || '';
     this.fetchImpl = fetchImpl;
   }
 
@@ -124,7 +124,7 @@ export class Investigator {
     if (index.size !== notes.length || notes.some(item => !item.pageId.trim() || !item.quotes.length)) {
       throw new Error('Incomplete or ambiguous investigation notes.');
     }
-    const { findings } = await request(this.fetchImpl, this.#apiKey, this.model, 'specialist_findings',
+    const { findings } = await request(this.fetchImpl, this.#apiKey, this.verifier, 'specialist_findings',
       record({ findings: list(report) }), instructions + '\n' + calculationInstructions, { objective, notes, answers });
     return findings.map(item => {
       if(!grounded(item.sources,index))return {
@@ -167,9 +167,16 @@ export class Investigator {
       item.pageId !== candidate.sources[i].pageId || item.quote !== candidate.sources[i].quote)) {
       throw new Error('Incomplete investigation citation check.');
     }
-    const covered = candidate.sources.every(source => corroboration.some(ref => ref.pageId === source.pageId));
+    const corroborates=(ref:Finding['sources'][number],source:Finding['sources'][number])=>
+      ref.pageId===source.pageId&&ref.quote.includes(source.quote);
+    const covered = candidate.sources.every(source => corroboration.some(ref => corroborates(ref,source)));
     const computed = candidate.consequence.includes('\n#1 ');
-    const independentlyCalculated = blind.observations.some(item => item.calculations.length > 0);
+    // Require the same operands, operator and result with unit, backed by an
+    // independently quoted source. Unrelated arithmetic on this page is insufficient.
+    const steps=(text:string)=>[...text.matchAll(/^#\d+ .+?  (.+)$/gm)].map(x=>x[1]);
+    const independentlyCalculated = computed&&steps(candidate.consequence).length>0&&steps(candidate.consequence).every(step=>
+      observations.some(item=>item.sources.some(ref=>candidate.sources.some(s=>corroborates(ref,s)))&&
+        steps(item.conclusion).includes(step)));
     const mathChecked = computed
       ? result.arithmetic === 'correct' && independentlyCalculated
       : result.arithmetic === 'none' || result.arithmetic === 'correct';

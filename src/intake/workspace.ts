@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { ensure, transaction } from './access.ts';
 import type { Vault } from './storage.ts';
 
-const sections = { client:'01 Client Documents', review:'02 Cleo Review & Findings', draft:'03 Drafts & Revisions' };
+const sections = { client:'01 Client Documents', review:'02 Teya Review & Findings', draft:'03 Drafts & Revisions' };
 
 // An existing Drive can predate the section folders. Initialize the new
 // folders on first write for these rooms.
@@ -64,7 +64,7 @@ export async function provision(pool: Pool, vault: Vault, owner: string, matter:
       WHERE id=$1 AND owner=$2 AND matter=$3 AND folder=$4 AND shared_drive=$5 FOR UPDATE`,
       [room.id,owner,matter,room.folder,sharedDrive]);
     ensure(current,503);
-    await vault.folder(sharedDrive,room.folder,!current.provisioned,undefined,'Cleo matter '+matter.slice(0,8));
+    await vault.folder(sharedDrive,room.folder,!current.provisioned,undefined,'Teya matter '+matter.slice(0,8));
     const {rows:children} = await db.query('SELECT * FROM intake_sections WHERE room=$1',[room.id]);
     ensure(children.length===Object.keys(sections).length,503);
     for (const child of children) {

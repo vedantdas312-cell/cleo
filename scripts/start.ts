@@ -76,7 +76,9 @@ let review: import('../src/review/index.ts').Review | undefined;
 if (process.env.CLEO_REVIEW_ENABLED==='true') {
   if (!(store instanceof PostgresStore) || !config.keikiIdentity) throw Error('Review needs PostgreSQL and verified Keiki identity.');
   for(const name of ['INTAKE_DRIVE_OAUTH_JSON','INTAKE_DRIVE_ADMINS','INTAKE_SECRET',
-    'OPENAI_API_KEY','KEIKI_NOTICE_API_KEY']) required(name);
+    'KEIKI_WORKER_KEY','KEIKI_PAGE_AGENT','KEIKI_REVIEW_AGENT','KEIKI_NOTICE_API_KEY']) required(name);
+  if(new Set([config.keikiIdentity.agentId,process.env.KEIKI_PAGE_AGENT,process.env.KEIKI_REVIEW_AGENT]).size!==3)
+    throw Error('Use independent conversation, page and legal agents.');
   if(process.env.INTAKE_SCAN_MODE!=='clamav'){
     required('INTAKE_SCAN_URL');
     required('INTAKE_SCAN_TOKEN');
@@ -85,7 +87,7 @@ if (process.env.CLEO_REVIEW_ENABLED==='true') {
   review=new Review(store,config.keikiIdentity,process.env);
   await review.start();
 }
-const server = createApp(workflow,undefined,meetings,review);
+const server = createApp(workflow,undefined,meetings,review,process.env.KEIKI_IDENTITY_SECRET);
 server.listen(port, process.env.CLEO_LOCAL_DB ? '127.0.0.1' : '0.0.0.0', () => console.log(`Cleo backend listening on port ${port}.`));
 let stopping = false;
 async function shutdown() {

@@ -1,5 +1,5 @@
 {
-  "description": "Cleo contract reading, precise redlines, Google Docs export when connected, private matter context and legal references.",
+  "description": "Teya contract reading, precise redlines, Google Docs export when connected, private matter context and legal references.",
   "transport": {
     "method": "POST",
     "authenticationHeader": "x-orchid-api-key",
@@ -143,7 +143,7 @@
     {
       "name": "get_review_skill",
       "path": "/tools/get_review_skill",
-      "description": "Load one allowlisted workflow and its references, provenance and mandatory Cleo boundaries. No execution, installation or external access.",
+      "description": "Load one allowlisted workflow and its references, provenance and mandatory Teya boundaries. No execution, installation or external access.",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -305,7 +305,7 @@
     {
       "name": "join_meeting",
       "path": "/tools/join_meeting",
-      "description": "Join quietly after a fresh authenticated direct owner invitation with a Google Meet link, expressed naturally. Use the provider message ID as request_id; the server binds platform identity and exact message. Choose the current imported source_id and an explicit saved output_id when known; one unambiguous saved review can be resolved automatically. Clarify ambiguous contracts or review versions. After an accepted join with attendance pending, reply only: \"Joining, give me a min.\" Confirm being in the room only after attendance is confirmed. Explain an actual failure or uncertain outcome briefly instead of using the pending acknowledgement. Keep permissions and presentation diagnostics internal unless asked or they block the requested action. Do not append command instructions. Pending is not joined. Joining grants neither speaking nor sharing. Reuse the same request_id after uncertain outcomes. For a newly drafted document, supply draft_id from create_legal_draft instead of source_id; omit output_id. When the user says to hop on a call, use the draft being discussed and their direct Meet invitation; ask only for a missing Meet link or an ambiguous document choice. No re-upload or Google Docs copy is needed. Cleo shares the saved draft and explains one passage at a time, waiting for questions.",
+      "description": "Join quietly after a fresh authenticated direct owner invitation with a Google Meet link, expressed naturally. Use the provider message ID as request_id; the server binds platform identity and exact message. Choose the current imported source_id and an explicit saved output_id when known; one unambiguous saved review can be resolved automatically. Clarify ambiguous contracts or review versions. After an accepted join with attendance pending, reply only: \"Joining, give me a min.\" Confirm being in the room only after attendance is confirmed. Explain an actual failure or uncertain outcome briefly instead of using the pending acknowledgement. Keep permissions and presentation diagnostics internal unless asked or they block the requested action. Do not append command instructions. Pending is not joined. Joining grants neither speaking nor sharing. Reuse the same request_id after uncertain outcomes. For a newly drafted document, supply draft_id from create_legal_draft instead of source_id; omit output_id. When the user says to hop on a call, use the draft being discussed and their direct Meet invitation; ask only for a missing Meet link or an ambiguous document choice. No re-upload or Google Docs copy is needed. Teya shares the saved draft and explains one passage at a time, waiting for questions.",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -356,7 +356,7 @@
     {
       "name": "meeting_control",
       "path": "/tools/meeting_control",
-      "description": "Call FIRST for every owner iMessage during an active meeting, including private steering and questions. Interprets the actual platform-authenticated message naturally; accepts no model-written command text. Supports combined requests, takeover/handoff, share/stop/navigation and private reminders. No fixed phrases, codes or hashtags. iMessage answers stay private unless the owner explicitly requests public speech. Spoken questions are public unless private advice is explicitly requested. Any attendee may address Cleo and control public speech/sharing; private advice stays with the authenticated owner. Ordinary guidance affects the next natural sentence boundary when ready, without interrupting current speech; text questions receive private answers from the live meeting context; stop interrupts immediately. Report actual status and failures, never infer heard audio or visible content from permission alone.",
+      "description": "Call FIRST for every owner iMessage during an active meeting, including private steering and questions. Interprets the actual platform-authenticated message naturally; accepts no model-written command text. Supports combined requests, takeover/handoff, share/stop/navigation and private reminders. No fixed phrases, codes or hashtags. iMessage answers stay private unless the owner explicitly requests public speech. Spoken questions are public unless private advice is explicitly requested. Any attendee may address Teya and control public speech/sharing; private advice stays with the authenticated owner. Ordinary guidance affects the next natural sentence boundary when ready, without interrupting current speech; text questions receive private answers from the live meeting context; stop interrupts immediately. Report actual status and failures, never infer heard audio or visible content from permission alone.",
       "input_schema": {
         "type": "object",
         "properties": {},

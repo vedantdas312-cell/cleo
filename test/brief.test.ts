@@ -20,10 +20,9 @@ const issue:Finding={title:'Approval condition',priority:'high',consequence:'The
 const second:Finding={...issue,title:'Possible waiver',priority:'medium',sources:[{pageId:other.id,quote:other.content}]};
 const proposal={refs:['F1','F2'],heading:'Approval and waiver',question:'Does the signed amendment dispense with approval?',
   proposedClause:'Upon delivery, the Company shall issue 30 shares.'};
-const env={OPENAI_API_KEY:'synthetic'};
+const env={KEIKI_WORKER_KEY:'synthetic',KEIKI_REVIEW_AGENT:'review'};
 function response(item=proposal){
-  return Response.json({status:'completed',output:[{type:'message',role:'assistant',status:'completed',
-    content:[{type:'output_text',text:JSON.stringify({items:[item]})}]}]});
+  return Response.json({choices:[{finish_reason:'stop',message:{role:'assistant',content:JSON.stringify({items:[item]})}}]});
 }
 function database(findings=[issue,second],validReads=2){
   return {async query(sql:string,params:unknown[]){
@@ -49,7 +48,11 @@ test('reconciliation uses approved legal references and creates three dated, sou
     requestBody=JSON.parse(String(init?.body));
     return response();
   });
-  assert.equal(requestBody.store,false);
+  assert.equal(requestBody.model,'review');
+  assert.equal(requestBody.tool_choice,'none');
+  requestBody.instructions=requestBody.messages[0].content;
+  requestBody.input=requestBody.messages[1].content;
+  assert.match(requestBody.instructions,/Drafting linked amendments and exceptions/);
   assert.match(requestBody.instructions,/mike-issues-list-draft/);
   assert.match(requestBody.instructions,/cleo-document-drafting/);
   assert.match(requestBody.instructions,/Verify party names/);
@@ -88,13 +91,16 @@ test('rejects stale reviews before reading sources or after a concurrent revisio
 
 test('rejects proposed provisions citing unknown findings or inventing amounts',async()=>{
   await assert.rejects(prepareBrief(database(),matter,env,async()=>response({...proposal,refs:['F7']})),/reference/);
-  await assert.rejects(prepareBrief(database(),matter,env,async()=>response({...proposal,proposedClause:'Issue 40 shares.'})),/quotations/);
+  const held=await prepareBrief(database(),matter,env,async()=>response({...proposal,proposedClause:'Issue 40 shares.'}));
+  assert.match(await body(held.documents[2].bytes),/RESERVED/);
+  for(const doc of held.documents)assert.doesNotMatch(await body(doc.bytes),/Issue 40 shares/);
 });
 
 test('a share count cannot substantiate a deadline, new currency, share class or second issuance',async()=>{
   for(const proposedClause of ['Issue 30 shares within 30 days.', 'Issue 30 shares within thirty days.',
     'Pay USD 30.', 'Issue 30 preferred shares.', 'Issue 30 shares and issue another 30 shares.', 'Issue thirty-five shares.']){
-    await assert.rejects(prepareBrief(database(),matter,env,async()=>response({...proposal,proposedClause})),/quotations/,proposedClause);
+    const held=await prepareBrief(database(),matter,env,async()=>response({...proposal,proposedClause}));
+    assert.match(await body(held.documents[2].bytes),/RESERVED/,proposedClause);
   }
 });
 
@@ -104,14 +110,15 @@ test('accepts sourced units and selects older answers that fit after a larger on
   const item={...proposal,refs:['F1'],proposedClause:'The Company shall deliver thirty (30) shares within 30 business days.'};
   let used:string[]=[];
   const result=await synthesize({...matter,answers},findings,env,async(_,init)=>{
-    used=JSON.parse(JSON.parse(String(init?.body)).input).answers;
+    used=JSON.parse(JSON.parse(String(init?.body)).messages[1].content).answers;
     return response(item);
   });
   assert.deepEqual(used,[answers[0],...answers.slice(2)]);
   assert.match(result.scope,/6 of 7 client responses/);
   assert.equal(result.items[0].proposedClause,item.proposedClause);
-  await assert.rejects(synthesize(matter,findings,env,async()=>response({...item,
-    proposedClause:'Deliver thirty (30) shares within 30 calendar days.'})),/quotations/);
+  const held=await synthesize(matter,findings,env,async()=>response({...item,
+    proposedClause:'Deliver thirty (30) shares within 30 calendar days.'}));
+  assert.equal(held.items[0].proposedClause,null);
 });
 
 test('unverified or unsupported findings stay out of proposed language and trigger no provider request',async()=>{

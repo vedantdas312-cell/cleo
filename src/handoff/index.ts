@@ -68,7 +68,7 @@ export class Coordinator {
     if(!r?.brief||!address(r.email)||r.email===card.email||r.email===this.mail.inbox)return;
     const url=link(r.folder);
     const privateText='For '+card.name+' only. Founder email '+r.email+'.\nSign in to Google Drive within 24 hours of approval.\n'+url+
-      '\n\nReply only to Cleo. To ask the founder a question, start the first line with “Ask founder: ” and end it with a question mark. Only that line is relayed. Use one question per message.\n\n'+(r.brief.length<=5800?r.brief:r.brief.slice(0,5700)+'\n[Excerpt. See the complete counsel memorandum in the Drive folder.]');
+      '\n\nReply only to Teya. To ask the founder a question, start the first line with “Ask founder: ” and end it with a question mark. Only that line is relayed. Use one question per message.\n\n'+(r.brief.length<=5800?r.brief:r.brief.slice(0,5700)+'\n[Excerpt. See the complete counsel memorandum in the Drive folder.]');
     return {room:r.room,email:r.email,revision:r.revision,privateText,details:'Share the entire Drive matter '+matter.slice(0,8)+' with Jesse Strauss ('+card.email+') as a viewer for 24 hours, including future uploads and all drafts. Downloaded copies cannot be recalled.\n\nIntroduction copied to '+r.email+'\n'+intro+'\n\nPrivate email to Jesse only\n'+privateText};
   }
   async authorize(owner:string,matter:string,details:string){
@@ -115,7 +115,7 @@ export class Coordinator {
   async questions(owner:string,matter:string){
     const {rows}=await this.db.pool.query(`SELECT l.id,l.question,l.answer IS NOT NULL AS drafted `+match+`
       JOIN cr_letters l ON l.access_id=h.id WHERE m.owner=$1 AND m.id=$2 AND l.kind='question'
-      AND NOT EXISTS(SELECT FROM cr_letters r WHERE r.access_id=h.id AND r.parent=l.parent AND r.kind='reply')
+      AND NOT EXISTS(SELECT FROM cr_letters r WHERE r.access_id=h.id AND r.parent=l.parent AND r.kind='reply' AND r.state<>'refused')
       AND `+active+` ORDER BY l.created`,[owner,matter]);
     return rows;
   }
@@ -169,7 +169,7 @@ export class Coordinator {
         await vault.folder(r.shared_drive,r.folder);
         const permission=await vault.share(r.folder,card.email,'reader',r.expires);
         await q.query('UPDATE drive_grants SET permission=$2 WHERE id=$1',[l.access_id,permission]);
-        mail={to:card.email,cc:l.email,subject:'Cleo introduction · '+l.access_id.slice(0,8),text:intro};
+        mail={to:card.email,cc:l.email,subject:'Teya introduction · '+l.access_id.slice(0,8),text:intro};
       }else if(l.kind==='brief'){
         ensure(l.brief,409);
         mail={to:card.email,subject:'Private founder review · '+l.access_id.slice(0,8),text:l.brief};

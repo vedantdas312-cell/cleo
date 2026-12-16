@@ -32,9 +32,8 @@ test('conditional ownership is computed from quoted figures and independently re
     { observations: [{ ...observations[0], calculations: [] }], gaps: [] }, decision,
     { observations, gaps: [] }, { ...decision, arithmetic: 'none' },
   ];
-  const investigator = new Investigator({ OPENAI_API_KEY: 'synthetic' }, async () => Response.json({
-    status: 'completed', output: [{ type: 'message', role: 'assistant', status: 'completed',
-      content: [{ type: 'output_text', text: JSON.stringify(answers.shift()) }] }],
+  const investigator = new Investigator({KEIKI_WORKER_KEY:'synthetic',KEIKI_REVIEW_AGENT:'review'},async()=>Response.json({
+    choices:[{finish_reason:'stop',message:{role:'assistant',content:JSON.stringify(answers.shift())}}],
   }));
   const objective = 'How would ownership change?';
   const [finding] = await investigator.analyze({ objective, role: 'finance', answers: [],
