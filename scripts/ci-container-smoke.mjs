@@ -7,8 +7,15 @@ const image = process.argv[2];
 assert.ok(image, 'Pass the locally built test image name.');
 const name = `cleo-ci-${randomBytes(6).toString('hex')}`;
 // Ephemeral test credentials only. No real account, provider or production DB.
+const reviewEnv = {
+  CLEO_REVIEW_ENABLED:'true', INTAKE_DRIVE_ADMINS:'owner@workspace.invalid',
+  INTAKE_DRIVE_OAUTH_JSON:JSON.stringify({email:'owner@workspace.invalid',client_id:'ci',client_secret:'ci',refresh_token:'ci'}),
+  INTAKE_SECRET:randomBytes(32).toString('hex'), CLEO_TASK_SECRET:randomBytes(32).toString('hex'),
+  INTAKE_SCAN_URL:'https://scan.invalid', INTAKE_SCAN_TOKEN:'ci',
+  OPENAI_API_KEY:'ci', KEIKI_NOTICE_API_KEY:'ci', TRIGGER_SECRET_KEY:'ci',
+};
 const environment = {
-  ...process.env,
+  ...process.env, ...reviewEnv,
   KEIKI_WEBHOOK_KEY: randomBytes(32).toString('hex'),
   DOWNLOAD_SIGNING_SECRET: randomBytes(32).toString('hex'),
   KEIKI_AGENT_ID: 'ci-agent',
@@ -17,7 +24,7 @@ const environment = {
   PUBLIC_URL: 'https://cleo-ci.invalid',
   PORT: '18789',
 };
-const keys = ['KEIKI_WEBHOOK_KEY', 'DOWNLOAD_SIGNING_SECRET', 'KEIKI_AGENT_ID', 'KEIKI_IMESSAGE_LINE', 'KEIKI_ATTACHMENT_ORIGINS', 'PUBLIC_URL', 'PORT'];
+const keys = [...Object.keys(reviewEnv), 'KEIKI_WEBHOOK_KEY', 'DOWNLOAD_SIGNING_SECRET', 'KEIKI_AGENT_ID', 'KEIKI_IMESSAGE_LINE', 'KEIKI_ATTACHMENT_ORIGINS', 'PUBLIC_URL', 'PORT'];
 const docker = (...args) => execFileSync('docker', args, { env: environment, encoding: 'utf8', timeout: 120_000, stdio: ['ignore', 'pipe', 'pipe'] });
 let base;
 async function request(path, options) {
@@ -69,6 +76,10 @@ try {
   assert.match(port, /^127\.0\.0\.1:\d+$/);
   base = `http://${port}`;
   await ready();
+  const portal=await request('/intake');
+  assert.equal(portal.status,200,'Private review must start with Workspace OAuth alone.');
+  assert.match(portal.headers.get('cache-control') || '', /no-store/);
+  assert.match(await portal.text(), /Review progress/);
   const homepage = await request('/');
   assert.equal(homepage.status, 200, 'The built homepage must ship in the production image.');
   const html = await homepage.text();

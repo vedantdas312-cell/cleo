@@ -75,7 +75,7 @@ if (process.env.CLEO_MEETINGS_ENABLED === 'true') {
 let review: import('../src/review/index.ts').Review | undefined;
 if (process.env.CLEO_REVIEW_ENABLED==='true') {
   if (!(store instanceof PostgresStore) || !config.keikiIdentity) throw Error('Review needs PostgreSQL and verified Keiki identity.');
-  for(const name of ['INTAKE_SERVICE_ACCOUNT_JSON','INTAKE_SHARED_DRIVE_ID','INTAKE_DRIVE_FOLDER_ID','INTAKE_SECRET',
+  for(const name of ['INTAKE_DRIVE_OAUTH_JSON','INTAKE_DRIVE_ADMINS','INTAKE_SECRET',
     'OPENAI_API_KEY','KEIKI_NOTICE_API_KEY']) required(name);
   if(process.env.INTAKE_SCAN_MODE!=='clamav'){
     required('INTAKE_SCAN_URL');
