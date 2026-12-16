@@ -22,7 +22,7 @@ async function readJson(request: IncomingMessage): Promise<{body: ToolRequest; r
 }
 
 export function createApp(workflow: Workflow, skills = new LegalSkillLibrary(), meetings?: MeetingRoutes, review?: Review) {
-  const reviewTools = new Set(['/tools/open_review', '/tools/review_invitation', '/tools/review_status', '/tools/review_findings', '/tools/review_evidence', '/tools/review_answer', '/tools/review_updates', '/tools/prepare_handoff']);
+  const reviewTools = new Set(['/tools/open_review', '/tools/review_invitation', '/tools/review_status', '/tools/review_findings', '/tools/review_evidence', '/tools/review_answer', '/tools/review_updates', '/tools/prepare_handoff', '/tools/rebuild_review_memory', '/tools/lawyer_questions', '/tools/draft_lawyer_reply']);
   const server = createServer(async (request, response) => {
     response.setHeader('Cache-Control', 'no-store');
     response.setHeader('X-Content-Type-Options', 'nosniff');

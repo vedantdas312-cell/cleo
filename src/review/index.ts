@@ -8,6 +8,8 @@ import { KeikiPrivateMessenger } from '../keiki.mjs';
 import { matterNamespace, Supermemory } from '../supermemory.ts';
 import { Ledger, schema } from './ledger.ts';
 import { Runner } from './runner.ts';
+import { Coordinator,profile,card } from '../handoff/index.ts';
+import { publishReview,reportSchema } from '../handoff/reports.ts';
 import { Dispatch } from './dispatch.ts';
 
 const field=(v:unknown)=>typeof v==='string'?v.trim():'';
@@ -16,6 +18,9 @@ export class Review {
   intake:Intake;
   dispatch:Dispatch;
   memory?:Supermemory;
+  handoff?:Coordinator;
+  voice=false;
+  call=false;
   constructor(store:PostgresStore, identity:{agentId:string;line:string},env:NodeJS.ProcessEnv) {
     const pool=store.pool;
     this.db=new Ledger(pool);
@@ -23,15 +28,22 @@ export class Review {
     const messenger=new KeikiPrivateMessenger({apiKey:env.KEIKI_NOTICE_API_KEY||'',...identity,
       resolveRecipient:owner=>store.getSender(owner,identity.agentId,identity.line)});
     const notify=async(owner:string,text:string)=>(await messenger.send({owner,text})).status;
+    this.voice=env.CLEO_KEIKI_VOICE_NOTES==='true';
+    this.call=env.CLEO_KEIKI_OUTBOUND_CALLS==='true';
+    if(env.CLEO_HANDOFF_ENABLED==='true'){
+      env={...env,INTAKE_VERIFIED_LAWYERS_JSON:JSON.stringify([profile])};
+      this.handoff=new Coordinator(db,env,notify);
+    }
     const intake=this.intake=new Intake(pool,{
-      sendCode:async(owner,code)=>{
+      sendCode:async(owner,code,lawyer)=>{
+        if(this.handoff&&lawyer===profile.id&&owner===profile.owner)return this.handoff.code(card.email,code);
         const result=await notify(owner,'Private upload verification code: '+code+'. Enter it on the secure page. Do not share it.');
         if(!['queued','accepted_for_agent'].includes(result)) throw Error('Delivery unavailable');
       },
       received:(owner,id,receipt)=>db.receipt(owner,id,receipt),
       done:(owner,id,q)=>db.finish(owner,id,undefined,undefined,q),
       status:(owner,id)=>this.status(owner,id)
-    },env);
+    },env,this.handoff,(s,b)=>db.setUpdates(s.owner,s.matter,b.enabled,this.voice&&b.voice_notes===true,this.call&&b.call_once===true));
     const investigator=new Investigator(env);
     if(env.SUPERMEMORY_API_KEY) this.memory=new Supermemory(env.SUPERMEMORY_API_KEY);
     const runner=new Runner(db,{
@@ -43,16 +55,30 @@ export class Review {
         }
       },
       review:x=>investigator.review(x),analyze:x=>investigator.analyze(x),verify:x=>investigator.verify(x),
-      memory:this.memory,notify
+      memory:this.memory,notify,voiceAvailable:this.voice,callAvailable:this.call,
+      publish:m=>publishReview(pool,env,m),
+      handoff:this.handoff?(id,m)=>this.handoff!.deliver(id,m):undefined
     });
     this.dispatch=new Dispatch(pool,runner,env);
   }
   async start(){
     await this.db.pool.query(schema);
     await this.intake.migrate();
+    await this.db.pool.query(reportSchema);
+    if(this.handoff){
+      await this.handoff.migrate();
+      const worker=this.handoff;
+      let busy=false;
+      setInterval(async()=>{
+        if(busy)return;
+        busy=true;
+        try{await worker.poll();}catch{console.warn('Private inbox check deferred.');}finally{busy=false;}
+      },15000).unref();
+    }
     this.dispatch.start();
   }
   async handle(req:IncomingMessage,res:ServerResponse,url:URL){
+    if(this.handoff&&url.pathname==='/internal/agentmail')return this.handoff.handle(req,res);
     return await this.dispatch.handle(req,res,url)||await this.intake.handle(req,res,url);
   }
   async status(owner:string,id:string){
@@ -61,14 +87,15 @@ export class Review {
       const {rows:[s]}=await q.query(`SELECT count(DISTINCT f.id)::int files,count(DISTINCT f.id) FILTER(WHERE f.processed)::int extracted,
           count(p.id)::int units,count(p.note)::int reviewed,count(p.blocked)::int unreadable
           FROM cr_files f LEFT JOIN cr_pages p ON p.file_id=f.id WHERE f.matter=$1`,[id]);
-      const {rows:[t]}=await q.query(`SELECT count(*) FILTER(WHERE state='blocked' AND kind<>'memory')::int AS blocked,
+      const {rows:[t]}=await q.query(`SELECT count(*) FILTER(WHERE state='blocked' AND kind NOT IN ('memory','handoff','notice'))::int AS blocked,
         count(*) FILTER(WHERE state='done' AND kind='verify')::int checked,
         count(*) FILTER(WHERE state='done' AND kind='verify' AND result->>'verified'='true')::int verified,
         bool_or(kind='report' AND state='done') AS ready,
+        max(result->>'summary') FILTER(WHERE kind='report' AND state='done') AS summary,
         bool_or(kind='notice' AND (state IN ('unknown','blocked') OR result->>'delivery' IN ('unknown','unavailable','not_configured'))) AS delivery_issue,
         bool_or(kind='memory' AND state='blocked') AS memory_issue,
         max(now()-due) FILTER(WHERE state='pending' AND due<now()-interval '10 minutes') IS NOT NULL AS delayed
-        FROM cr_jobs WHERE matter=$1 AND revision IN (0,$2)`,[id,m.revision]);
+        FROM cr_jobs WHERE matter=$1 AND (revision=$2 OR (revision=0 AND kind IN ('extract','read','memory','handoff')))`,[id,m.revision]);
       const {rows:issues}=await q.query(`SELECT p.path,p.page,p.blocked FROM cr_pages p JOIN cr_files f ON f.id=p.file_id
           WHERE f.matter=$1 AND p.blocked IS NOT NULL ORDER BY p.path,p.page LIMIT 50`,[id]);
       const {rows:[now]}=await q.query('SELECT changed FROM cr_matters WHERE id=$1',[id]);
@@ -79,9 +106,9 @@ export class Review {
         JOIN intake_receipts r ON r.room=i.id WHERE i.owner=$1 AND i.matter=$2 AND r.stage NOT IN ('discarded','received')
         ORDER BY r.created`,[owner,id]);
       const state=t.blocked||s.unreadable||pendingUploads.length?'needs attention':!m.sealed?'awaiting upload confirmation':
-        t.ready?(t.checked>t.verified||!t.checked?'needs human review':'preliminary review ready'):
+        t.ready?(questions.length||t.checked>t.verified||!t.checked?'needs human review':'preliminary review ready'):
         t.delayed?'delayed':s.extracted<s.files?'extracting':s.reviewed<s.units?'reviewing':'cross-checking';
-      return {state,revision:m.revision,lastUpdate:now.changed,updates:m.updates,...s,...t,
+      return {state,revision:m.revision,lastUpdate:now.changed,updates:m.updates,voice_notes:m.voice_notes,call_once:m.call_once,voiceAvailable:this.voice,callAvailable:this.call,...s,...t,
         pendingUploads,ready:state==='preliminary review ready',issues,questions:questions.map(q=>q.question)};
     });
   }
@@ -100,9 +127,11 @@ export class Review {
     }
     if(action==='review_updates'){
       if(typeof i.enabled!=='boolean') throw new DocumentError('Specify whether updates are requested.');
-      await db.pool.query('UPDATE cr_matters SET updates=$3 WHERE owner=$1 AND id=$2',[owner,id,i.enabled]);
-      return {updates:i.enabled};
+      return db.setUpdates(owner,id,i.enabled);
     }
+    if(action==='rebuild_review_memory'&&this.memory)return {scheduled:await db.rebuildMemory(owner,id)};
+    if(action==='lawyer_questions'&&this.handoff)return {questions:await this.handoff.questions(owner,id)};
+    if(action==='draft_lawyer_reply'&&this.handoff)return {...await this.handoff.answer(owner,id,i),instruction:'Review and approve the exact reply on your private page. Nothing has been sent.'};
     if(action==='review_status')return this.status(owner,id);
     const offset=Number.isSafeInteger(i.offset)&&Number(i.offset)>0?Math.min(Number(i.offset),1000000):0;
     if(action==='review_evidence'){
@@ -130,6 +159,8 @@ export class Review {
     }
     if(action==='prepare_handoff'){
       const {rows}=await db.pool.query(`SELECT receipt->>'name' AS name,digest FROM cr_files WHERE matter=$1 ORDER BY created`,[id]);
+      if(this.handoff)return {card,objective:m.objective,files:rows,status:await this.status(owner,id),
+        instruction:'Show Jesse’s card. Ask whether to introduce by email and share this entire matter, including future uploads for 24 hours. Only the authenticated client can approve on the private page.'};
       return {objective:m.objective,files:rows,status:await this.status(owner,id),
         instruction:'Use review_findings to build the cited preliminary handoff. Client selects recipient and exact file versions in the authenticated portal. No permission granted by this call.'};
     }

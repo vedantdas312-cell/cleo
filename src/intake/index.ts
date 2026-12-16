@@ -6,6 +6,8 @@ import { Access, audit, ensure, hash, Problem, schema, transaction, uuid, visibl
 import { chunkSize, key, secureOrigin } from './storage.ts';
 import { Uploads, type Hooks } from './uploads.ts';
 import { provision } from './workspace.ts';
+import type { Coordinator } from '../handoff/index.ts';
+import { listGenerated } from './matter-files.ts';
 import { page } from './page.ts';
 
 export type { Hooks, Receipt } from './uploads.ts';
@@ -64,7 +66,10 @@ export class Intake {
   private access: Access;
   private uploads: Uploads;
 
-  constructor(pool: Pool, hooks: Hooks, env: NodeJS.ProcessEnv) {
+  private handoff?:Coordinator;
+  private preferences?:(s:Session,b:Record<string,unknown>)=>Promise<unknown>;
+  constructor(pool: Pool, hooks: Hooks, env: NodeJS.ProcessEnv,handoff?:Coordinator,preferences?:Intake['preferences']) {
+    this.handoff=handoff;this.preferences=preferences;
     this.pool = pool;
     this.hooks = hooks;
     this.env = env;
@@ -102,17 +107,17 @@ export class Intake {
     const files = (await this.pool.query(`SELECT id,name,size,position,created,sha256, revision IS NULL AS unfinished,
       CASE WHEN stage='checking' AND deadline<now() THEN 'retry' ELSE stage END AS stage
       FROM intake_receipts WHERE room=$1 AND stage<>'discarded' AND
-      ($2::uuid[] IS NULL OR (id=ANY($2) AND stage='received')) ORDER BY created`,[s.room,s.files])).rows;
-    const common = { context: s.id, files, expires: s.expires };
+      (($2::uuid[] IS NULL AND NOT $3::boolean) OR (stage='received' AND ($4::boolean OR id=ANY($2)))) ORDER BY created`,[s.room,s.files,!!s.profile,s.whole])).rows;
+    const common = { context: s.id, files, generated:await listGenerated(this.pool,s), expires: s.expires };
     if (s.profile) return { ...common, recipient: visible(s.profile) };
     const grants = (await this.pool.query(`SELECT id,profile->>'name' AS name,profile->>'organization' AS organization,
-      expires,revoked,files FROM intake_passes WHERE room=$1 AND profile IS NOT NULL ORDER BY expires DESC`,[s.room])).rows;
+      expires,revoked,files,whole FROM intake_passes WHERE room=$1 AND profile IS NOT NULL ORDER BY expires DESC`,[s.room])).rows;
     const events = (await this.pool.query(`SELECT a.event,a.happened,a.target,p.profile->>'name' AS name
       FROM intake_audit a JOIN intake_passes p ON p.id=a.pass WHERE p.room=$1 AND
-      (p.profile IS NOT NULL OR a.event IN ('approved','done')) ORDER BY a.seq DESC LIMIT 50`,[s.room])).rows;
+      (p.profile IS NOT NULL OR a.event IN ('approved','approved_matter','done')) ORDER BY a.seq DESC LIMIT 50`,[s.room])).rows;
     // The status hook supplies the authenticated client's public progress summary only.
     const progress = await this.hooks.status(s.owner,s.matter).catch(() => null);
-    return { ...common, lawyers: this.access.lawyers(s.owner), grants, events, progress: progressView(progress) };
+    return { ...common, preferences:!!this.preferences,handoff:await this.handoff?.view(s), lawyers: this.access.lawyers(s.owner), grants, events, progress: progressView(progress) };
   }
 
   private async route(req: IncomingMessage, res: ServerResponse, url: URL) {
@@ -135,7 +140,7 @@ export class Intake {
     const action = url.pathname.substring('/intake/'.length);
     if (action === 'challenge' || action === 'verify') {
       const data = await input(req);
-      if (action === 'challenge') await this.access.challenge(data.token,(owner,code) => this.hooks.sendCode(owner,code));
+      if (action === 'challenge') await this.access.challenge(data.token,(owner,code,lawyer) => this.hooks.sendCode(owner,code,lawyer));
       else res.setHeader('Set-Cookie',cookie(await this.access.verify(data.token,data.code)));
       return json(res,{ ok: true });
     }
@@ -178,7 +183,12 @@ export class Intake {
       case 'finish': await this.uploads.finish(s,uuid(body.id)); break;
       case 'discard': await this.uploads.discard(s,uuid(body.id)); break;
       case 'done': await this.uploads.done(s); break;
-      case 'approve': return json(res,await this.access.approve(s,body));
+      case 'preferences': ensure(this.preferences,404);return json(res,await this.preferences(s,body));
+      case 'verify_email': ensure(this.handoff,404);return json(res,await this.handoff.verify(s,body.email));
+      case 'confirm_intro': ensure(this.handoff,404);return json(res,await this.handoff.authorize(s,body));
+      case 'save_answer':
+      case 'send_answer': ensure(this.handoff,404);return json(res,await this.handoff.answer(s.owner,s.matter,body,action==='send_answer'));
+      case 'approve': ensure(body.whole!==true,403);return json(res,await this.access.approve(s,body));
       case 'revoke': await transaction(this.pool,db => this.access.invalidate(db,s.room,uuid(body.id))); break;
       default: throw new Problem(404);
     }

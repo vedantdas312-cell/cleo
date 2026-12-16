@@ -1,3 +1,4 @@
+import { handoffPage } from './handoff-page.ts';
 import { chunkSize, formats } from './storage.ts';
 
 export function page(nonce: string) {
@@ -5,7 +6,7 @@ export function page(nonce: string) {
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Cleo · Private files</title>
 <style nonce="${nonce}">
-*{box-sizing:border-box}body{margin:0 auto;padding:24px 18px 80px;max-width:720px;color:#1b342e;background:#f7f6f1;font:16px/1.5 system-ui,sans-serif}
+*{box-sizing:border-box}body{margin:0 auto;padding:24px 18px 80px;max-width:720px;color:#1b342e;background:#f7f6f1;font:16px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI","Liberation Sans",Arial,system-ui,sans-serif}
 header,footer,.row{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
 strong{font:600 28px Georgia,serif}h1,h2{font:400 30px Georgia,serif;margin:8px 0 16px}h2{font-size:23px}
 section,details{margin-top:20px;padding:22px;border-radius:16px;background:white;border:1px solid #dfe4dc}
@@ -17,18 +18,23 @@ button.alt{color:#185244;background:#edf2ed}button:disabled{opacity:.55;cursor:w
 output{display:block;color:#7e3216;font-weight:600;margin:12px 0}progress{accent-color:#185244}[hidden]{display:none!important}
 button,input,select{min-height:44px}input[type=checkbox]{min-height:0}button:focus-visible,input:focus-visible,select:focus-visible,summary:focus-visible{outline:3px solid #955723;outline-offset:3px}
 audio,video{display:block;width:100%;margin:12px 0}video{max-height:60svh;background:#122521;border-radius:8px}
-h1,h2,article,li{overflow-wrap:anywhere}#notice{position:sticky;top:8px;z-index:1}#notice:not(:empty){padding:12px 16px;border:1px solid #dbc9b8;border-radius:12px;background:#fff9ed}
+h1,h2,article,li{overflow-wrap:anywhere}#notice:not(:empty){padding:12px 16px;border:1px solid #dbc9b8;border-radius:12px;background:#fff9ed}
 .metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:10px;margin:16px 0}
 .metrics div{border-radius:10px;background:#f1f5f2;padding:12px}.metrics dt{font-size:14px}.metrics dd{margin:4px 0 0;font:24px Georgia,serif}
 #progress details{margin:12px 0 0;padding:14px}#progress ul{padding-left:20px}
 #progress li{padding:5px 0}#progress .warning{border-left:3px solid #af5a27;padding-left:12px;color:#7e3216}
 #add input::file-selector-button{font:inherit;border:0;border-radius:6px;padding:8px 10px;background:#edf2ed;color:#185244}
 @media(max-width:480px){body{padding:14px 12px 64px}section,details{padding:15px;margin-top:12px}.metrics{grid-template-columns:1fr 1fr}.row{gap:4px}h1{font-size:26px}#add button,#done,#verify{width:100%}}
+#files article>b{display:block;margin:6px 0;color:#315b50}#notice{position:static}#share article{scroll-margin-top:12px}
+.identity{display:flex;align-items:center;gap:14px}.identity span{background:#e8eee8;color:#185244;border-radius:50%;font:24px Georgia,serif;padding:14px}.identity div{min-width:0}
+#share details,.preview{padding:14px;margin:10px 0;background:#f4f7f4;border-radius:12px}
+#share input:not([type=checkbox]),textarea{display:block;width:100%;margin:6px 0;font:inherit;border:1px solid #96aba1;border-radius:9px;padding:10px;resize:vertical}
+#share details p{max-height:45vh;overflow:auto}#share small{overflow-wrap:anywhere}
 </style></head>
 <body><header><strong>Cleo</strong> Private files <button class="alt" hidden id="logout">Sign out</button></header>
 <output role="status" id="notice"></output>
-<section id="gate" hidden><h1>Verify your number</h1>
-<p>We’ll send an eight-digit code to the number already on file. The code lasts five minutes.</p>
+<section id="gate" hidden><h1>Verify your access</h1>
+<p>Check your private chat for an eight-digit code. If Cleo introduced you by email as counsel, check your inbox instead. The code expires in five minutes.</p>
 <button id="send">Send code</button>
 <div id="entry" hidden><p><label for="code">Verification code</label>
 <input id="code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="8"></p>
@@ -43,6 +49,7 @@ h1,h2,article,li{overflow-wrap:anywhere}#notice{position:sticky;top:8px;z-index:
 <button id="upload">Upload selected files</button><div id="queue" aria-live="polite"></div></section>
 <section><h2>File receipts</h2><div id="files"></div><button hidden id="done">I’m done uploading</button></section>
 <section id="progress" aria-live="polite" hidden></section>
+<details id="preferences" hidden></details>
 <section id="share" hidden></section>
 <details id="activity" hidden><summary>Recent access history</summary><div id="events"></div></details>
 </main>
@@ -59,7 +66,11 @@ const item=(parent,tag,text)=>{
   parent.append(el);
   return el;
 };
-const notice=text=>$('notice').textContent=text;
+const notice=text=>{
+  const box=$('notice');
+  box.textContent=text;
+  if(text&&!text.startsWith('Preparing '))box.scrollIntoView?.({block:'nearest'});
+};
 const resources=new Set();
 let preview=null, mediaEpoch=0, expireTimer;
 function release(url){
@@ -90,6 +101,7 @@ async function call(action,data={},extra){
     body:extra?data:JSON.stringify(data)});
   if(!res.ok){
     if((res.status===401 || res.status===403) && !token){clear();throw Error('Open the invitation from your message to verify again.');}
+    if(res.status===422&&action==='confirm_intro')throw Error('Incorrect or expired email code. Check it or request another.');
     throw Error(errors[res.status]||'Service interrupted. Refresh and retry.');
   }
   return action==='file'?res.blob():res.json();
@@ -162,7 +174,7 @@ function sizeLabel(size){
   if(size>=1024)return Math.ceil(size/1024)+' KB';
   return size.toLocaleString()+' bytes';
 }
-const describe=f=>f.name+' · '+sizeLabel(f.size)+' · '+when(f.created);
+const describe=f=>f.name+' · '+sizeLabel(f.size)+' · '+(f.category?'Version '+f.revision:when(f.created));
 const mediaTypes=new Map(Object.entries(${JSON.stringify(Object.fromEntries(Object.entries(formats).filter(([,type])=>/^(audio|video)\//.test(type))))}));
 async function fileUrl(f,mime){
   const session=context, epoch=mediaEpoch;
@@ -209,7 +221,7 @@ function renderFile(f,lawyer){
   const el=item($('files'),'article');
   item(el,'p',describe(f));
   const labels={received:'Received',checking:'Checking and storing',uploading:'Uploaded '+f.position.toLocaleString()+' bytes',retry:'Interrupted',rejected:'Rejected. Choose a readable, unlocked file.'};
-  item(el,'b',labels[f.stage]);
+  item(el,'b',f.category?'Preliminary AI draft':labels[f.stage]);
   if(f.sha256)item(el,'small','SHA-256 '+f.sha256);
   if(lawyer){
     if(f.stage==='received')mediaActions(el,f);
@@ -233,6 +245,7 @@ function renderFile(f,lawyer){
     }).className='alt';
   }
 }
+${handoffPage}
 function sharing(state){
   const panel=$('share');panel.replaceChildren();
   panel.hidden=!state.lawyers.length&&!state.grants.length;
@@ -241,9 +254,11 @@ function sharing(state){
     const row=item(panel,'article');
     item(row,'b',grant.name+' · '+grant.organization);
     item(row,'small',grant.revoked?'Revoked '+when(grant.revoked):'Expires '+when(grant.expires));
-    for(const f of state.files.filter(f=>grant.files.includes(f.id)))item(row,'small',describe(f)+' · '+f.sha256);
+    if(grant.whole)item(row,'small','Entire matter, including files added during access.');
+    for(const f of state.files.filter(f=>grant.files?.includes(f.id)))item(row,'small',describe(f)+' · '+f.sha256);
     if(!grant.revoked&&Date.parse(grant.expires)>Date.now())button(row,'Revoke access',async()=>{await call('revoke',{id:grant.id});await refresh();});
   }
+  if(state.handoff)return counsel(panel,state.handoff);
   if(!state.lawyers.length)return;
   item(panel,'p','Select a verified recipient and the exact versions they may download for 24 hours. Revocation can stop future downloads. It cannot recall copies already downloaded.');
   const select=item(panel,'select');select.setAttribute('aria-label','Verified lawyer');
@@ -333,15 +348,22 @@ async function refresh(){
   $('files').replaceChildren();
   if(!state.files.length)item($('files'),'p','No uploads yet.');
   for(const f of state.files)renderFile(f,lawyer);
+  for(const group of ['review','draft']){
+    const docs=(state.generated||[]).filter(f=>f.category===group);
+    if(docs.length)item($('files'),'h2',group==='review'?'Review reports':'Proposed revisions');
+    for(const f of docs)renderFile({...f,stage:'received'},true);
+  }
   if(lawyer)return;
   $('add').hidden=$('done').hidden=$('progress').hidden=$('activity').hidden=false;
   const panel=$('progress');
   if(state.progress){
     showProgress(panel,state.progress);
+    if(state.progress.summary)item(panel,'p',state.progress.summary);
   }else{
     if(!panel.childElementCount)item(panel,'h2','Review progress');
     if(!panel.querySelector('output'))item(panel,'output','Progress unavailable. Showing any previous update. Refresh to retry.');
   }
+  preferences(state);
   sharing(state);
   $('events').replaceChildren();
   for(const e of state.events)item($('events'),'p',when(e.happened)+' · '+(e.name||'You')+' · '+e.event.replace(/_/g,' '));
