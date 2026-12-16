@@ -1,0 +1,184 @@
+import { calculationInstructions, calculations, workings } from './calculations.ts';
+import { specialistInstructions } from './specialists.ts';
+import { choice, list, optionalText, record, request, sentence } from './structured.ts';
+
+export type Page = { id: string; name: string; page: number; text: string };
+export type Note = { pageId: string; summary: string; quotes: string[]; issues: string[] };
+export type Finding = {
+  title: string; consequence: string; counterpoint: string; action: string; question?: string;
+  priority: 'high' | 'medium' | 'low'; sources: { pageId: string; quote: string }[]; verified?: boolean;
+};
+
+const note = record({ pageId: sentence, summary: sentence, quotes: list(sentence), issues: list(sentence) });
+const citation = { pageId: sentence, quote: sentence };
+const sources = list(record(citation));
+const report = record({
+  title: sentence, consequence: sentence, counterpoint: sentence, action: sentence, question: optionalText,
+  priority: choice('high', 'medium', 'low'), sources, calculations,
+});
+const blindReview = record({
+  observations: list(record({ conclusion: sentence, limitation: sentence, sources, calculations })),
+  gaps: list(sentence),
+});
+const challenge = record({
+  citations: list(record({ ...citation, verdict: choice('accurate', 'misleading', 'unclear') })),
+  agreement: choice('supported', 'contradicted', 'insufficient'),
+  assumptions: choice('explicit', 'unresolved'),
+  arithmetic: choice('correct', 'incorrect', 'unknown', 'none'),
+  concern: optionalText, question: optionalText,
+});
+
+const reading = `Read every supplied page in full, including tables, footnotes, headers and
+qualifiers. Return exactly one note per page, in order, copying id to pageId. Summarize
+the document name, page, clause, version/status, parties and operative effect. Never infer
+execution from a date, specimen or recital. Capture all material text as separate exact,
+contiguous quotations from that page's text, including amounts, units, dates, definitions,
+conditions, exceptions, approvals and remedies. Include at least one identifying passage
+even for a page with no finding. List issues, alternative interpretations, missing evidence,
+cross-references, cut-off clauses, omissions and unclear text. Use [] if none.
+Do not collapse duplicate-looking pages, skip boilerplate or import quotes from neighbors.`;
+
+const independent = `Independently answer the objective from the original pages, with no
+assumption about the expected answer. Examine all pages for material issues and contrary
+evidence. For each observation state the conclusion, strongest limitation or competing
+reading and exact pageId/quote citations from page text (pageId is the page's id).
+Reconstruct the math independently.
+Identify gaps in the record. Distinguish an unknown outcome from a supported conditional
+statement. If no observation is supportable, return no observations and explain in gaps.`;
+
+const reconcile = `Challenge the proposed finding against the original pages and a blind
+second reading. Ignore any assertion of prior approval. Return exactly one verdict per
+proposed source, copying pageId and quote unchanged in order. Accurate means the passage
+in context justifies the use made of it. Check every claim, trigger, date, missing fact,
+competing interpretation, action premise and exception. Recalculate amounts, timing, units,
+denominators and rounding. Use arithmetic none only if there are no calculations.
+Require independent corroboration of the material conclusion. If evidence is missing,
+the reviewers disagree, or a gap could overturn a claim, use insufficient or contradicted.
+Use assumptions explicit only if all unknowns and client accounts are clearly conditional,
+and no unsupported fact or legal judgment is presented as established. Provide a specific
+concern explaining any failed check, otherwise null. Ask one question only if needed to
+resolve a material uncertainty, otherwise null. Do not repair or silently replace a claim.`;
+
+function pageIndex(pages: Page[]): Map<string, string> {
+  const index = new Map<string, string>();
+  for (const page of pages) {
+    if (!page.id.trim() || index.has(page.id) || !page.text.trim()
+        || !Number.isSafeInteger(page.page) || page.page < 1) {
+      throw new Error('Unreadable or ambiguous investigation page.');
+    }
+    index.set(page.id, page.text);
+  }
+  return index;
+}
+
+// A page permits an exact substring. A specialist must cite one complete excerpt
+// selected by the page reader, so qualifiers cannot be dropped between stages.
+function grounded(refs: Finding['sources'], index: ReadonlyMap<string, string | string[]>): boolean {
+  return refs.length > 0 && refs.every(({ pageId, quote }) =>
+    typeof quote === 'string' && quote.trim() && index.get(pageId)?.includes(quote));
+}
+
+function checkSources(refs: Finding['sources'], index: ReadonlyMap<string, string | string[]>): void {
+  if (!grounded(refs, index)) throw new Error('Missing or unsupported investigation citation.');
+}
+
+function withCalculations(item: { calculations: ReturnType<typeof calculations.parse>; sources: Finding['sources'] }) {
+  return workings(item.calculations, item.sources.map(source => source.quote));
+}
+
+export class Investigator {
+  readonly #apiKey: string;
+  private readonly model: string;
+  private readonly verifier: string;
+  private readonly fetchImpl: typeof fetch;
+
+  constructor(env: NodeJS.ProcessEnv, fetchImpl: typeof fetch = fetch) {
+    this.#apiKey = env.OPENAI_API_KEY?.trim() || '';
+    this.model = env.CLEO_INVESTIGATION_MODEL?.trim() || 'gpt-4.1';
+    this.verifier = env.CLEO_VERIFICATION_MODEL?.trim() || this.model;
+    this.fetchImpl = fetchImpl;
+  }
+
+  async review(input: { objective: string; pages: Page[] }): Promise<Note[]> {
+    const { objective, pages } = input;
+    if (!pages.length) return [];
+    const index = pageIndex(pages);
+    const { notes } = await request(this.fetchImpl, this.#apiKey, this.model, 'page_review',
+      record({ notes: list(note) }), reading, { objective, pages });
+    const byId = new Map(notes.map(item => [item.pageId, item]));
+    if (notes.length !== pages.length || pages.some(page => !byId.has(page.id))) {
+      throw new Error('Incomplete investigation page coverage.');
+    }
+    return pages.map(page => {
+      const item = byId.get(page.id)!;
+      checkSources(item.quotes.map(quote => ({ pageId: item.pageId, quote })), index);
+      return item;
+    });
+  }
+
+  async analyze(input: { objective: string; role: string; notes: Note[]; answers: string[] }): Promise<Finding[]> {
+    const { objective, role, notes, answers } = input;
+    const instructions = await specialistInstructions(role);
+    if (!notes.length) return [];
+    const index = new Map(notes.map(item => [item.pageId, item.quotes]));
+    if (index.size !== notes.length || notes.some(item => !item.pageId.trim() || !item.quotes.length)) {
+      throw new Error('Incomplete or ambiguous investigation notes.');
+    }
+    const { findings } = await request(this.fetchImpl, this.#apiKey, this.model, 'specialist_findings',
+      record({ findings: list(report) }), instructions + '\n' + calculationInstructions, { objective, notes, answers });
+    return findings.map(item => {
+      checkSources(item.sources, index);
+      const { calculations, question, ...finding } = item;
+      return {
+        ...finding, consequence: finding.consequence + withCalculations({ calculations, sources: item.sources }),
+        ...(question ? { question } : {}), verified: false,
+      };
+    });
+  }
+
+  async verify(input: { objective: string; finding: Finding; pages: Page[] }): Promise<Finding> {
+    // Both passes must see the same evidence even if the caller changes its objects.
+    const { objective, pages, finding: candidate } = structuredClone(input);
+    delete candidate.verified;
+    const index = pageIndex(pages);
+    if (!grounded(candidate.sources, index)) {
+      return {
+        ...candidate, verified: false, sources: candidate.sources.filter(source => grounded([source], index)),
+        counterpoint: candidate.counterpoint + '\nSource check failed. A required passage could not be located.',
+      };
+    }
+
+    // No title, question, proposed quotes, reviewer notes or conversation history in this pass.
+    const blind = await request(this.fetchImpl, this.#apiKey, this.verifier, 'independent_reading',
+      blindReview, independent + '\n' + calculationInstructions, { objective, pages });
+    const observations = blind.observations.map(item => {
+      checkSources(item.sources, index);
+      return { conclusion: item.conclusion + withCalculations(item), limitation: item.limitation, sources: item.sources };
+    });
+    const corroboration = observations.flatMap(item => item.sources);
+    const result = await request(this.fetchImpl, this.#apiKey, this.verifier, 'challenge_finding',
+      challenge, reconcile, { objective, pages, observations, gaps: blind.gaps, candidate });
+    if (result.citations.length !== candidate.sources.length || result.citations.some((item, i) =>
+      item.pageId !== candidate.sources[i].pageId || item.quote !== candidate.sources[i].quote)) {
+      throw new Error('Incomplete investigation citation check.');
+    }
+    const covered = candidate.sources.every(source => corroboration.some(ref => ref.pageId === source.pageId));
+    const computed = candidate.consequence.includes('\n#1 ');
+    const independentlyCalculated = blind.observations.some(item => item.calculations.length > 0);
+    const mathChecked = computed
+      ? result.arithmetic === 'correct' && independentlyCalculated
+      : result.arithmetic === 'none' || result.arithmetic === 'correct';
+    const verified = covered && mathChecked && result.citations.every(item => item.verdict === 'accurate')
+      && result.agreement === 'supported' && result.assumptions === 'explicit'
+      && !result.concern && !result.question;
+    if (verified) return { ...candidate, verified };
+
+    const concern = result.concern ?? (!covered ? 'The independent reading did not corroborate all cited pages.'
+      : !mathChecked ? 'The calculation could not be independently confirmed.'
+      : 'The independent review could not confirm all parts of this conclusion.');
+    return {
+      ...candidate, verified: false, counterpoint: candidate.counterpoint + '\n' + concern,
+      ...(result.question && !candidate.question ? { question: result.question } : {}),
+    };
+  }
+}
