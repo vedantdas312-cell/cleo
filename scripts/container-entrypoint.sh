@@ -3,6 +3,11 @@ set -euo pipefail
 # Micro-VM launchers may not retain the image's PATH or working directory.
 export PATH=/usr/lib/postgresql/15/bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin
 cd /app
+# In cloud scanning mode downloads must succeed before scans can accept files.
+if [[ "${CLEO_REVIEW_ENABLED:-}" == true && "${INTAKE_SCAN_MODE:-}" == clamav ]]; then
+  install -d -o clamav -g clamav -m 755 /var/lib/clamav
+  freshclam --daemon --datadir=/var/lib/clamav --checks=2 --quiet
+fi
 # The configured context store lives on the persistent volume, owned by the app.
 mkdir -p /data/cleo
 chown node:node /data/cleo

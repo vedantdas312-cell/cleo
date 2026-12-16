@@ -1,3 +1,4 @@
+import type { Review } from './review/index.ts';
 import { createHmac } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -20,7 +21,8 @@ async function readJson(request: IncomingMessage): Promise<{body: ToolRequest; r
   catch { throw new DocumentError('Send valid JSON.'); }
 }
 
-export function createApp(workflow: Workflow, skills = new LegalSkillLibrary(), meetings?: MeetingRoutes) {
+export function createApp(workflow: Workflow, skills = new LegalSkillLibrary(), meetings?: MeetingRoutes, review?: Review) {
+  const reviewTools = new Set(['/tools/open_review', '/tools/review_invitation', '/tools/review_status', '/tools/review_findings', '/tools/review_evidence', '/tools/review_answer', '/tools/review_updates', '/tools/prepare_handoff']);
   const server = createServer(async (request, response) => {
     response.setHeader('Cache-Control', 'no-store');
     response.setHeader('X-Content-Type-Options', 'nosniff');
@@ -30,6 +32,7 @@ export function createApp(workflow: Workflow, skills = new LegalSkillLibrary(), 
     try {
       const url = new URL(request.url ?? '/', workflow.config.publicUrl);
       if (request.method === 'GET' && url.pathname === '/health') return json(200, { ok: true, service: 'cleo-redlines', revision: process.env.CLEO_BUILD_SHA ?? 'development' });
+      if (review && await review.handle(request,response,url)) return;
       if (await serveLanding(request, response, url)) return;
       if (meetings && await meetings.handle(request, response, url)) return;
       if (request.method === 'GET' && (url.pathname.startsWith('/files/') || url.pathname.startsWith('/drafts/') || url.pathname.startsWith('/previews/'))) {
@@ -45,7 +48,7 @@ export function createApp(workflow: Workflow, skills = new LegalSkillLibrary(), 
         const {body} = await readJson(request);
         return json(200,await workflow.desktopContext(url.pathname.slice('/desktop/'.length),body.input));
       }
-      if (request.method !== 'POST' || !['/tools/join_meeting','/tools/meeting_status','/tools/meeting_control','/tools/remember_contract_context', '/tools/recall_contract_context', '/tools/read_contract', '/tools/read_contract_page', '/tools/redline_contract', '/tools/create_legal_draft', '/tools/list_review_skills', '/tools/get_review_skill'].includes(url.pathname)) return json(404, { error: 'Not found.' });
+      if (request.method !== 'POST' || !reviewTools.has(url.pathname) && !['/tools/join_meeting','/tools/meeting_status','/tools/meeting_control','/tools/remember_contract_context', '/tools/recall_contract_context', '/tools/read_contract', '/tools/read_contract_page', '/tools/redline_contract', '/tools/create_legal_draft', '/tools/list_review_skills', '/tools/get_review_skill'].includes(url.pathname)) return json(404, { error: 'Not found.' });
       const supplied = request.headers['x-orchid-api-key'];
       const legacyAuthenticated = typeof supplied === 'string' && equalSecret(supplied, workflow.config.webhookKey);
       const signedCandidate = supplied === undefined && meetings && typeof request.headers['x-keiki-signature'] === 'string' && typeof request.headers['x-keiki-timestamp'] === 'string';
@@ -74,6 +77,11 @@ export function createApp(workflow: Workflow, skills = new LegalSkillLibrary(), 
           phoneType: typeof phone, phoneLength: typeof phone === 'string' ? phone.length : 0 });
         try { writeFileSync(join(tmpdir(), 'cleo-last-webhook-context.json'), diagnostic, { mode: 0o600 }); } catch { /* Denial is unchanged. */ }
         throw error;
+      }
+      if (reviewTools.has(url.pathname)) {
+        if (!review) return json(200,{status:'not_configured',instruction:'Private review is unavailable. Do not request confidential uploads in chat.'});
+        if (!body.input || typeof body.input!=='object' || Array.isArray(body.input)) return json(400,{error:'Expected review input.'});
+        return json(200,await review.tool(workflow.owner(body),url.pathname.slice(7),body.input));
       }
       if (['/tools/join_meeting','/tools/meeting_status','/tools/meeting_control'].includes(url.pathname)) return json(200, meetings ? await meetings.tool(url.pathname, body) : {status:'not_configured',instruction:'Meeting attendance is not configured.'});
       if (url.pathname === '/tools/remember_contract_context' || url.pathname === '/tools/recall_contract_context') {

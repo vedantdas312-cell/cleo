@@ -72,11 +72,25 @@ if (process.env.CLEO_MEETINGS_ENABLED === 'true') {
   meetings = new MeetingRoutes(transport,workflow,identity);
   await transport.recover();
 }
-const server = createApp(workflow,undefined,meetings);
+let review: import('../src/review/index.ts').Review | undefined;
+if (process.env.CLEO_REVIEW_ENABLED==='true') {
+  if (!(store instanceof PostgresStore) || !config.keikiIdentity) throw Error('Review needs PostgreSQL and verified Keiki identity.');
+  for(const name of ['INTAKE_SERVICE_ACCOUNT_JSON','INTAKE_SHARED_DRIVE_ID','INTAKE_DRIVE_FOLDER_ID','INTAKE_SECRET',
+    'OPENAI_API_KEY','KEIKI_NOTICE_API_KEY']) required(name);
+  if(process.env.INTAKE_SCAN_MODE!=='clamav'){
+    required('INTAKE_SCAN_URL');
+    required('INTAKE_SCAN_TOKEN');
+  }
+  const {Review}=await import('../src/review/index.ts');
+  review=new Review(store,config.keikiIdentity,process.env);
+  await review.start();
+}
+const server = createApp(workflow,undefined,meetings,review);
 server.listen(port, process.env.CLEO_LOCAL_DB ? '127.0.0.1' : '0.0.0.0', () => console.log(`Cleo backend listening on port ${port}.`));
 let stopping = false;
 async function shutdown() {
   if (stopping) return; stopping = true;
+  review?.dispatch.stop();
   meetingIntelligence?.close();
   await meetings?.transport.close();
   meetingTrace?.close();
