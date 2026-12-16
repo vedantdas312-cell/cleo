@@ -3,6 +3,7 @@ import type {IncomingMessage,ServerResponse} from 'node:http';
 import {createHmac,randomInt,randomUUID,timingSafeEqual} from 'node:crypto';
 import {Access,ensure,hash,Problem,uuid,type Session} from '../intake/access.ts';
 import {secureOrigin} from '../intake/storage.ts';
+import {resumeAt} from '../review/quiet.ts';
 import {Ledger,type Matter} from '../review/ledger.ts';
 import {AgentMail,address,authentic,forFounder,ProviderError,wake,type Letter,type Mail} from './mail.ts';
 
@@ -156,6 +157,10 @@ export class Coordinator {
       if(!l.active||(initial&&(!m.sealed||l.revision!==m.revision))||(l.kind==='question'&&(!m.updates||l.answer))){
         await q.query("UPDATE cr_letters SET state='skipped' WHERE id=$1",[id]);return;
       }
+      if(l.kind==='question'){
+        const due=resumeAt(m.quiet);
+        if(due)return due;
+      }
       if(l.kind==='intro')mail={to:card.email,cc:l.email,subject:'Cleo introduction · '+l.access_id.slice(0,8),text:intro};
       else if(l.kind==='brief'){
         const review=await this.report(m,q);
@@ -173,6 +178,7 @@ export class Coordinator {
       return {mail,l,m};
     });
     if(!claim)return;
+    if(claim instanceof Date)return claim;
     const {mail,l,m}=claim;
     let message:string|undefined,thread:string|undefined,state='unknown';
     try{

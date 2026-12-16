@@ -19,10 +19,23 @@ function preferences(state){
   const updates=toggle(panel,'Send progress updates and lawyer questions to my private conversation',p.updates);
   const voice=p.voiceAvailable&&toggle(panel,'Include up to four voice notes for this matter',p.voice_notes);
   const phone=p.callAvailable&&toggle(panel,'Allow one call for this matter',p.call_once);
+  const zone=p.quiet?.zone||Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const quiet=toggle(panel,'Pause proactive messages during quiet hours',p.quiet);
+  const windowBox=item(panel,'div');windowBox.hidden=!quiet.checked;
+  quiet.onchange=()=>{windowBox.hidden=!quiet.checked;};
+  item(windowBox,'small','Time zone · '+zone+' · Verification codes are still available.');
+  function hour(title,value){
+    const select=item(windowBox,'select');select.setAttribute('aria-label',title);
+    for(let i=0;i<24;i++)item(select,'option',title+' '+String(i).padStart(2,'0')+':00').value=i;
+    select.value=value;
+    return select;
+  }
+  const from=hour('Pause at',p.quiet?.from??21),until=hour('Resume at',p.quiet?.until??8);
   item(panel,'small','You can check the review and reply to questions on this page even with messages off.');
   button(panel,'Save preferences',async()=>{
     if(!updates.checked&&(voice?.checked||phone?.checked))return notice('Turn on updates or uncheck voice and call options.');
-    await call('preferences',{enabled:updates.checked,voice_notes:!!voice?.checked,call_once:!!phone?.checked});
+    if(quiet.checked&&from.value===until.value)return notice('Choose distinct quiet hours.');
+    await call('preferences',{enabled:updates.checked,quiet:quiet.checked?{zone,from:Number(from.value),until:Number(until.value)}:null,voice_notes:!!voice?.checked,call_once:!!phone?.checked});
     await refresh();notice('Preferences saved.');
   });
   updates.onchange=()=>{if(!updates.checked){if(voice)voice.checked=false;if(phone)phone.checked=false;}};

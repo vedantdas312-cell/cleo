@@ -1,5 +1,6 @@
 import { prepareNotice, type Outreach } from './outreach.ts';
 import { randomUUID, createHash } from 'node:crypto';
+import {postpone} from './quiet.ts';
 import type { PoolClient } from 'pg';
 import { type FileReceipt, type Job, type Matter, Ledger } from './ledger.ts';
 import { type Page, type Note, type Finding } from '../investigation/index.ts';
@@ -13,7 +14,7 @@ type Services = Outreach & {
   verify:(input:{objective:string;finding:Finding;pages:Page[]})=>Promise<Finding>;
   memory?: Pick<Supermemory,'add'>;
   publish?:(m:Matter)=>Promise<{summary:string,lawyerBrief:string}>;
-  handoff?:(id:string,m:Matter)=>Promise<void>;
+  handoff?:(id:string,m:Matter)=>Promise<void|Date>;
 };
 type Apply = (q:PoolClient,m:Matter)=>Promise<unknown>;
 
@@ -60,8 +61,8 @@ export class Runner {
     const pool=this.ledger.pool, svc=this.services, {kind,ref}=job;
     if(kind==='handoff'){
       if(!svc.handoff) throw Error('Handoff unavailable.');
-      await svc.handoff(ref,m);
-      return async()=>null;
+      const due=await svc.handoff(ref,m);
+      return async q=>due?postpone(q,job,due):null;
     }
     if(kind==='extract'){
       const {rows:[f]}=await pool.query('SELECT receipt FROM cr_files WHERE id=$1 AND matter=$2',[ref,m.id]);

@@ -1,11 +1,12 @@
 import type { Pool, PoolClient } from 'pg';
 import { randomUUID } from 'node:crypto';
+import {quietHours,type Quiet} from './quiet.ts';
 import { DocumentError } from '../docx.ts';
 
 export const roles = ['transaction','finance','IP','chronology','contradictions'] as const;
 export type FileReceipt = {driveId:string; name:string; size:number; sha256:string; mime:string};
 export type Job = {id:string; matter:string; revision:number; kind:string; ref:string; attempts:number; lease:string};
-export type Matter = {id:string; owner:string; revision:number; objective:string; sealed:boolean; answers:string[]; updates:boolean; voice_notes?:boolean; call_once?:boolean};
+export type Matter = {id:string; owner:string; revision:number; objective:string; sealed:boolean; answers:string[]; updates:boolean; voice_notes?:boolean; call_once?:boolean; quiet?:Quiet|null};
 export const schema = `
 CREATE TABLE IF NOT EXISTS cr_matters (
  id uuid PRIMARY KEY, owner text NOT NULL, request_id text NOT NULL, objective text NOT NULL,
@@ -14,6 +15,7 @@ CREATE TABLE IF NOT EXISTS cr_matters (
 );
 ALTER TABLE cr_matters ADD COLUMN IF NOT EXISTS voice_notes boolean NOT NULL DEFAULT false;
 ALTER TABLE cr_matters ADD COLUMN IF NOT EXISTS call_once boolean NOT NULL DEFAULT false;
+ALTER TABLE cr_matters ADD COLUMN IF NOT EXISTS quiet jsonb;
 CREATE TABLE IF NOT EXISTS cr_files (
  id uuid PRIMARY KEY, matter uuid NOT NULL REFERENCES cr_matters ON DELETE CASCADE,
  receipt jsonb NOT NULL, digest text NOT NULL, created timestamptz NOT NULL DEFAULT now(),
@@ -88,14 +90,14 @@ export class Ledger {
     await q.query('INSERT INTO cr_jobs(id,matter,revision,kind,ref) VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING',
       [randomUUID(),m.id,m.revision,kind,ref]);
   }
-  async setUpdates(owner:string,id:string,enabled:unknown,voiceNotes?:unknown,callOnce?:unknown) {
+  async setUpdates(owner:string,id:string,enabled:unknown,voiceNotes?:unknown,callOnce?:unknown,quiet?:unknown) {
     if(typeof enabled!=='boolean'||(voiceNotes!==undefined&&typeof voiceNotes!=='boolean')||
       (callOnce!==undefined&&typeof callOnce!=='boolean')) throw new DocumentError('Specify communication preferences.');
     return this.tx(async q=>{
       const m=await this.owned(owner,id,q,true);
-      const {rows:[result]}=await q.query(`UPDATE cr_matters SET updates=$2,voice_notes=$3,call_once=$4
+      const {rows:[result]}=await q.query(`UPDATE cr_matters SET updates=$2,voice_notes=$3,call_once=$4,quiet=$5
         WHERE id=$1 RETURNING updates,voice_notes,call_once`,
-        [id,enabled,enabled&&(voiceNotes??m.voice_notes),enabled&&(callOnce??m.call_once)]);
+        [id,enabled,enabled&&(voiceNotes??m.voice_notes),enabled&&(callOnce??m.call_once),quiet===undefined?m.quiet:quietHours(quiet)]);
       // Do not deliver old reminders after a later opt-in.
       if (!enabled) await q.query(`UPDATE cr_jobs SET state='superseded' WHERE matter=$1 AND kind='notice'
         AND state IN ('pending','running','budget')`,[id]);

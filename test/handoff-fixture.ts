@@ -41,7 +41,7 @@ export async function setup(url='https://example.invalid'){
   const intake=new Intake(pool,{
     sendCode:async(who,code,lawyer)=>{if(lawyer===profile.id&&who===profile.owner)await h.code(card.email,code);else provider.code=code;},
     status:(who,id)=>review.status(who,id),received:async()=>{},done:async()=>{}
-  },env,h,(s,b)=>db.setUpdates(s.owner,s.matter,b.enabled,b.voice_notes,b.call_once));
+  },env,h,(s,b)=>db.setUpdates(s.owner,s.matter,b.enabled,b.voice_notes,b.call_once,b.quiet));
   await pool.query(schema);await pool.query(intakeSchema);await pool.query(reportSchema);
   await h.migrate();await h.migrate();
   const first=await db.create(owner,'Check the signed payment terms','unique',true);

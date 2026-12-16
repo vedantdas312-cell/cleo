@@ -43,7 +43,7 @@ export class Review {
       received:(owner,id,receipt)=>db.receipt(owner,id,receipt),
       done:(owner,id,q)=>db.finish(owner,id,undefined,undefined,q),
       status:(owner,id)=>this.status(owner,id)
-    },env,this.handoff,(s,b)=>db.setUpdates(s.owner,s.matter,b.enabled,this.voice&&b.voice_notes===true,this.call&&b.call_once===true));
+    },env,this.handoff,(s,b)=>db.setUpdates(s.owner,s.matter,b.enabled,this.voice&&b.voice_notes===true,this.call&&b.call_once===true,b.quiet));
     const investigator=new Investigator(env);
     if(env.SUPERMEMORY_API_KEY) this.memory=new Supermemory(env.SUPERMEMORY_API_KEY);
     const runner=new Runner(db,{
@@ -109,7 +109,7 @@ export class Review {
       const state=t.budget_paused?'work paused for budget review':t.blocked||s.unreadable||pendingUploads.length?'needs attention':!m.sealed?'awaiting upload confirmation':
         t.ready?(questions.length||t.checked>t.verified||!t.checked?'needs human review':'preliminary review ready'):
         t.delayed?'delayed':s.extracted<s.files?'extracting':s.reviewed<s.units?'reviewing':'cross-checking';
-      return {state,revision:m.revision,lastUpdate:now.changed,updates:m.updates,voice_notes:m.voice_notes,call_once:m.call_once,voiceAvailable:this.voice,callAvailable:this.call,...s,...t,
+      return {state,revision:m.revision,lastUpdate:now.changed,updates:m.updates,voice_notes:m.voice_notes,call_once:m.call_once,quiet:m.quiet,voiceAvailable:this.voice,callAvailable:this.call,...s,...t,
         pendingUploads,ready:state==='preliminary review ready',issues,questions:questions.map(q=>q.question)};
     });
   }

@@ -1,3 +1,4 @@
+import {postpone,resumeAt} from './quiet.ts';
 import type { PoolClient } from 'pg';
 import type { Ledger, Job, Matter } from './ledger.ts';
 
@@ -88,6 +89,8 @@ export async function prepareNotice(ledger:Ledger,job:Job,m:Matter,svc:Outreach)
       await release();
       return {delivery:current.updates?'superseded':'skipped'};
     }
+    const due=resumeAt(current.quiet);
+    if(due){await release();return postpone(q,job,due);}
     // The matter lock serializes stop requests, new uploads, answers and delivery.
     const medium=mediumAllowed(current,reserved,svc)?reserved:'text';
     if (reserved!==medium) await release();
