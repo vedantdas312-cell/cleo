@@ -5,7 +5,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { pathToFileURL } from 'node:url';
 import { target } from './deploy-maritime.mjs';
 
-export const agentId = '7ea7d5ff-273e-4dc0-a563-678cd54f3157';
+export const agentId = '5e748718-9073-464f-96af-8ebfffd13a29';
 const origin = 'https://onkeiki.com/api/v1/developer/';
 export function revisionConfig(commit, read = (path) => execFileSync('git', ['show', `${commit}:${path}`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })) {
   assert.match(commit ?? '', /^[a-f0-9]{40}$/, 'Use a full checked revision.');
