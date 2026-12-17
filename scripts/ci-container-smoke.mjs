@@ -8,6 +8,7 @@ assert.ok(image, 'Pass the locally built test image name.');
 const name = `cleo-ci-${randomBytes(6).toString('hex')}`;
 // Ephemeral test credentials only. No real account, provider or production DB.
 const reviewEnv = {
+  KEIKI_IDENTITY_SECRET:randomBytes(32).toString('hex'),
   CLEO_REVIEW_ENABLED:'true', INTAKE_DRIVE_ADMINS:'owner@workspace.invalid',
   INTAKE_DRIVE_OAUTH_JSON:JSON.stringify({email:'owner@workspace.invalid',client_id:'ci',client_secret:'ci',refresh_token:'ci'}),
   INTAKE_SECRET:randomBytes(32).toString('hex'), CLEO_TASK_SECRET:randomBytes(32).toString('hex'),
