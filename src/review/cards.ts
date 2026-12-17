@@ -57,8 +57,13 @@ export function routeVisual(result:unknown, origin:string, delivery:unknown, cha
   if(!p.url.startsWith(base+'/'))return result;
   const path=p.url.slice(base.length);
   if(!/^\/(?:cards\/(?:upload|payment|lawyer|[\w-]{43})|walk\/[\w-]{43})$/.test(path))return result;
-  const {presentation,...fields}=value;
+  const checklist=path==='/cards/upload', progress=/^\/cards\/[\w-]{43}$/.test(path);
+  const {presentation,unlock_code,...rest}=value;
+  const fields={...rest,...(path.startsWith('/walk/')&&unlock_code?{unlock_code}:{})};
+  const purpose=checklist?'Checklist for preparation only. Never call this an upload link. No code. For upload access use review_invitation on the same matter and return the connected Client Documents link. ':
+    progress?'Present this expiring progress snapshot now, alongside the measured status. No code. No time estimate. ':'';
+
   return {...fields,...(delivery==='vault'?{presentation}:{}),web_url:'https://pages.teyalaw.com'+path,
-    delivery_instruction:delivery==='vault'?'Check presentationDelivery. If not accepted, send web_url alone in the original direct iMessage. Never repeat the widget.':
-      'Send web_url alone as an ordinary message only to the same direct iMessage thread. Never use send_widget. Send any unlock_code in a separate private text.'};
+    delivery_instruction:purpose+(delivery==='vault'?'Check presentationDelivery. If not accepted, send web_url alone in the original direct iMessage. Never repeat the widget.':
+      'Send web_url alone as an ordinary message only to the same direct iMessage thread. Never use send_widget.'+(fields.unlock_code?' Send unlock_code in a separate private text.':''))};
 }

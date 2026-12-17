@@ -4,6 +4,9 @@ import { createHash } from 'node:crypto';
 import { access, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import JSZip from 'jszip';
+import { metadata } from '../src/intake/uploads.ts';
+import { extractEvidence } from '../src/evidence/index.ts';
+import { createDraftDocx } from '../src/draft-docx.ts';
 import { localScan } from '../src/intake/local-scan.ts';
 import { chunkSize, formats, Rejected, scan, type Upload } from '../src/intake/storage.ts';
 
@@ -85,4 +88,42 @@ test('type checks reject encrypted PDFs, disguised files, missing Office parts a
   assert.equal(await inspect(bytes,'docx','application/zip'),createHash('sha256').update(bytes).digest('hex'));
   const zip = new JSZip().file('x.exe',data);
   await assert.rejects(inspect(await zip.generateAsync({type:'nodebuffer'}),'zip','application/zip'),Rejected);
+});
+
+test('intake and extraction agree on scanned UTF-8 evidence, DOCX and ZIP members', async () => {
+  const cases: [string, string, string][] = [
+    ['note.TXT','text/plain','Terms'], ['note.MD','text/plain','# Terms'], ['note.markdown','text/markdown','# Terms'],
+    ['note.html','text/html','<p>Terms</p>'], ['note.HTM','text/plain','<p>Terms</p>'],
+    ['note.json','application/json','{"Terms":1}'], ['note.jsonl','application/json','{"Terms":1}\n{"Terms":2}'],
+    ['note.csv','text/plain','Terms,5'], ['note.tsv','text/plain','Terms\t5'], ['note.log','text/plain','Terms'],
+    ['note.srt','text/plain','1\nTerms'], ['note.vtt','text/vtt','WEBVTT\nTerms'],
+  ];
+  const inspect = async (name:string, bytes:Buffer, types:string[]) => {
+    const receipt = {id:'synthetic',...metadata(name,bytes.length)};
+    const digest = await localScan(receipt,async offset=>bytes.subarray(offset,offset+chunkSize),async (tool,args,dir)=>{
+      if(args.includes('--version'))return version();
+      if(tool==='file')return types.shift()!;
+      return clean(dir);
+    });
+    assert.equal(digest,createHash('sha256').update(bytes).digest('hex'));
+    assert.equal(types.length,0);
+    const rows=[];
+    for await(const row of extractEvidence(new Response(new Uint8Array(bytes)).body!,name))rows.push(row);
+    return rows;
+  };
+  const zip = new JSZip();
+  for (const [name,mime,content] of cases) {
+    zip.file(name,content);
+    const rows = await inspect(name,Buffer.from(content),[mime]);
+    assert.match(rows[0].text,/Terms/);
+    assert.ok(!rows[0].blocked);
+  }
+  const {bytes}=await createDraftDocx({title:'Terms',blocks:[{kind:'paragraph',text:'Terms apply.'}]});
+  zip.file('Terms.docx',bytes);
+  const results=await inspect('files.zip',await zip.generateAsync({type:'nodebuffer'}),['application/zip',...cases.map(c=>c[1]),'application/zip']);
+  assert.ok(results.some(r=>r.path==='files.zip!/Terms.docx' && r.text.includes('Terms apply.') && !r.blocked));
+  assert.ok(results.some(r=>r.path==='files.zip!/note.html' && r.text.includes('Terms')));
+  await assert.rejects(inspect('bad.md',Buffer.from('Terms'),['application/pdf']),Rejected);
+  await assert.rejects(inspect('bad.html',Buffer.from('safe\0binary'),['text/html']),Rejected);
+  await assert.rejects(inspect('bad.md',Buffer.from([65,255]),['text/plain']),Rejected);
 });

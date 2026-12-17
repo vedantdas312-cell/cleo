@@ -35,3 +35,29 @@ test('replicas reserve before scheduling and preserve paused work until more bud
     await create(22).tick();assert.equal(calls.length,2);
     assert.equal((await pool.query('SELECT * FROM cr_reservations')).rowCount,2);
   });
+
+test('one local scanner slot across batches and replicas without blocking review work', {skip:!process.env.INTAKE_TEST_DATABASE_URL},async t=>{
+  const f=await setup();t.after(f.close);
+  const {db,pool,m}=f;
+  const calls:string[]=[];
+  const create=()=>new Dispatch(pool,new Runner(db,{} as Runner['services']),{
+    INTAKE_SCAN_MODE:'clamav',TRIGGER_SECRET_KEY:'test',CLEO_TASK_SECRET:'x'.repeat(32)
+  },async(_,req)=>{calls.push(JSON.parse(String(req?.body)).payload.id);return Response.json({id:'job'});});
+  await db.tx(async q=>{
+    for(const ref of ['one','two','three'])await db.enqueue(q,{...m,revision:0},'extract',ref);
+    await db.enqueue(q,m,'analyze','one');
+  });
+  const a=create(),b=create();
+  await Promise.all([a.tick(),b.tick()]);
+  assert.equal(calls.length,2);
+  const held=async()=>(await pool.query("SELECT id FROM cr_jobs WHERE kind='extract' AND until_at>=now()")).rows;
+  assert.equal((await held()).length,1);
+  await pool.query("UPDATE cr_jobs SET state='running' WHERE kind='extract' AND until_at>=now()");
+  await b.tick();
+  assert.equal(calls.length,2);
+  await pool.query("UPDATE cr_jobs SET state='done',until_at=NULL WHERE state='running'");
+  await a.tick();
+  assert.equal((await held()).length,1);
+  assert.equal(new Set(calls).size,3);
+  assert.equal((await pool.query("SELECT count(*)::int n FROM cr_jobs WHERE kind='extract' AND state='pending' AND attempts=0 AND until_at IS NULL")).rows[0].n,1);
+});

@@ -96,7 +96,7 @@ export class Runner {
     };
     if(kind==='read'){
       const pages=await source(ref.split(','));
-      const notes=await svc.review({objective:m.objective,pages:pages.map(({id,name,page,text})=>({id,name,page,text}))});
+      const notes=await svc.review({objective:m.objective,pages:pages.map(({id,name,page,kind,text})=>({id,name,page,kind,text}))});
       if(notes.length!==pages.length||pages.some(p=>!notes.some(n=>n.pageId===p.id))) throw Error('Incomplete review.');
       return async q=>{
         for(const n of notes) await q.query('UPDATE cr_pages SET note=$2 WHERE id=$1',[n.pageId,n]);
@@ -177,7 +177,7 @@ export class Runner {
         pages.some(p=>p.id===s.pageId&&norm(p.text).includes(norm(s.quote)));
       if(!finding.sources.every(grounded)) return invalid;
       const visualEvidence=pages.map(p=>({id:p.id,stamp:pageStamp({...p,path:p.name,content:p.text})}));
-      const checked=await svc.verify({objective:m.objective,finding,pages:pages.map(({id,name,page,text})=>({id,name,page,text}))});
+      const checked=await svc.verify({objective:m.objective,finding,pages:pages.map(({id,name,page,kind,text})=>({id,name,page,kind,text}))});
       if(!Array.isArray(checked.sources)||!checked.sources.length||!checked.sources.every(grounded))return invalid;
       return async()=>checked.verified?{...checked,visualEvidence}:checked;
     }

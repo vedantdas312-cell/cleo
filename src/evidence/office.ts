@@ -37,13 +37,43 @@ function* sections(lines: Iterable<string>) {
   if (chunk) yield chunk;
 }
 
-function* wordText(doc: Document) {
-  for (const node of elements(doc, '*')) {
-    if (node.localName === 't' || node.localName === 'delText') yield node.textContent ?? '';
-    if (node.localName === 'tab' || node.localName === 'tc') yield '\t';
-    if (node.localName === 'p' || node.localName === 'br') yield '\n';
+const wordNamespaces = new Set([
+  'http://schemas.openxmlformats.org/wordprocessingml/2006/main',
+  'http://purl.oclc.org/ooxml/wordprocessingml/main',
+]);
+
+// Deleted and moved-away runs belong only in the revision record, never in the
+// current wording. Traverse in document order, including paragraphs in tables.
+function* wordText(node: Element, ns: string, gaps: Set<string>): Generator<string> {
+  const name = node.localName ?? '';
+  if (/^(drawing|pict|object|altChunk|subDoc|AlternateContent|sym|oMath|control|contentPart)$/.test(name))
+    gaps.add('Embedded, visual or alternate Word content needs inspection.');
+  if (node.namespaceURI === ns) {
+    if (name === 'del' || name === 'moveFrom' || name === 'delText') return;
+    // Page fields are layout instructions, not missing document wording.
+    if (name === 'instrText' && /^\s*(PAGE|NUMPAGES|SECTIONPAGES)(?:\s+\\\*\s+\w+)*\s*$/i.test(node.textContent ?? '')) return;
+    if (name === 't') {
+      check(!Array.from(node.childNodes).some(child => child.nodeType === 1), 'Malformed Word text run.');
+      yield node.textContent ?? '';
+      return;
+    }
+    if (name === 'tab' || name === 'ptab') yield '\t';
+    if (name === 'br' || name === 'cr') yield '\n';
+    if (name === 'noBreakHyphen') yield '\u2011';
+    if (name === 'softHyphen') yield '\u00ad';
+    if (/^(vanish|webHidden|dataBinding|ffData)$/.test(name)) gaps.add('Hidden or dynamic Word content needs inspection.');
+  }
+  for (let child = node.firstChild; child; child = child.nextSibling) {
+    if (child.nodeType === 1) yield* wordText(child as Element, ns, gaps);
+    else if ((child.nodeType === 3 || child.nodeType === 4) && child.textContent?.trim())
+      gaps.add('Unsupported Word text or field instructions need inspection.');
+  }
+  if (node.namespaceURI === ns) {
+    if (name === 'p' || name === 'tr') yield '\n';
+    if (name === 'tc') yield '\t';
   }
 }
+
 function* changes(doc: Document, key: string) {
   const serializer = new XMLSerializer();
   for (const el of elements(doc, '*')) {
@@ -55,31 +85,115 @@ function* changes(doc: Document, key: string) {
 
 async function* word(source: Source, parts: Parts): AsyncGenerator<Row> {
   const doc = parse(parts, 'word/document.xml');
-  check(doc.documentElement?.localName === 'document', 'Invalid Word document.');
+  const root = doc.documentElement;
+  const ns = root?.namespaceURI;
+  check(root?.localName === 'document' && ns && wordNamespaces.has(ns), 'Invalid Word document.');
+  const bodies = doc.getElementsByTagNameNS(ns, 'body');
+  check(bodies.length === 1 && bodies[0].parentNode === root, 'Missing or invalid Word body.');
   const types = parse(parts, '[Content_Types].xml');
-  check(elements(types, 'Override').some(t => t.getAttribute('ContentType') ===
-    'application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml'), 'Unsupported or macro-enabled Word document.');
+  const main = elements(types, 'Override').filter(t => t.getAttribute('PartName') === '/word/document.xml');
+  check(main.length === 1 && main[0].getAttribute('ContentType') ===
+    'application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml' &&
+    !/macroEnabled/i.test(parts.get('[Content_Types].xml')!.toString('utf8')), 'Unsupported or macro-enabled Word document.');
+  const targets = elements(parse(parts, '_rels/.rels'), 'Relationship')
+    .filter(r => r.getAttribute('Type')?.endsWith('/officeDocument'));
+  check(targets.length === 1 && targets[0].getAttribute('TargetMode') !== 'External' &&
+    /^\/?word\/document\.xml$/.test(targets[0].getAttribute('Target') ?? ''), 'Invalid Word document relationship.');
+
   let supplemental = 0;
   const annotations = { ...source, path: source.path + '::changes' };
-  for (const key of parts.keys()) {
-    if (key.startsWith('word/') && key.endsWith('.xml')) {
-      const current = key === 'word/document.xml' ? doc : parse(parts, key);
-      for (const text of sections(changes(current, key))) yield row(annotations, ++supplemental, 'docx-changes', text);
+  const gaps = new Set<string>();
+  // A package can retain stories from an earlier revision. Only active body
+  // references through the matching internal relationship establish current text.
+  const relNS = ns.startsWith('http://purl.') ? 'http://purl.oclc.org/ooxml/officeDocument/relationships'
+    : 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+  const relsKey = 'word/_rels/document.xml.rels';
+  const rels = new Map<string,{type:string,key:string}>();
+  if (parts.has(relsKey)) {
+    for (const rel of elements(parse(parts, relsKey), 'Relationship')) {
+      const id = rel.getAttribute('Id'), target = rel.getAttribute('Target'), type = rel.getAttribute('Type');
+      if (!id || !target || !type?.startsWith(relNS + '/') || rel.getAttribute('TargetMode') === 'External') continue;
+      check(!rels.has(id), 'Duplicate Word relationship.');
+      rels.set(id, {type:type.slice(relNS.length + 1),key:posix.resolve('/word', target).slice(1)});
     }
   }
-  let pages = 0;
+  const stories = new Map<string,string>();
+  const notes = new Set<string>();
+  for (const ref of ['header','footer','footnote','endnote','comment']) {
+    const targets = [...rels.values()].filter(r => r.type === ref + 's');
+    for (const node of Array.from(bodies[0].getElementsByTagNameNS(ns, ref + 'Reference'))) {
+      let parent = node.parentNode as Element | null;
+      while (parent && parent !== bodies[0] && !(parent.namespaceURI === ns &&
+        /^(del|moveFrom|sectPrChange)$/.test(parent.localName ?? ''))) parent = parent.parentNode as Element | null;
+      if (parent !== bodies[0]) continue;
+      if (ref === 'header' || ref === 'footer') {
+        const rel = rels.get(node.getAttributeNS(relNS,'id') ?? '');
+        if (rel?.type === ref) stories.set(rel.key, ref === 'header' ? 'hdr' : 'ftr');
+        else gaps.add('A referenced Word header or footer is missing.');
+      } else {
+        const id = node.getAttributeNS(ns,'id');
+        if (targets.length === 1 && id) notes.add(targets[0].key + ':' + ref + ':' + id);
+        else gaps.add('A referenced Word note or comment is missing.');
+      }
+    }
+  }
+  for (const key of parts.keys()) {
+    if (!key.startsWith('word/') || !key.endsWith('.xml')) continue;
+    const current = key === 'word/document.xml' ? doc : parse(parts, key);
+    for (const change of sections(changes(current, key))) {
+      for (const text of chunksOf(change, 5000)) yield row(annotations, ++supplemental, 'word-changes', text);
+    }
+    const story = current.documentElement;
+    if (story?.namespaceURI !== ns || !/^(hdr|ftr|footnotes|endnotes|comments)$/.test(story.localName ?? '')) continue;
+    const active: Element[] = [];
+    if (story.localName === 'hdr' || story.localName === 'ftr') {
+      if (stories.get(key) === story.localName) {
+        active.push(story);
+        stories.delete(key);
+      } else gaps.add('Unreferenced Word header or footer excluded. Inspect the original.');
+    } else {
+      const item = story.localName!.slice(0, -1);
+      for (const note of Array.from(story.getElementsByTagNameNS(ns, item))) {
+        if (note.parentNode !== story) continue;
+        if (notes.delete(key + ':' + item + ':' + note.getAttributeNS(ns, 'id'))) {
+          if (item !== 'comment') active.push(note); // Comments are revision evidence above.
+        } else if (item !== 'comment' && !/^(separator|continuationSeparator|continuationNotice)$/.test(note.getAttributeNS(ns,'type') ?? ''))
+          gaps.add('Unreferenced Word note excluded. Inspect the original.');
+      }
+    }
+    const extra = { ...source, path: source.path + '::' + key };
+    let unit = 0;
+    for (const part of active) {
+      for (const text of chunksOf(Array.from(wordText(part, ns, gaps)).join(''), 5000))
+        if (text.trim()) yield row(extra, ++unit, 'word-text', text);
+    }
+  }
+  if (notes.size) gaps.add('A referenced Word note or comment is missing.');
+  if (stories.size) gaps.add('A referenced Word header or footer is missing.');
+
+  let pages = 0, incomplete = false;
   try {
     for await (const result of wordPages(source)) {
       pages = result.page;
+      incomplete ||= !!result.blocked || !result.text.trim();
       yield result;
     }
   } catch (error) {
-    const why = 'Word pagination incomplete. ' + reason(error);
-    yield row(source, pages + 1, 'docx', '', why);
-    const fallback = { ...source, path: source.path + '::unpaginated' };
-    let section = 0;
-    for (const text of sections(wordText(doc))) yield row(fallback, ++section, 'docx-xml', text, why);
+    // No renderer is required for verified static text. A failure midway through
+    // real pages is different: preserve the pages and report the interruption.
+    if (process.platform === 'linux') console.warn('Using Word text units.', reason(error));
+    if (pages) gaps.add('Word pagination interrupted. ' + reason(error));
+    incomplete = true;
   }
+  if (!pages || incomplete) {
+    const fallback = pages ? { ...source, path: source.path + '::unpaginated' } : source;
+    let unit = 0;
+    for (const text of chunksOf(Array.from(wordText(bodies[0], ns, gaps)).join(''), 5000))
+      if (text.trim()) yield row(fallback, ++unit, 'word-text', text);
+    if (!unit) gaps.add('No readable Word body text. Inspect the original.');
+  }
+  let issue = 0;
+  for (const gap of gaps) yield row({ ...source, path: source.path + '::coverage' }, ++issue, 'word-coverage', '', gap);
 }
 
 function richText(node: Element) {

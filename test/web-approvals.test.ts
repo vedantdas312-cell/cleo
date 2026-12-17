@@ -41,17 +41,45 @@ async function fixture(t:TestContext){
 }
 
 test('verified Google sign-in connects Drive directly, once, and records the result',opts,async t=>{
-  const {prepare,send,receipts,m,pool,tool,email}=await fixture(t);
+  const {prepare,send,receipts,m,pool,tool,email,web}=await fixture(t);
   const shares:string[]=[];
   t.mock.method(Vault.prototype,'allocate',async()=>randomUUID());
   t.mock.method(Vault.prototype,'folder',async()=> 'folder');
   t.mock.method(Vault.prototype,'share',async(folder:string,to:string,role:string)=>{shares.push(folder+' '+to+' '+role);return 'permission'});
   await pool.query('UPDATE intake_rooms SET sync_due=NULL,client_email=NULL');
+  const lookup=(input={})=>tool('review_invitation',input);
+  const checkUnavailable=(result:any,status:string)=>{
+    assert.equal(result.status,status);
+    assert.equal(result.connected,false);
+    for(const field of ['folder','upload','web_url','unlock_code','approval_input'])assert.equal(result[field],undefined);
+  };
+  checkUnavailable(await lookup(),'not_connected');
   const {login,card}=await prepare('review_invitation',{email});
+  checkUnavailable(await lookup(),'sign_in_pending');
+  checkUnavailable(await lookup({email}),'sign_in_pending');
+  const execute=web.execute;
+  let inFlight;
+  web.execute=async(...args)=>{
+    inFlight=await lookup();
+    return execute(...args);
+  };
   await assert.rejects(tool('approve_review_action',card,native()));
   await assert.rejects(send({...login,jwt:JSON.stringify({email:'wrong@example.org'})}));
   assert.equal(shares.length,0);
-  assert.match((await send(login)).upload,/folders\/uploads$/);
+  const connected=await send(login);
+  assert.match(connected.upload,/folders\/uploads$/);
+  checkUnavailable(inFlight,'connecting');
+  await assert.rejects(lookup({email:'different@example.org'}));
+  await assert.rejects(lookup({email:'invalid'}));
+  for(const input of [{},{email},{email:email.toUpperCase()}]){
+    const response=await lookup(input);
+    assert.equal(response.connected,true);
+    assert.equal(response.matter_id,m.id);
+    assert.equal(response.upload,connected.upload);
+    for(const field of ['folder','web_url','unlock_code','approval_input'])assert.equal(response[field],undefined);
+  }
+  assert.match(receipts[0],/review_invitation with this matter_id only, without email/);
+  assert.equal((await pool.query("SELECT FROM drive_decisions WHERE kind='drive'")).rowCount,1);
   await assert.rejects(send(login));
   assert.deepEqual(shares,['folder '+email+' reader','uploads '+email+' writer']);
   assert.equal(receipts.length,1);
@@ -168,4 +196,33 @@ test('decision notice resolves only the verified original sender on the pinned a
   const {decide}=await (await prepare()).signIn();
   assert.equal((await send({...decide(),phone:'+12025550146'})).notice,true);
   assert.equal(deliveries,1);
+});
+
+test('Drive retries stay on the original matter and cannot pick a different connected review',opts,async t=>{
+  const {tool,pool,email,review,owner,m,web,db}=await fixture(t);
+  const original={objective:'Check a new deal',request_id:'new-deal'};
+  const {matter_id,instruction}=await tool('open_review',original);
+  assert.match(instruction,/Public checklist only/);
+  const invitation=await tool('review_invitation',{matter_id,email});
+  const link=await web.offer(await db.owned(owner,matter_id),invitation.approval_input,direct);
+  assert.equal(link.status,'google_connection_required');
+  const retry=await tool('open_review',original);
+  assert.equal(retry.status,'sign_in_pending');
+  assert.equal(retry.matter_id,matter_id);
+  assert.equal(retry.upload,undefined);
+  const wrongRequest={...original,request_id:'where-to-upload'};
+  const blocked=await tool('open_review',wrongRequest);
+  assert.equal(blocked.status,'confirm_matter');
+  assert.equal(blocked.matter_id,undefined);
+  assert.equal((await pool.query('SELECT FROM cr_matters')).rowCount,2);
+  assert.equal((await tool('review_invitation',{matter_id})).upload,undefined);
+  assert.equal((await tool('review_invitation',{matter_id:m.id})).upload,'https://drive.google.com/drive/folders/uploads');
+  await assert.rejects(review.tool('other','review_invitation',{matter_id:m.id},direct));
+  await pool.query("UPDATE drive_decisions SET expires=now()-interval '1 second'");
+  assert.equal((await tool('review_invitation',{matter_id})).status,'not_connected');
+  const distinct=await tool('open_review',{...wrongRequest,separate_matter:true});
+  assert.ok(distinct.matter_id&&distinct.matter_id!==matter_id);
+  const connected=await tool('open_review',{objective:m.objective,request_id:'unique'});
+  assert.equal(connected.upload,'https://drive.google.com/drive/folders/uploads');
+  assert.equal(connected.matter_id,m.id);
 });

@@ -1,11 +1,12 @@
 import type {Pool,PoolClient} from 'pg';
+import {setTimeout as delay} from 'node:timers/promises';
 import {randomUUID} from 'node:crypto';
 import {Readable} from 'node:stream';
 import {open as openFile,unlink} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {ensure,schema,transaction} from './access.ts';
-import {chunkSize,matterVault,scan,Vault} from './storage.ts';
+import {chunkSize,DriveNotReady,matterVault,scan,Vault} from './storage.ts';
 import {metadata} from './uploads.ts';
 import {provision} from './workspace.ts';
 import {address} from '../handoff/mail.ts';
@@ -37,7 +38,15 @@ export class Intake {
       email=address(email);
       ensure(email&&email!==vault.principal(),403);
       // Keep the matter locked across the separately committed, retry-safe Drive IDs and email pin.
-      const {id}=await provision(this.pool,vault,owner,matter);
+      // Under the same verified claim, retry a transient setup failure once.
+      // Provision reuses committed Drive IDs and rechecks parents and permissions.
+      // No client grant has been attempted at this point.
+      const setup=()=>provision(this.pool,vault,owner,matter);
+      const {id}=await setup().catch(async error=>{
+        if(!(error instanceof DriveNotReady))throw error;
+        await delay(750);
+        return setup();
+      });
       ensure((await this.pool.query(`UPDATE intake_rooms SET client_email=$2 WHERE id=$1
         AND (client_email IS NULL OR client_email=$2)`,[id,email])).rowCount,409);
       await q.query('SELECT id FROM intake_rooms WHERE id=$1 FOR UPDATE',[id]);
@@ -62,8 +71,8 @@ export class Intake {
       return {folder:link(room.folder),upload:link(room.uploads),email};
     });
   }
-  async links(owner:string,matter:string){
-    const room=await this.room(owner,matter);
+  async links(owner:string,matter:string,q:Pool|PoolClient=this.pool){
+    const room=await this.room(owner,matter,q);
     if(!room?.client_email||!room.sync_due)return {connected:false};
     return {connected:true,folder:link(room.folder),upload:link(room.uploads),email:room.client_email,
       lastChecked:room.synced,checkFailed:room.sync_failed};
@@ -107,7 +116,10 @@ export class Intake {
           if(!readable)unsupported++;else total+=file.size;
           const {rows:[receipt]}=await q.query(`INSERT INTO intake_receipts(id,room,name,mime,size,position,stage,drive_id,revision,sha256,source_id,path_ids)
             VALUES($1,$2,$3,$4,$5,$5,$6,$7,$8,$9,$10,$11)
-            ON CONFLICT(room,source_id,revision) DO UPDATE SET path_ids=EXCLUDED.path_ids,stage=EXCLUDED.stage
+            ON CONFLICT(room,source_id,revision) DO UPDATE SET path_ids=EXCLUDED.path_ids,stage=EXCLUDED.stage,
+              name=CASE WHEN intake_receipts.size=0 THEN EXCLUDED.name ELSE intake_receipts.name END,
+              mime=CASE WHEN intake_receipts.size=0 THEN EXCLUDED.mime ELSE intake_receipts.mime END,
+              size=CASE WHEN intake_receipts.size=0 THEN EXCLUDED.size ELSE intake_receipts.size END
             RETURNING id`,[randomUUID(),room.id,name,meta?.mime||file.mime,meta?.size||0,readable?'received':'unsupported',key,revision,file.sha256,file.id,JSON.stringify(parents)]);
           if(!readable||!meta)continue;
           if(await this.db.receipt(owner,matter,{driveId:receipt.id,name:meta.name,location:name,mime:meta.mime,size:meta.size,sha256:file.sha256},q))added++;

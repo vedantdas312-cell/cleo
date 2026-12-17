@@ -2,7 +2,7 @@ import { calculationInstructions, calculations, workings, shareIssue, type Share
 import { specialistInstructions } from './specialists.ts';
 import { choice, list, optionalText, record, request, sentence } from './structured.ts';
 
-export type Page = { id: string; name: string; page: number; text: string };
+export type Page = { id: string; name: string; page: number; kind?: string; text: string };
 export type Note = { pageId: string; summary: string; quotes: string[]; issues: string[] };
 export type Finding = {
   title: string; consequence: string; counterpoint: string; action: string; question?: string;
@@ -31,7 +31,7 @@ const challenge = record({
   concern: optionalText, question: optionalText,
 });
 
-const reading = `Read every supplied page in full, including tables, footnotes, headers and
+const reading = `Read every supplied source unit in full. Only rendered pdf or docx (including OCR and mixed) has physical page numbers. For other kinds, especially Word XML, cite unit numbers and clause headings, never infer visual layout. Include tables, footnotes, headers and
 qualifiers. Return exactly one note per page, in order, copying id to pageId. Summarize
 the document name, page, clause, version/status, parties and operative effect. Never infer
 execution from a date, specimen or recital. Capture all material text as separate exact,
