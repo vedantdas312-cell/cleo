@@ -207,6 +207,13 @@ test('spacing recovery rejects ambiguous originals, invented terms, partial amou
     const reader = fixture({notes:[{...notes[0],quotes:['Buyer shall pay $60']}]});
     await assert.rejects(reader.investigator.review({objective,pages:[changed]}), /citation/);
   }
+  for (const separator of ['.', ',']) {
+    const changed = {...page,text:'Buyer shall pay $60'+separator+'500 on acceptance.'};
+    for (const quote of ['Buyer\nshall pay $60'+separator, '500 on acceptance.', separator+'500 on acceptance.']) {
+      const reader = fixture({notes:[{...notes[0],quotes:[quote]}]});
+      await assert.rejects(reader.investigator.review({objective,pages:[changed]}), /citation/);
+    }
+  }
   const both = {...page, text:page.text + '\n' + page.text.replace('\n','\t')};
   await assert.rejects(fixture({notes:[notes[0]]}).investigator.review({objective,pages:[both]}), /citation/);
   const partial = {...report,sources:[{...sources[0],quote:'Buyer  shall pay $600'}]};

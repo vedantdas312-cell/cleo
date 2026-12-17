@@ -1,11 +1,13 @@
 const compact = (value: string) => value.trim().replace(/\s+/g, ' ');
 
 function cutsToken(text: string, at: number, end: number) {
+  // Check either side of the separator, including a cut just after it.
+  const splitsNumber = (boundary: number) =>
+    /\d[.,]\d/.test(text.slice(Math.max(0, boundary - 2), boundary + 2));
   const word = /[\p{L}\p{N}]/u;
   return (at > 0 && word.test(text[at-1]) && word.test(text[at])) ||
     (end < text.length && word.test(text[end-1]) && word.test(text[end])) ||
-    /\d[.,]\d/.test(text.slice(Math.max(0,at-2),at+1)) ||
-    /\d[.,]\d/.test(text.slice(end-1,end+2));
+    splitsNumber(at) || splitsNumber(end);
 }
 
 // Whitespace may change in transit. Resolve to a contiguous slice on the cited
