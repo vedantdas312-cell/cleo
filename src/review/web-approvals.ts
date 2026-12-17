@@ -92,7 +92,9 @@ export class WebApprovals {
       check(binding===r.binding);
       const show=async(subject:string)=>{
         check(r.kind==='intro'&&r.payload.data.epoch===m.share_epoch);
-        const fresh=random();
+        // Reopening this exact card in a verified tab must not invalidate another
+        // tab. The decision row still expires and can only be claimed once.
+        const fresh=this.sign('intro-session',binding,subject);
         await q.query('UPDATE review_web SET session_hash=$2,subject=$3,challenge=NULL WHERE decision=$1',[r.id,hash(fresh),subject]);
         return {page:{session:fresh,details:r.payload.details,email,expires:r.expires,transcript:r.payload.data.transcript}};
       };

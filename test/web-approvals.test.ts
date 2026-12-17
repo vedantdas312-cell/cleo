@@ -97,11 +97,14 @@ test('remembered browser opens the private card immediately, forwarded links and
   assert.deepEqual(await web.submit(open,'wrong'),{locked:true});
   const ready:any=await web.submit(open,device);
   assert.equal(ready.details,next.card.details);
+  const secondTab:any=await web.submit(open,device);
+  assert.equal(secondTab.details,ready.details);
   assert.equal(receipts.length,0);assert.equal(sent.length,0);
   await assert.rejects(send({...open,step:'introduce',approved:true}));
   await assert.rejects(send({...open,step:'introduce',session:page.session}));
   const tap=()=>send({...open,step:'introduce',session:ready.session});
   const race=await Promise.allSettled([tap(),tap()]);
+  await assert.rejects(send({...open,step:'introduce',session:secondTab.session}));
   assert.equal(race.filter(x=>x.status==='fulfilled').length,1);
   assert.equal((await pool.query('SELECT FROM drive_grants WHERE expires IS NULL')).rowCount,1);
   assert.equal(receipts.length,1);
