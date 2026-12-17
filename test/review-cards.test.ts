@@ -42,7 +42,9 @@ test('counsel profile carries the supplied portrait, direct email and scope of a
   const image=html.match(/<img src="data:image\/jpeg;base64,([^"]+)" alt="Jesse Strauss">/);
   assert.ok(image);
   assert.deepEqual(Buffer.from(image[1],'base64'),readFileSync(new URL('../src/review/jesse-strauss.jpg',import.meta.url)));
-  const text=html.replace(image[0],'');
+  const text=html.replace(image[0],'').replace(/<script>[\s\S]*?<\/script>/,'');
+  assert.match(text,/class="ticket-float"/);
+  assert.match(text,/prefers-reduced-motion:reduce/);
   assert.match(text,/<h1>Jesse Strauss<\/h1>/);
   assert.match(text,/mailto:Jesse@yourfractionalgc\.com/);
   assert.match(text,/Series C and D/);

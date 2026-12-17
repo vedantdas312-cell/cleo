@@ -1,6 +1,17 @@
-import { readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, readFileSync } from 'node:fs';
 
-// This view runs inside Messages. Keep it self-contained and script-free.
+// Only the public lawyer profile uses JS. Pin the exact local bundle and
+// leave the server-rendered, floating ticket intact in script-free viewers.
+const bundle = new URL('../../dist/landing/ticket.js', import.meta.url);
+const motion = existsSync(bundle) ? readFileSync(bundle, 'utf8').replace(/<\/script/gi,'<\\/script') : '';
+const motionHash = createHash('sha256').update(motion).digest('base64');
+export function cardPolicy(path: string) {
+  const base = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none';";
+  if (path !== 'lawyer') return base;
+  return base + " img-src data:;" + (motion ? ` script-src 'sha256-${motionHash}';` : '');
+}
+
 const shapes = {
   arrow:'M4 12h16m-6-6 6 6-6 6',
   mail:'M3 5h18v14H3zm0 1 9 7 9-7',
@@ -37,7 +48,25 @@ summary::-webkit-details-marker{display:none}summary svg{color:var(--blue);margi
 .hint svg{margin-top:1px;width:18px;height:18px}
 blockquote{font-family:Georgia,serif;font-size:clamp(21px,5.9vw,25px);letter-spacing:-.022em;line-height:1.38;margin-top:6px}
 .counsel{container-type:inline-size}
-.pass{position:relative;display:grid;grid-template-columns:61% 39%;color:#441f0c;border-radius:3.4cqw;overflow:hidden;background:radial-gradient(ellipse 66% 82% at 42% 32%,#ffd1a6 0%,#ffb676 46%,#ff8b40 81%,#f7772a);-webkit-mask:radial-gradient(circle at 61% 0,transparent 2.65cqw,#000 2.9cqw) top/100% 51% no-repeat,radial-gradient(circle at 61% 100%,transparent 2.65cqw,#000 2.9cqw) bottom/100% 51% no-repeat}
+.ticket-space{position:relative;padding:16px 3.5% 22px;perspective:1200px;isolation:isolate}
+.ticket-space:before{content:"";position:absolute;inset:auto 11% 11px;height:7%;border-radius:50%;background:#54220347;filter:blur(8px);animation:shade 5.2s ease-in-out infinite}
+.ticket-float{position:relative;transform-style:preserve-3d;animation:floatTicket 5.2s ease-in-out infinite}
+.tilt{will-change:transform;transform-style:preserve-3d;transition:transform 420ms cubic-bezier(.22,1,.36,1);touch-action:pan-y pinch-zoom;user-select:none;-webkit-user-select:none;cursor:grab}
+.tilt[data-hover]{transition:none}.tilt:active{cursor:grabbing}
+.ticket-space:has([data-hover]) :is(.ticket-float,.pass:before),.ticket-space:has([data-hover]):before{animation-play-state:paused}
+@keyframes floatTicket{
+  0%,100%{transform:translateY(4px) rotateX(5deg) rotateY(-5deg) rotateZ(-2.2deg)}
+  50%{transform:translateY(-8px) rotateX(-4deg) rotateY(5deg) rotateZ(1.6deg)}
+}
+@keyframes shade{50%{transform:scaleX(.82);opacity:.5}}
+.warp,.glare,.pass:before{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+.warp{opacity:.83;z-index:-1}
+.pass:before{content:"";width:170%;left:-60%;background:radial-gradient(ellipse at 42% 34%,#ffddac,#ff9b59 42%,#ed6418 76%);animation:drift 8s ease-in-out infinite alternate;z-index:-2}
+@keyframes drift{to{transform:translateX(26%)}}
+.glare{background:var(--glare,transparent)}
+@media(prefers-color-scheme:dark){.ticket-space:before{background:#000b}}
+@media(prefers-reduced-motion:reduce){.ticket-float,.ticket-space:before,.pass:before{animation:none}.tilt{cursor:auto}}
+.pass{position:relative;isolation:isolate;display:grid;grid-template-columns:61% 39%;color:#441f0c;border-radius:3.4cqw;overflow:hidden;background:radial-gradient(ellipse 66% 82% at 42% 32%,#ffd1a6 0%,#ffb676 46%,#ff8b40 81%,#f7772a);-webkit-mask:radial-gradient(circle at 61% 0,transparent 2.65cqw,#000 2.9cqw) top/100% 51% no-repeat,radial-gradient(circle at 61% 100%,transparent 2.65cqw,#000 2.9cqw) bottom/100% 51% no-repeat}
 .pass:after{content:"";position:absolute;inset:0 auto 0 61%;width:1px;background:repeating-linear-gradient(#50271099 0 5px,transparent 5px 10px)}
 .paper{position:relative;display:flex;flex-direction:column;justify-content:space-between;align-items:flex-start;gap:4cqw;min-height:57.35cqw;padding:6cqw 2cqw 6cqw 5.8cqw;text-transform:uppercase}
 .ink{position:absolute;inset:0;width:100%;height:100%;mix-blend-mode:soft-light;opacity:.65;pointer-events:none}
@@ -144,18 +173,20 @@ ${note('When you’re done in Drive, tell me “All uploaded” in Messages.')}`
 const portrait=readFileSync(new URL('./jesse-strauss.jpg',import.meta.url)).toString('base64');
 const lawyer=screen('Lawyer introduction',`
 <div class="counsel">
+<div class="ticket-space"><div class="ticket-float"><div class="ticket-mount"></div>
 <div class="pass">
 <svg class="ink" aria-hidden="true"><filter id="grain"><feTurbulence type="fractalNoise" baseFrequency=".8" numOctaves="3" stitchTiles="stitch"/></filter><rect width="100%" height="100%" filter="url(#grain)"/></svg>
 <div class="paper"><span>Your Fractional<br>General Counsel</span>
 <h1>Jesse Strauss</h1><span>Strauss Law PLLC</span></div>
-<img src="data:image/jpeg;base64,${portrait}" alt="Jesse Strauss"></div>
+<img src="data:image/jpeg;base64,${portrait}" alt="Jesse Strauss"></div></div></div>
 <a class="contact" href="mailto:Jesse@yourfractionalgc.com">${icon('mail')}Jesse@yourfractionalgc.com${icon('arrow')}</a>
 </div>
 <section class="fit"><h2>Why I’d ask Jesse</h2>
 <p>As Common Living’s general counsel, Jesse closed its Series C and D funding rounds.</p>
 <p>For a deal paid in stages, he can check <mark>how much equity the investor keeps</mark> if the second payment never arrives.</p></section>
 ${disclosure('What would Jesse receive?', 'After you approve with Face ID, I’ll introduce you both by email. Jesse gets a separate brief with your questions and my findings, plus 24 hours of viewing access to the entire matter folder, including drafts and new uploads. Downloaded copies can’t be recalled.')}
-${note('Reply “Introduce me” in Messages. You’ll see what I’d share before you approve.')}`);
+${note('Reply “Introduce me” in Messages. You’ll see what I’d share before you approve.')}
+${motion ? `<script>${motion}</script>` : ''}`);
 const underline='<svg class="stroke" viewBox="0 0 70 10" preserveAspectRatio="none" aria-hidden="true"><path d="M2 7 Q24 1 68 4" pathLength="1" stroke="#226df9" stroke-width="2.6" stroke-linecap="round" fill="none"/></svg>';
 function controls(n:number,back:string,next:string,title:string){
   return `<div class="nav">${n===1?'<span class="index">1 <small>/ 3</small></span>':`<label for="${back}">Back</label>`}<span class="dots" aria-hidden="true">${[1,2,3].map(i=>'<span class="'+(n===i?'on':'')+'"></span>').join('')}</span>

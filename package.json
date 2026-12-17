@@ -27,7 +27,7 @@
     "google:authorize": "node scripts/google-authorize.mjs",
     "local:contract": "node --env-file=.local/cleo-local.env --env-file=.local/supermemory.env scripts/local-contract.ts",
     "web:dev": "vite --config web/vite.config.ts --host 127.0.0.1",
-    "web:build": "vite build --config web/vite.config.ts",
+    "web:build": "vite build --config web/vite.config.ts && vite build --config web/ticket.vite.config.ts",
     "pretest": "npm run web:build"
   },
   "dependencies": {
