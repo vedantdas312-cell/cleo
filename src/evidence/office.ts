@@ -100,6 +100,17 @@ function savedLayout(parts: Parts, body: Element, ns: string, text: string) {
   } catch { /* Optional metadata cannot establish page locations. Use the renderer. */ }
 }
 
+// A saved page boundary is not a size bound. Keep the physical page number
+// on every part and distinguish rows by path for UNIQUE(file_id,path,page).
+function* pageParts(page: Row): Generator<Row> {
+  if (page.text.length <= 5000) { yield page; return; }
+  let part = 0;
+  for (const text of chunksOf(page.text, 5000)) {
+    if (text.trim()) yield { ...page, path: page.path + ' · part ' + (++part), text };
+  }
+  if (!part) yield { ...page, text: '', blocked: page.blocked ?? 'No readable Word page text.' };
+}
+
 function* changes(doc: Document, key: string) {
   const serializer = new XMLSerializer();
   for (const el of elements(doc, '*')) {
@@ -203,7 +214,7 @@ async function* word(source: Source, parts: Parts, mode?: string): AsyncGenerato
   const saved = !gaps.size && savedLayout(parts, bodies[0], ns, marked);
   if (saved) {
     const layout = { ...source, path: source.path + ' (saved Word layout)' };
-    for (const [index, text] of saved.entries()) yield row(layout, index + 1, 'docx', text);
+    for (const [index, text] of saved.entries()) yield* pageParts(row(layout, index + 1, 'docx', text));
   } else {
     let pages = 0, incomplete = false;
     const bodyText = marked.replaceAll('\f', '');
@@ -218,7 +229,7 @@ async function* word(source: Source, parts: Parts, mode?: string): AsyncGenerato
         }
         pages = result.page;
         incomplete ||= !!result.blocked || !result.text.trim();
-        yield result;
+        yield* pageParts(result);
       }
     } catch (error) {
       // No renderer is required for verified static text. A failure midway through

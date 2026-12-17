@@ -307,6 +307,15 @@ test('saved Word boundaries must match the page count and exclude ambiguous sect
   const pages = await run();
   assert.deepEqual(pages.map(r=>[r.page,r.kind,r.path]),[1,2].map(n=>[n,'docx','input.docx (saved Word layout)']));
   assert.ok(pages[0].text.endsWith('First page') && pages[1].text.startsWith('Second page'));
+  const oversized = 'A'.repeat(4999) + '🪐' + 'B'.repeat(495000);
+  doc.file('word/document.xml',marked.replace('Second page',oversized));
+  const split = await read('input.docx',await doc.generateAsync({type:'nodebuffer',compression:'DEFLATE'}));
+  const parts = split.slice(1);
+  assert.equal(split[0].page,1);
+  assert.ok(parts.length > 100 && parts.every((r,i) => r.kind==='docx' && r.page===2 && !r.blocked &&
+    r.text.isWellFormed() && r.text.length <= 5000 && r.path.endsWith(' · part '+(i+1))));
+  assert.equal(parts.map(r=>r.text).join(''),oversized+'\n');
+  doc.file('word/document.xml',marked);
   count(3);
   assert.equal((await run())[0].kind,'word-text');
   count(2);
