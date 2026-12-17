@@ -66,7 +66,7 @@ async function* route(source: Source, context: Context, depth: number): AsyncGen
     check(!starts('d0cf11e0a1b11ae1'), 'Encrypted or legacy Office file.');
     check(starts('504b0304') || starts('504b0506'), mismatch);
     if (ext === '.zip') yield* archive(source, context, depth);
-    else yield* office(source, context.budget, ext === '.docx');
+    else yield* office(source, context.budget, ext === '.docx', context.env.CLEO_WORD_RENDERER);
   } else if (Object.hasOwn(textFormats, ext.slice(1))) {
     check(!magic.startsWith('%PDF-') && !starts('504b0304'), mismatch);
     yield* textEvidence(source, ext.slice(1));

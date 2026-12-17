@@ -26,6 +26,7 @@
     "tasks:check": "npm ci --prefix tasks --ignore-scripts && npm run build --prefix tasks"
   },
   "dependencies": {
+    "@matbee/libreoffice-converter": "2.7.2",
     "@openai/agents": "0.21.0",
     "@xmldom/xmldom": "^0.9.12",
     "diff": "^9.0.0",
