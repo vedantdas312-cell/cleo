@@ -83,10 +83,10 @@ export class Ledger {
     catch (e) { await q.query('ROLLBACK'); throw e; }
     finally { q.release(); }
   }
-  async create(owner:string, objective:string, requestId:string, updates:boolean, anchor?:string) {
+  async create(owner:string, objective:string, requestId:string, updates:boolean, anchor?:string,q:Pool|PoolClient=this.pool) {
     if (!objective.trim() || objective.length>3000 || !requestId || requestId.length>200)
       throw new DocumentError('Supply a short objective and a unique request ID.');
-    const {rows}=await this.pool.query<Matter>(`INSERT INTO cr_matters(id,owner,request_id,objective,updates,history_start)
+    const {rows}=await q.query<Matter>(`INSERT INTO cr_matters(id,owner,request_id,objective,updates,history_start)
       VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(owner,request_id) DO UPDATE SET owner=EXCLUDED.owner RETURNING *`,
       [randomUUID(),owner,requestId,objective,updates,anchor]);
     if (rows[0].objective!==objective) throw new DocumentError('Use a new request ID for a different matter.');

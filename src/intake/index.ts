@@ -62,8 +62,8 @@ export class Intake {
       return {folder:link(room.folder),upload:link(room.uploads),email};
     });
   }
-  async links(owner:string,matter:string){
-    const room=await this.room(owner,matter);
+  async links(owner:string,matter:string,q:Pool|PoolClient=this.pool){
+    const room=await this.room(owner,matter,q);
     if(!room?.client_email||!room.sync_due)return {connected:false};
     return {connected:true,folder:link(room.folder),upload:link(room.uploads),email:room.client_email,
       lastChecked:room.synced,checkFailed:room.sync_failed};

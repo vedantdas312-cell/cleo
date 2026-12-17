@@ -95,7 +95,10 @@ test('verified Google setup, automatic Drive layout, nested uploads, scan, versi
   const result=await intake.connect(owner,matter_id,email,0);
   assert.equal(result.upload,'https://drive.google.com/drive/folders/f2');
   assert.equal(result.folder,'https://drive.google.com/drive/folders/f1');
-  assert.equal((await invite()).folder,result.folder);
+  const destination=await invite();
+  assert.equal(destination.upload,result.upload);
+  assert.equal(destination.folder,undefined);
+  assert.equal((await call('review_invitation',{matter_id,destination:'matter'})).folder,result.folder);
   assert.deepEqual([...folders.values()].slice(1).map(f=>f.name).sort(),['01 Client Documents','02 Teya Review & Findings','03 Drafts & Revisions']);
   assert.deepEqual(writes,['f1 reader '+email,'f1 reader '+email,'f2 writer '+email]);
   assert.equal(acl('f4').find(p=>p.emailAddress===email).role,'reader');

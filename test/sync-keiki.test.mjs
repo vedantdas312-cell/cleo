@@ -146,3 +146,19 @@ test('the live card tool is versioned and readback rejects a dropped code update
     description: card.description, input_schema: card.input_schema, enabled: true, timeout: card.timeout, code: 'stale' });
   await assert.rejects(syncKeiki({ ...h.args, desired: { ...desired, tools: [definition, card] } }), /did not match/);
 });
+
+test('checklists give guidance only and sign-in follow-ups use a single same-matter upload URL',async()=>{
+  const {readFileSync}=await import('node:fs');
+  const {__run}=await import('../config/show_teya_card.mjs');
+  const current=revisionConfig(commit,path=>readFileSync(path,'utf8'));
+  const invite=current.tools.find(t=>t.name==='review_invitation');
+  assert.deepEqual(invite.input_schema.required,['matter_id']);
+  assert.match(invite.description,/without email.*only upload when connected=true/);
+  assert.match(current.prompt,/no upload button.*Never call open_review again.*same verified matter_id only, without email/);
+  for(const delivery of ['web','vault']){
+    const guide=await __run({topic:'upload',delivery});
+    assert.match(guide.instruction,/No code or uploads/);
+    assert.equal(guide.unlock_code,undefined);
+    assert.equal(guide.upload,undefined);
+  }
+});
