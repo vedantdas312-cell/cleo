@@ -17,7 +17,8 @@ const config:Config={webhookKey:'synthetic-webhook-key-long-enough',downloadSecr
   publicUrl:'https://cleo.example',attachmentOrigins:['https://media.example'],keikiIdentity:identity};
 const phones=['+15555550100','+15555550101'];
 const context=(i:number):ToolRequest['context']=>({phone:phones[i],agentId:identity.agentId,
-  channel:{provider:'blooio',gateway:identity.line,channel:'imessage',isDirect:true,userId:phones[i],messageId:'inbound',inboundText:''},
+  channel:{...(i ? {provider:'blooio',channel:'imessage'} : {channel:'sms'}),
+    gateway:identity.line,isDirect:true,userId:phones[i],messageId:'inbound',inboundText:''},
   attachments:{file:{filename:'Contract.docx',url:'https://media.example/contract'}}});
 
 test('first-contact users get isolated contracts, memory and private replies across restart',async()=>{
