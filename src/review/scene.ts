@@ -105,11 +105,11 @@ export function planLesson(f:Finding,pages:Evidence[]):Lesson|undefined{
   if(dates)scenes.push(dates);
   let textEffect=f.consequence;
   if(f.checkedScenarios?.length){
-    const working=f.checkedScenarios.map(s=>'\n'+[s.condition,...s.steps].join('\n')).join('\n');
-    if(!textEffect.endsWith(working))return;
-    textEffect=textEffect.slice(0,-working.length);
+    if(!readable(f.checkedEffect)||!textEffect.startsWith(f.checkedEffect))return;
+    textEffect=f.checkedEffect;
     for(const {condition,steps} of f.checkedScenarios)scenes.push({kind:'calculation',condition,steps});
   }
+  if(/^\s*#\d+\s/m.test(textEffect))return;
   scenes.push({kind:'effect',text:textEffect,caveat:f.counterpoint},
     {kind:'question',question:f.question,action:f.action});
   return {topic,title:f.title,scenes};

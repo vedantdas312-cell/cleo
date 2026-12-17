@@ -7,6 +7,7 @@ export type Note = { pageId: string; summary: string; quotes: string[]; issues: 
 export type Finding = {
   title: string; consequence: string; counterpoint: string; action: string; question?: string;
   calculationPlan?: ReturnType<typeof calculations.parse>;
+  checkedEffect?: string;
   checkedScenarios?: {condition:string; steps:string[]}[];
   priority: 'high' | 'medium' | 'low'; sources: { pageId: string; quote: string }[]; verified?: boolean;
 };
@@ -151,6 +152,7 @@ export class Investigator {
     const plan=candidate.calculationPlan;
     delete candidate.calculationPlan;
     delete candidate.checkedScenarios;
+    delete candidate.checkedEffect;
     const index = pageIndex(pages);
     if (!grounded(candidate.sources, index)) {
       return {
@@ -198,7 +200,7 @@ export class Investigator {
         if(candidate.consequence.endsWith(block) && plan.every(s=>
           !/[\r\n]/.test(s.condition) && s.steps.every(step=>!/[\r\n]/.test(step.label+step.unit)))) {
           const checkedScenarios=plan.map(s=>({condition:s.condition,steps:workings([s],quotes).split('\n').slice(2)}));
-          return {...candidate,verified,checkedScenarios};
+          return {...candidate,verified,checkedScenarios,checkedEffect:candidate.consequence.slice(0,-block.length)};
         }
       }
       return { ...candidate, verified };

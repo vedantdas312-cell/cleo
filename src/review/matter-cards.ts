@@ -43,8 +43,8 @@ export class MatterCards {
       if(!profile&&!plan)return;
       const ref=plan?.id??'lawyer';
       await q.query("DELETE FROM cr_visual_cards WHERE expires<=now()");
-      const prior=await q.query(`SELECT used FROM cr_visual_cards WHERE matter=$1 AND revision=$2 AND ref=$3 FOR UPDATE`,[m.id,m.revision,ref]);
-      if((mode==='auto'&&prior.rowCount)||(profile&&prior.rows[0]?.used))return;
+      const prior=await q.query(`SELECT used,request_state FROM cr_visual_cards WHERE matter=$1 AND revision=$2 AND ref=$3 FOR UPDATE`,[m.id,m.revision,ref]);
+      if((mode==='auto'&&prior.rowCount)||(profile&&prior.rows[0]?.used&&prior.rows[0].request_state!=='failed'))return;
       const token=random(),id=digest(token);
       const pin=profile?'':String(randomInt(10000000,100000000));
       const proof=profile?null:this.#proof(id,pin);
@@ -120,7 +120,8 @@ export class MatterCards {
       const result=await this.handoff!.notify(owner,'The Introduce me button was tapped. In this direct thread call prepare_handoff for matter '+matter+
         ' with expected_revision '+revision+'. Show its exact approval_input via approve_review_action. Nothing is approved or sent yet. Do not ask for another text confirmation.').catch(()=>'unknown');
       const accepted=['queued','accepted_for_agent'].includes(result);
-      await this.db.pool.query("UPDATE cr_visual_cards SET request_state=$2 WHERE id=$1",[id,accepted?'pending':'uncertain']);
+      const state=accepted?'pending':['unavailable','not_configured'].includes(result)?'failed':'uncertain';
+      await this.db.pool.query("UPDATE cr_visual_cards SET request_state=$2 WHERE id=$1",[id,state]);
       return accepted?send(202,pending()):send(503,failed());
     }
     if(action.device)res.setHeader('Set-Cookie',cookie+'='+action.device+'; Max-Age=900; Path=/; HttpOnly; Secure; SameSite=Strict');

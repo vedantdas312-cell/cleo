@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { planLesson } from '../src/review/scene.ts';
+import { renderLesson } from '../src/review/scene-view.ts';
 import { Investigator, type Page } from '../src/investigation/index.ts';
 import { workings, type calculations } from '../src/investigation/calculations.ts';
 
@@ -48,6 +50,10 @@ test('conditional ownership is computed from quoted figures and independently re
   assert.equal(checked.verified,true);
   assert.equal(checked.checkedScenarios?.[0].condition,scenario.condition);
   assert.match(checked.checkedScenarios![0].steps[2],/14\.29 %/);
+  const lesson=planLesson(checked,[{id:page.id,page:page.page,path:page.name,content:page.text,digest:'c'.repeat(64),kind:'pdf'}])!;
+  assert.ok(lesson);
+  assert.match(renderLesson(lesson),/14\.29 %/);
+  assert.equal(lesson.scenes.find(s=>s.kind==='effect')?.text,candidate.consequence);
   const missing = await investigator.verify({ objective, finding, pages: [page] });
   assert.equal(missing.verified, false);
   assert.match(missing.counterpoint, /calculation could not be independently confirmed/);

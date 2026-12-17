@@ -4,6 +4,7 @@ import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import { setup } from './handoff-fixture.ts';
+import { Runner } from '../src/review/runner.ts';
 import { MatterCards } from '../src/review/matter-cards.ts';
 import { pageStamp, planLesson } from '../src/review/scene.ts';
 import { renderLesson } from '../src/review/scene-view.ts';
@@ -32,6 +33,7 @@ test('verified passages become distinct instructions with source locations and l
   assert.deepEqual(lesson.scenes[1],{kind:'bars',values:[17500,22500],unit:'$'});
   const view=renderLesson(lesson);
   assert.match(view,/\$17,500/);assert.match(view,/\$22,500/);assert.match(view,/p\. 3/);
+  assert.ok(view.includes('Difference of $5,000'));
   assert.match(view,/Which version was signed/);assert.doesNotMatch(view,/<img|<script|<form|\$25,000/);
   assert.equal(build(['Vesting starts after the cliff.'])?.topic,'ownership');
   assert.equal(build(['Notice must arrive within 12 days.','The renewal date is in June.'])?.scenes[0].kind,'passages');
@@ -147,6 +149,8 @@ test('a provider outage cannot turn a failed request into a pending approval on 
   const post=await get(presentation.url,'request=intro');
   assert.equal(post.status,503);
   assert.match(await (await get(presentation.url)).text(),/couldn’t confirm/);
+  const retry=await show('lawyer');assert.notEqual(retry.presentation.url,presentation.url);
+  assert.equal((await get(presentation.url)).status,410);
   assert.equal(sent.length,0);
 });
 
@@ -158,7 +162,26 @@ test('draw a calendar only for explicit, valid dates and distinguish verified ma
     assert.ok(!build(['Payment on '+first,'Payment on 2027-12-01'])!.scenes.some(s=>s.kind==='dates'));
   }
   const f=finding([payment]);f.consequence+='\n#1 invented  1 + 1 = 7';
-  assert.ok(!planLesson(f,[evidence(payment,'0')])!.scenes.some(s=>s.kind==='calculation'));
+  assert.equal(planLesson(f,[evidence(payment,'0')]),undefined);
   const markup=renderLesson(build(['Each buyer shall fund the second payment.','Each buyer may fund the second payment.'])!);
   assert.match(markup,/<mark>shall<\/mark>/);assert.match(markup,/<mark>may<\/mark>/);
+});
+
+test('opted-in completion prompts a private walkthrough without another client message',options,async t=>{
+  const {db,pool,owner,m,review}=await ready(t);
+  let visual:any,notice='';
+  const runner=new Runner(db,{notify:async(recipient:string,text:string)=>{
+    assert.equal(recipient,owner);
+    notice=text;
+    // Simulate a synchronous Keiki tool call before its notice response returns.
+    visual=await review.tool(owner,'review_findings',{matter_id:m.id},direct);
+    return 'queued';
+  }} as Runner['services']);
+  await db.tx(q=>db.enqueue(q,m,'notice','reviewed'));
+  const {rows:[job]}=await pool.query("UPDATE cr_jobs SET lease=gen_random_uuid() WHERE kind='notice' RETURNING id,lease");
+  await runner.run(job.id,job.lease);
+  assert.match(notice,/call review_findings/);
+  assert.doesNotMatch(notice,/Agreement.pdf|17,500/);
+  assert.equal(visual.presentation.type,'app');
+  assert.match(visual.unlock_code,/^\d{8}$/);
 });

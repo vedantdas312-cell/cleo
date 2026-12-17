@@ -21,7 +21,7 @@ void main() {
     uv.y += .6 / i * cos(i * 1.5 * uv.x + t);
   }
   float shape = smoothstep(.02, 1., .15 / max(.001, abs(sin(t - uv.y - uv.x))));
-  color = vec4(mix(vec3(239,103,28),vec3(255,198,145),step(hash21(p),shape))/255.,1.);
+  color = vec4(mix(vec3(9,24,52),vec3(41,104,207),step(hash21(p),shape))/255.,1.);
 }`;
 const vertex = `#version 300 es
 void main() {
