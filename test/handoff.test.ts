@@ -147,7 +147,7 @@ test('upgrade preserves queued timed access and its wording, then offers ongoing
   await pool.query(`
     ALTER TABLE drive_grants ALTER COLUMN expires SET NOT NULL;
     UPDATE cr_handoffs SET brief='Sign in to Google Drive within 24 hours of approval.';
-    ALTER TABLE review_web ADD COLUMN pending jsonb;
+    ALTER TABLE review_web ADD COLUMN pending jsonb, ADD COLUMN challenge text;
     CREATE TABLE review_keys(account text PRIMARY KEY,subject text,credential text,public_key bytea,counter bigint);
     INSERT INTO review_keys VALUES('legacy','subject','credential','public',1);
     ALTER TABLE cr_visual_cards ADD COLUMN request_state text;

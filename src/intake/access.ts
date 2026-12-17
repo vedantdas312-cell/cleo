@@ -48,7 +48,11 @@ CREATE TABLE IF NOT EXISTS drive_actions(action text PRIMARY KEY,decision uuid N
 CREATE TABLE IF NOT EXISTS review_web (
   decision uuid PRIMARY KEY REFERENCES drive_decisions ON DELETE CASCADE,
   token_hash text UNIQUE NOT NULL, binding text NOT NULL, failures int NOT NULL DEFAULT 0,
-  session_hash text, subject text, challenge text
+  session_hash text, subject text
+);
+CREATE TABLE IF NOT EXISTS review_signins (
+  decision uuid NOT NULL REFERENCES review_web(decision) ON DELETE CASCADE,
+  session_hash text PRIMARY KEY, challenge text NOT NULL
 );
 CREATE TABLE IF NOT EXISTS review_accounts(account text PRIMARY KEY,subject text NOT NULL);
 CREATE TABLE IF NOT EXISTS review_devices(

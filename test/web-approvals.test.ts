@@ -102,11 +102,16 @@ test('remembered browser opens the private card immediately, forwarded links and
   assert.equal(receipts.length,0);assert.equal(sent.length,0);
   await assert.rejects(send({...open,step:'introduce',approved:true}));
   await assert.rejects(send({...open,step:'introduce',session:page.session}));
+  // Starting but abandoning a different browser login cannot cancel a verified tap.
+  const abandoned=await send(next.unlock);
+  await assert.rejects(send({...open,step:'introduce',session:abandoned.session}));
+  await assert.rejects(send({...next.login,session:abandoned.session}));
   const tap=()=>send({...open,step:'introduce',session:ready.session});
   const race=await Promise.allSettled([tap(),tap()]);
   await assert.rejects(send({...open,step:'introduce',session:secondTab.session}));
   assert.equal(race.filter(x=>x.status==='fulfilled').length,1);
   assert.equal((await pool.query('SELECT FROM drive_grants WHERE expires IS NULL')).rowCount,1);
+  assert.equal((await pool.query('SELECT FROM review_signins')).rowCount,0);
   assert.equal(receipts.length,1);
 });
 

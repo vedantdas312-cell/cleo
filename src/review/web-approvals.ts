@@ -25,7 +25,7 @@ export async function google(token:string,keys:import("jose").JWTVerifyGetKey=go
 }
 type Row={id:string;owner:string;matter:string;kind:Approved['kind'];revision:number;
   payload:{title:string;details:string;data:Approved['data']};expires:Date};
-type Session=Row & {binding:string;failures:number;session_hash:string;subject:string;challenge:string};
+type Session=Row & {binding:string;failures:number;session_hash:string;subject:string};
 const outcomes={
   drive:'Drive access is ready. Open Client Documents to upload your files, then tell Teya when you’re done.',
   intro:'The introduction and private briefing with transcript are queued. Email delivery and access are still pending.'
@@ -95,7 +95,7 @@ export class WebApprovals {
         // Reopening this exact card in a verified tab must not invalidate another
         // tab. The decision row still expires and can only be claimed once.
         const fresh=this.sign('intro-session',binding,subject);
-        await q.query('UPDATE review_web SET session_hash=$2,subject=$3,challenge=NULL WHERE decision=$1',[r.id,hash(fresh),subject]);
+        await q.query('UPDATE review_web SET session_hash=$2,subject=$3 WHERE decision=$1',[r.id,hash(fresh),subject]);
         return {page:{session:fresh,details:r.payload.details,email,expires:r.expires,transcript:r.payload.data.transcript}};
       };
       if(step==='open'){
@@ -112,10 +112,11 @@ export class WebApprovals {
           return {error:true};
         }
         const fresh=random(),nonce=random();
-        await q.query('UPDATE review_web SET session_hash=$2,challenge=$3,subject=NULL WHERE decision=$1',[r.id,hash(fresh),nonce]);
+        // Pending Google challenges are separate from every verified tab.
+        await q.query('INSERT INTO review_signins(decision,session_hash,challenge) VALUES($1,$2,$3)',[r.id,hash(fresh),nonce]);
         return {page:{session:fresh,nonce,clientId,connect:r.kind==='drive'?r.payload.details:undefined}};
       }
-      check(typeof session==='string'&&hash(session)===r.session_hash);
+      check(typeof session==='string');
       const claim=async()=>{
         check((await q.query('UPDATE drive_decisions SET used=clock_timestamp() WHERE id=$1 AND used IS NULL AND expires>clock_timestamp()',[r.id])).rowCount);
         await q.query("INSERT INTO drive_actions(action,decision,via,outcome) VALUES($1,$2,'web','claimed')",['web:'+randomUUID(),r.id]);
@@ -123,8 +124,10 @@ export class WebApprovals {
         return {claimed:r};
       };
       if(step==='google'){
-        check(!r.subject&&claims?.email_verified===true&&claims.nonce===r.challenge&&address(claims.email)===email&&
+        check(claims?.email_verified===true&&typeof claims.nonce==='string'&&address(claims.email)===email&&
           typeof claims.sub==='string'&&claims.sub&&(!claims.azp||claims.azp===clientId));
+        check((await q.query('DELETE FROM review_signins WHERE decision=$1 AND session_hash=$2 AND challenge=$3',
+          [r.id,hash(session),claims.nonce])).rowCount);
         const subject=this.sign('google',claims.sub);
         check((await q.query(`INSERT INTO review_accounts(account,subject) VALUES($1,$2)
           ON CONFLICT(account) DO UPDATE SET subject=EXCLUDED.subject WHERE review_accounts.subject=EXCLUDED.subject`,[account,subject])).rowCount);
@@ -136,7 +139,7 @@ export class WebApprovals {
         if(r.kind==='drive')return claim();
         return show(subject);
       }
-      check(step==='introduce'&&r.kind==='intro'&&r.subject&&r.payload.data.epoch===m.share_epoch);
+      check(step==='introduce'&&r.kind==='intro'&&r.subject&&hash(session)===r.session_hash&&r.payload.data.epoch===m.share_epoch);
       return claim();
     });
     check(!('error' in result));
@@ -171,6 +174,8 @@ export class WebApprovals {
     return {message,upload,notice:['queued','accepted_for_agent'].includes(notice),queued:outcome==='queued'};
   }
   async recover(){
+    await this.db.pool.query(`DELETE FROM review_web w USING drive_decisions d
+      WHERE w.decision=d.id AND d.expires<=now()`);
     const {rows}=await this.db.pool.query(`SELECT d.*,a.outcome FROM drive_actions a JOIN drive_decisions d ON d.id=a.decision
       WHERE d.used<now()-interval '10 minutes' AND a.outcome IS NOT NULL AND a.notice IS NULL LIMIT 10`);
     for(const row of rows){
