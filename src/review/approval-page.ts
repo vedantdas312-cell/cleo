@@ -23,7 +23,8 @@ export function approvalPage(){
       h1{margin-top:14px;font-size:clamp(30px,9vw,40px)}
       input{display:block;width:100%;margin-top:9px;padding:14px;background:var(--rail);border:1px solid #555;color:white;font:22px var(--code);letter-spacing:.18em}
       .kicker,#status{color:#82afff}#details{white-space:pre-wrap;overflow-wrap:anywhere;border-block:1px solid var(--line);padding:20px 0;font-size:16px;line-height:1.55}
-      .decline{background:transparent;color:var(--ink);border:1px solid #555}.decline:hover{color:black}
+      .primary.decline{background:var(--paper);color:var(--ink);border:1px solid #888;transition:none}
+      .primary.decline:hover,.primary.decline:active{background:#292929;color:white}
       button:disabled{opacity:.5;pointer-events:none}button.primary:after{content:"→"}.primary.decline:after{content:"×"}
       :focus-visible{outline:2px solid white;outline-offset:3px}`);
   return {html,policy};
