@@ -44,3 +44,21 @@ export class ReviewCards {
     return card(key,key,title,summary);
   }
 }
+
+// Delivery is a display preference only. The caller has already checked ownership
+// and created an expiring visual. Never convert approval tools to web links.
+export function routeVisual(result:unknown, origin:string, delivery:unknown, channel:unknown) {
+  const ch=channel as {channel?:string;isDirect?:boolean}|undefined;
+  if(ch?.channel!=='imessage'||ch.isDirect!==true||!result||typeof result!=='object')return result;
+  const value=result as Record<string,unknown>;
+  const p=value.presentation as {type?:string;url?:string}|undefined;
+  if(value.error||value.approval_input||p?.type!=='app'||typeof p.url!=='string')return result;
+  const base=new URL(origin).origin;
+  if(!p.url.startsWith(base+'/'))return result;
+  const path=p.url.slice(base.length);
+  if(!/^\/(?:cards\/(?:upload|payment|lawyer|[\w-]{43})|walk\/[\w-]{43})$/.test(path))return result;
+  const {presentation,...fields}=value;
+  return {...fields,...(delivery==='vault'?{presentation}:{}),web_url:'https://pages.teyalaw.com'+path,
+    delivery_instruction:delivery==='vault'?'Check presentationDelivery. If not accepted, send web_url alone in the original direct iMessage. Never repeat the widget.':
+      'Send web_url alone as an ordinary message only to the same direct iMessage thread. Never use send_widget. Send any unlock_code in a separate private text.'};
+}

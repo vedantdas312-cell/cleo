@@ -11,3 +11,5 @@ coverage/
 output/
 desktop/.build/
 desktop/.swiftpm/
+
+.wrangler/

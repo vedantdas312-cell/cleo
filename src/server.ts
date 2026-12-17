@@ -1,6 +1,6 @@
 import { cardPolicy } from './review/card-layout.ts';
 import { VoiceError, type VoiceNotes } from './speech/voice.ts';
-import { ReviewCards } from './review/cards.ts';
+import { ReviewCards, routeVisual } from './review/cards.ts';
 import type { Review } from './review/index.ts';
 import { createHmac } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
@@ -154,7 +154,8 @@ export function createApp(workflow: Workflow, skills = new LegalSkillLibrary(), 
         if (!body.input || typeof body.input!=='object' || Array.isArray(body.input)) return json(400,{error:'Expected review input.'});
         const owner=workflow.owner(body),action=url.pathname.slice(7);
         const result=await review.tool(owner,action,body.input,context);
-        return json(200,cards.attach(action,result,context?.channel,owner));
+        const visual=cards.attach(action,result,context?.channel,owner);
+        return json(200,routeVisual(visual,workflow.config.publicUrl,body.input.delivery,context?.channel));
       }
       if (url.pathname === '/tools/remember_contract_context' || url.pathname === '/tools/recall_contract_context') {
         return json(200, await workflow.contractContext(body, url.pathname === '/tools/remember_contract_context'));
