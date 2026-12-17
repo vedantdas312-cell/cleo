@@ -29,7 +29,7 @@ const styles=artStyles+`
 .unlock input{color:var(--ink);background:#000;border:1px solid var(--muted);width:100%;border-radius:0;padding:14px;font:23px/1.2 var(--code);margin:10px 0;letter-spacing:.18em}
 .unlock label{display:block;margin-top:26.89px}
 `;
-const location=(s:Citation,version=false)=>safe(s.path)+' · '+(/^(pdf|docx)(-|$)/.test(s.kind)?'p. ':'unit ')+s.page+(version?' · version '+safe(s.digest.slice(0,8)):'');
+const location=(s:Citation,version=false)=>safe(s.path)+' · '+(/^(pdf|docx)(-ocr|-mixed)?$/.test(s.kind)?'p. ':'unit ')+s.page+(version?' · version '+safe(s.digest.slice(0,8)):'');
 function quote(s:Citation) {
   const pos=s.focus?s.quote.indexOf(s.focus):-1;
   if(pos<0)return safe(s.quote);

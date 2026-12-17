@@ -70,7 +70,9 @@ export class WebApprovals {
       await q.query('INSERT INTO review_web(decision,token_hash,binding) VALUES($1,$2,$3) ON CONFLICT DO NOTHING',[r.id,hash(token),binding]);
       check((await q.query('SELECT 1 FROM review_web WHERE decision=$1 AND binding=$2 AND failures<5',[r.id,binding])).rowCount);
       return {status:r.kind==='drive'?'google_connection_required':'introduction_card',web_url:origin+'/approve#'+token,unlock_code:this.pin(binding),expires:r.expires,
-        instruction:'Send web_url alone in this direct iMessage. Send unlock_code separately for devices that need sign-in. Opening the introduction card sends nothing. Introduce us is final.'};
+        ...(r.kind==='drive'?{matter_id:m.id}:{}),
+        instruction:r.kind==='drive'?'Send this exact sign-in web_url alone in the original direct iMessage and its unlock_code separately. Never pair a code with a checklist. After sign-in call review_invitation with this matter_id only and send only the returned upload URL.':
+          'Send web_url alone in this direct iMessage. Send unlock_code separately for devices that need sign-in. Opening the introduction card sends nothing. Introduce us is final.'};
     });
   }
   async submit(body:Record<string,unknown>,device?:string,setDevice?:(token:string)=>void){
@@ -168,7 +170,7 @@ export class WebApprovals {
     let notice='unknown';
     if(reserved.rowCount){
       notice=await this.notify(r.owner,'Request for matter '+r.matter+' ('+r.kind+'). Reply once in this direct thread. '+message+
-        (outcome==='completed'?' Call review_invitation without email for the connected Drive links.':' Never repeat the action.')).catch(()=>'unknown');
+        (outcome==='completed'?' Call review_invitation with this matter_id only, without email. Send only its verified upload URL in the original direct thread. Never send a checklist, code, new sign-in or second link for uploads.':' Never repeat the action.')).catch(()=>'unknown');
       await this.db.pool.query('UPDATE drive_actions SET notice=$2 WHERE decision=$1',[r.id,notice]);
     }
     return {message,upload,notice:['queued','accepted_for_agent'].includes(notice),queued:outcome==='queued'};

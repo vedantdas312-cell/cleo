@@ -160,6 +160,8 @@ export function createApp(workflow: Workflow, skills = new LegalSkillLibrary(), 
           const input=result.approval_input;
           return json(200,await review.web.offer(await review.db.owned(owner,input.matter_id),input,context));
         }
+        // Drive destinations and setup status must never be packaged as a public checklist.
+        if(result&&'connected' in result)return json(200,result);
         const visual=cards.attach(action,result,context?.channel,owner);
         return json(200,routeVisual(visual,workflow.config.publicUrl,body.input.delivery,context?.channel));
       }

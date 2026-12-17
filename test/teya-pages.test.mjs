@@ -50,7 +50,9 @@ test('only approved direct visuals receive branded URLs, with code outside the U
   for(const path of [walk,'/cards/upload','/cards/'+token]){
     const card={presentation:{url:target.origin+path,type:'app'},unlock_code:'12345678'};
     const web=routeVisual(card,target.origin,'web',dm);
-    assert.equal(web.web_url,site+path);assert.equal(web.unlock_code,card.unlock_code);
+    assert.equal(web.web_url,site+path);assert.equal(web.unlock_code,path===walk?card.unlock_code:undefined);
+    if(path==='/cards/upload')assert.match(web.delivery_instruction,/Checklist.*Never call this an upload link.*No code/);
+    if(path==='/cards/'+token)assert.match(web.delivery_instruction,/progress snapshot now.*No code/);
     assert.equal(web.presentation,undefined);
     assert.equal(routeVisual(card,target.origin,undefined,dm).web_url,web.web_url);
     const native=routeVisual(card,target.origin,'vault',dm);

@@ -9,6 +9,7 @@ import { matterNamespace, Supermemory } from '../supermemory.ts';
 import { Ledger, schema } from './ledger.ts';
 import { Runner } from './runner.ts';
 import {WebApprovals} from './web-approvals.ts';
+import {driveInvitation} from './drive-invitation.ts';
 import {propose,type Proof,type Approved} from './approvals.ts';
 import {History,digest} from '../handoff/history.ts';
 import {address} from '../handoff/mail.ts';
@@ -100,7 +101,8 @@ export class Review {
     return this.db.tx(async q=>{
       const m=await this.db.owned(owner,id,q,true);
       const {rows:[s]}=await q.query(`SELECT count(DISTINCT f.id)::int files,count(DISTINCT f.id) FILTER(WHERE f.processed)::int extracted,
-          count(p.id)::int units,count(p.note)::int reviewed,count(p.blocked)::int unreadable
+          count(p.id)::int units,count(p.note)::int reviewed,count(p.blocked)::int unreadable,
+          count(DISTINCT f.id) FILTER(WHERE p.kind='word-text')::int word_text_files
           FROM cr_files f LEFT JOIN cr_pages p ON p.file_id=f.id WHERE f.matter=$1`,[id]);
       const {rows:[t]}=await q.query(`SELECT count(*) FILTER(WHERE state='blocked' AND kind NOT IN ('memory','handoff','notice'))::int AS blocked,
         count(*) FILTER(WHERE state='done' AND kind='verify')::int checked,
@@ -125,7 +127,7 @@ export class Review {
       const state=sync?.sync_failed?'Drive refresh failed':t.budget_paused?'work paused for budget review':t.blocked||s.unreadable||pendingUploads.length?'needs attention':!m.sealed?'awaiting upload confirmation':
         t.ready?(questions.length||t.checked>t.verified||!t.checked?'needs human review':'preliminary review ready'):
         t.delayed?'delayed':s.extracted<s.files?'extracting':s.reviewed<s.units?'reviewing':'cross-checking';
-      return {state,driveChecked:sync?.synced,revision:m.revision,lastUpdate:now.changed,updates:m.updates,voice_notes:m.voice_notes,call_once:m.call_once,quiet:m.quiet,voiceAvailable:this.voice,callAvailable:this.call,...s,...t,
+      return {state,...(s.word_text_files?{word_text:'Word text is available by numbered unit. Cite clause and unit instead of guessing physical page numbers. Do not request PDFs just for pagination.'}:{}),driveChecked:sync?.synced,revision:m.revision,lastUpdate:now.changed,updates:m.updates,voice_notes:m.voice_notes,call_once:m.call_once,quiet:m.quiet,voiceAvailable:this.voice,callAvailable:this.call,...s,...t,
         pendingUploads,ready:state==='preliminary review ready',issues,questions:questions.map(q=>q.question)};
     });
   }
@@ -144,23 +146,37 @@ export class Review {
       const channel=context?.channel as {channel?:string;isDirect?:boolean;messageId?:unknown}|undefined;
       const anchor=channel?.channel==='imessage'&&channel.isDirect===true&&typeof channel.messageId==='string'&&channel.messageId.trim()
         ?digest(channel.messageId):undefined;
-      const m=await db.create(owner,field(i.objective),field(i.request_id),true,anchor);
-      return {matter_id:m.id,instruction:'Ask which Google account the client will use. Call review_invitation with that email. Never request files in chat.'};
+      const request=field(i.request_id);
+      const m=await db.tx(async q=>{
+        // A follow-up can arrive as a new tool request while the first matter
+        // still has only a checklist. Never infer which matter the client meant.
+        await q.query("SELECT pg_advisory_xact_lock(hashtext($1))",['open-review/'+owner]);
+        if(i.separate_matter!==true){
+          const active=await q.query(`SELECT 1 FROM cr_matters WHERE owner=$1 AND NOT sealed
+            AND NOT EXISTS(SELECT FROM cr_matters WHERE owner=$1 AND request_id=$2) LIMIT 1`,[owner,request]);
+          if(active.rowCount)return;
+        }
+        return db.create(owner,field(i.objective),request,true,anchor,q);
+      });
+      if(!m)return {status:'confirm_matter',instruction:'A review is open. For access call review_invitation with the original verified matter_id only. If unclear, ask which review. Only use separate_matter for an explicitly different review.'};
+      // A retry with the original request ID must not take a client back to the checklist.
+      const prior=await db.pool.query(`SELECT 1 FROM drive_decisions WHERE owner=$1 AND matter=$2 AND kind='drive'
+        UNION ALL SELECT 1 FROM intake_rooms WHERE owner=$1 AND matter=$2 AND client_email IS NOT NULL LIMIT 1`,[owner,m.id]);
+      if(prior.rowCount)return driveInvitation(db,this.intake,m);
+      return {matter_id:m.id,instruction:'Public checklist only. No uploads, sign-in or code on this card. Ask which Google account the client will use. Call review_invitation with this matter_id and that email. Never request files in chat.'};
     }
     const id=field(i.matter_id);
     const m=await db.owned(owner,id);
     if(action==='review_invitation'){
-      const links=await this.intake.links(owner,id);
       const email=address(field(i.email));
-      if(links.connected&&(!email||email===links.email))return links;
-      if(!email||email===card.email||email===this.handoff?.mail.inbox||links.connected)
-        throw new DocumentError('Use the client’s Google sign-in address. Existing Drive access cannot be reassigned.');
-      return propose(db,m,'drive','Connect your Google account',
-        'Google account: '+email+'\nMatter: '+id.slice(0,8)+'\nAllow uploads and editing in Client Documents, plus viewing reports and drafts. Sign in to Google to access these folders.',{email});
+      if(i.email!==undefined&&(!email||email===card.email||email===this.handoff?.mail.inbox))
+        throw new DocumentError('Use the client’s exact Google sign-in address.');
+      return driveInvitation(db,this.intake,m,email,i.destination==='matter');
     }
     if(action==='review_uploads'){
       const sync=await this.intake.refresh(owner,id,true);
-      return {...sync,progress:await this.status(owner,id)};
+      const retried=sync.files&&!sync.added?await db.retryWordBatch(owner,id):0;
+      return {...sync,retried,progress:await this.status(owner,id)};
     }
     if(action==='review_answer'){
       await db.finish(owner,id,field(i.answer),field(i.request_id));
@@ -215,7 +231,7 @@ export class Review {
     }
     if(action==='review_findings'){
       const {rows}=await db.pool.query(`SELECT j.id,j.result-'visualEvidence' AS result,
-        (SELECT jsonb_agg(jsonb_build_object('id',p.id,'document',p.path,'page',p.page,'digest',f.digest))
+        (SELECT jsonb_agg(jsonb_build_object('id',p.id,'document',p.path,'kind',p.kind,'page',p.page,'digest',f.digest))
         FROM cr_pages p JOIN cr_files f ON f.id=p.file_id WHERE f.matter=j.matter AND EXISTS
         (SELECT FROM jsonb_array_elements(j.result->'sources') s WHERE s->>'pageId'=p.id::text)) AS references
         FROM cr_jobs j JOIN cr_matters m ON m.id=j.matter AND m.revision=j.revision

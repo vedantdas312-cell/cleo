@@ -5,6 +5,7 @@ export async function __run(input,host) {
   if(!['payment','lawyer','upload'].includes(page)) throw Error('Unsupported guide');
   const web_url="https://pages.teyalaw.com/cards/"+page;
   const guide={web_url,title:titles[page],description:details[page]};
-  if(input.delivery!=='vault')return {...guide,instruction:"Return web_url intact to the front. Send it alone in a normal message, then explain briefly. No widget or app required."};
-  return {...guide,presentation:{type:"app",live:true,id:"teya-guide-"+page,url:"https://b259077e-1eff-426b-8f36-2289b6f445e2.mtm.sh/cards/"+page,caption:titles[page],subcaption:details[page]},instruction:"Report presentationDelivery and web_url to the front. If accepted, do not duplicate or contradict the card. Otherwise send web_url as an ordinary message. Viewing does not authorize sharing."};
+  const guidance=page==='upload'?" Public checklist only. No code or uploads. For upload access call review_invitation with the existing matter_id only.":"";
+  if(input.delivery!=='vault')return {...guide,instruction:"Return web_url intact to the front. Send it alone in a normal message, then explain briefly. No widget or app required."+guidance};
+  return {...guide,presentation:{type:"app",live:true,id:"teya-guide-"+page,url:"https://b259077e-1eff-426b-8f36-2289b6f445e2.mtm.sh/cards/"+page,caption:titles[page],subcaption:details[page]},instruction:"Report presentationDelivery and web_url to the front. If accepted, do not duplicate or contradict the card. Otherwise send web_url as an ordinary message. Viewing does not authorize sharing."+guidance};
 }

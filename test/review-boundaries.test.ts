@@ -1,3 +1,4 @@
+import { Intake } from '../src/intake/index.ts';
 import { schema as intakeSchema } from '../src/intake/access.ts';
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
@@ -108,16 +109,42 @@ test('verified channel identity scopes review tools and source references across
   const native=await opened.json();
   assert.equal(native.presentation.url,'https://test.invalid/cards/upload');
   assert.equal(native.web_url,'https://pages.teyalaw.com/cards/upload');
-  const browser=await signed('/tools/open_review',{...viaWorker,input:{objective:'First time',request_id:randomUUID()}});
+  const fresh={objective:'First time',request_id:randomUUID()};
+  const duplicate=await (await signed('/tools/open_review',{...viaWorker,input:fresh})).json();
+  assert.equal(duplicate.status,'confirm_matter');
+  assert.equal(duplicate.web_url,undefined);
+  assert.equal(duplicate.matter_id,undefined);
+  const separate={...fresh,separate_matter:true};
+  const browser=await signed('/tools/open_review',{...viaWorker,input:separate});
   assert.equal(browser.status,200);
   const fallback=await browser.json();
   assert.equal(fallback.presentation,undefined);
   assert.equal(fallback.web_url,native.web_url);
+  // The same signed request after setup must bypass public-card delivery entirely.
+  review.intake=new Intake(db,{INTAKE_DRIVE_ADMINS:'owner@example.org',INTAKE_DRIVE_OAUTH_JSON:JSON.stringify({
+    email:'owner@example.org',client_id:'test',client_secret:'test',refresh_token:'test'})});
+  await db.pool.query("INSERT INTO intake_workspaces VALUES($1,'owner@example.org',gen_random_uuid(),'drive')",[owner]);
+  await db.pool.query(`WITH room AS (
+    INSERT INTO intake_rooms(id,owner,matter,folder,shared_drive,provisioned,client_email,sync_due)
+    VALUES(gen_random_uuid(),$1,$2,'overview','drive',true,'client@example.org',now()) RETURNING id)
+    INSERT INTO intake_sections SELECT id,'client','client-documents',true FROM room`,[owner,fallback.matter_id]);
+  for(const [path,input] of [['open_review',separate],['review_invitation',{matter_id:fallback.matter_id}]] as const){
+    const connected=await (await signed('/tools/'+path,{...viaWorker,input})).json();
+    assert.equal(connected.upload,'https://drive.google.com/drive/folders/client-documents');
+    for(const key of ['folder','presentation','web_url','unlock_code'])assert.equal(connected[key],undefined);
+  }
   const first=await db.create(owner,'First offer','a',false);
   const other=await db.create(owner,'Unrelated offer','b',false);
   const file=randomUUID(), page=randomUUID();
   await db.pool.query("INSERT INTO cr_files(id,matter,receipt,digest) VALUES($1,$2,'{}','example')",[file,first.id]);
   await db.pool.query("INSERT INTO cr_pages(id,file_id,path,page,kind,content) VALUES($1,$2,'Offer',1,'pdf','Distinctive passage')",[page,file]);
+  const progress=await (await signed('/tools/review_status',{...viaWorker,input:{matter_id:first.id}})).json();
+  assert.match(progress.web_url,/^https:\/\/pages\.teyalaw\.com\/cards\/[\w-]{43}$/);
+  assert.equal(progress.unlock_code,undefined);
+  assert.match(progress.delivery_instruction,/progress snapshot now/);
+  const html=await (await fetch(base+new URL(progress.web_url).pathname)).text();
+  assert.match(html,/0 of 1 sections reviewed/);
+  assert.doesNotMatch(html,/Distinctive passage|First offer/);
   const request=async(phone:string, action:string, id:string, line:string=identity.line, webhook:string=key)=>{
     const context={agentId:identity.agentId, phone,channel:{
       provider:'photon',channel:'imessage',isDirect:true,userId:phone,teamId:line,
