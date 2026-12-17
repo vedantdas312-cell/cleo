@@ -1,3 +1,4 @@
+import type { Review } from './review/index.ts';
 import { createHmac } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -6,7 +7,7 @@ import { createServer, type IncomingMessage } from 'node:http';
 import { DocumentError } from './docx.ts';
 import { Workflow, equalSecret, type ToolRequest } from './workflow.ts';
 import { LegalSkillLibrary } from './legal-skills.ts';
-import type { MeetingRoutes } from './meeting-routes.ts';
+import {authenticateKeikiTool,verifyKeikiIdentity} from './keiki-auth.ts';
 import { serveLanding } from './landing.ts';
 
 async function readJson(request: IncomingMessage): Promise<{body: ToolRequest; raw: string}> {
@@ -20,7 +21,13 @@ async function readJson(request: IncomingMessage): Promise<{body: ToolRequest; r
   catch { throw new DocumentError('Send valid JSON.'); }
 }
 
-export function createApp(workflow: Workflow, skills = new LegalSkillLibrary(), meetings?: MeetingRoutes) {
+export function createApp(workflow: Workflow, skills = new LegalSkillLibrary(), review?: Review, identitySecret?:string) {
+  const identity=identitySecret&&workflow.config.keikiIdentity?{...workflow.config.keikiIdentity,secret:identitySecret}:undefined;
+  // Keiki signs the body and timestamp, independent of the route. Consume a
+  // signed delivery once across all tools on this process. Vault actions are
+  // also consumed durably in PostgreSQL, including across restarts.
+  const deliveries = new Map<string,number>();
+  const reviewTools = new Set(['/tools/open_review', '/tools/review_invitation', '/tools/approve_review_action', '/tools/revoke_handoff', '/tools/review_uploads', '/tools/review_status', '/tools/review_findings', '/tools/review_evidence', '/tools/review_answer', '/tools/review_updates', '/tools/prepare_handoff', '/tools/rebuild_review_memory', '/tools/lawyer_questions', '/tools/draft_lawyer_reply']);
   const server = createServer(async (request, response) => {
     response.setHeader('Cache-Control', 'no-store');
     response.setHeader('X-Content-Type-Options', 'nosniff');
@@ -30,8 +37,20 @@ export function createApp(workflow: Workflow, skills = new LegalSkillLibrary(), 
     try {
       const url = new URL(request.url ?? '/', workflow.config.publicUrl);
       if (request.method === 'GET' && url.pathname === '/health') return json(200, { ok: true, service: 'cleo-redlines', revision: process.env.CLEO_BUILD_SHA ?? 'development' });
+      if (identity&&request.method==='POST'&&['/keiki/identity','/meeting/identity'].includes(url.pathname)){
+        const {raw}=await readJson(request);
+        let verified;
+        try{
+          verified=verifyKeikiIdentity({...identity,rawBody:raw,
+            timestamp:String(request.headers['x-keiki-timestamp']??''),signature:String(request.headers['x-keiki-signature']??''),
+            resolveOwner:phone=>/^\+[1-9]\d{7,14}$/.test(phone)?workflow.ownerForSender(phone):undefined});
+        }catch{return json(401,{error:'Unverified identity.'});}
+        await workflow.registerSender({input:{},context:{phone:verified.phone,agentId:identity.agentId,
+          channel:{channel:'imessage',provider:'photon',teamId:identity.line,userId:verified.phone,isDirect:true}}});
+        return json(200,{userId:verified.owner,role:'owner',scopes:['cleo:contracts'],ttlSeconds:0});
+      }
+      if (review && await review.handle(request,response,url)) return;
       if (await serveLanding(request, response, url)) return;
-      if (meetings && await meetings.handle(request, response, url)) return;
       if (request.method === 'GET' && (url.pathname.startsWith('/files/') || url.pathname.startsWith('/drafts/') || url.pathname.startsWith('/previews/'))) {
         const file = await workflow.download(url);
         const filename = ['Cleo-draft.docx', 'Cleo-redlined.docx', 'Cleo-converted-redline.docx', 'Cleo-redline-review.pdf'].includes(file.filename) ? file.filename : 'Cleo-document.docx';
@@ -45,10 +64,10 @@ export function createApp(workflow: Workflow, skills = new LegalSkillLibrary(), 
         const {body} = await readJson(request);
         return json(200,await workflow.desktopContext(url.pathname.slice('/desktop/'.length),body.input));
       }
-      if (request.method !== 'POST' || !['/tools/join_meeting','/tools/meeting_status','/tools/meeting_control','/tools/remember_contract_context', '/tools/recall_contract_context', '/tools/read_contract', '/tools/read_contract_page', '/tools/redline_contract', '/tools/create_legal_draft', '/tools/list_review_skills', '/tools/get_review_skill'].includes(url.pathname)) return json(404, { error: 'Not found.' });
+      if (request.method !== 'POST' || !reviewTools.has(url.pathname) && !['/tools/remember_contract_context', '/tools/recall_contract_context', '/tools/read_contract', '/tools/read_contract_page', '/tools/redline_contract', '/tools/create_legal_draft', '/tools/list_review_skills', '/tools/get_review_skill'].includes(url.pathname)) return json(404, { error: 'Not found.' });
       const supplied = request.headers['x-orchid-api-key'];
       const legacyAuthenticated = typeof supplied === 'string' && equalSecret(supplied, workflow.config.webhookKey);
-      const signedCandidate = supplied === undefined && meetings && typeof request.headers['x-keiki-signature'] === 'string' && typeof request.headers['x-keiki-timestamp'] === 'string';
+      const signedCandidate = supplied === undefined && identity && typeof request.headers['x-keiki-signature'] === 'string' && typeof request.headers['x-keiki-timestamp'] === 'string';
       const denied = () => {
         // Keyed fingerprint allows an operator to diagnose a mismatched credential without recording it.
         const diagnostic = JSON.stringify({ event: 'webhook_auth_denied', time: new Date().toISOString(), headerPresent: typeof supplied === 'string', credentialLength: typeof supplied === 'string' ? supplied.length : 0,
@@ -61,7 +80,17 @@ export function createApp(workflow: Workflow, skills = new LegalSkillLibrary(), 
       if (!legacyAuthenticated && !signedCandidate) return denied();
       if (!request.headers['content-type']?.startsWith('application/json')) return json(415, { error: 'Use application/json.' });
       const {body,raw} = await readJson(request);
-      if (!legacyAuthenticated && !meetings?.authenticateTool(raw,request,body)) return denied();
+      if (!legacyAuthenticated) {
+        if (!(identity&&authenticateKeikiTool(raw,request,body,identity,workflow))) return denied();
+        const signature=String(request.headers['x-keiki-signature']), now=Date.now();
+        for(const [key,until] of deliveries){
+          if(until>=now) break;
+          deliveries.delete(key);
+        }
+        if(deliveries.has(signature))return json(409,{error:'Duplicate signed delivery.'});
+        if(deliveries.size>=50000)return json(503,{error:'Retry later.'});
+        deliveries.set(signature,now+600000);
+      }
       try { await workflow.registerSender(body); }
       catch (error) {
         const context = body?.context;
@@ -75,7 +104,11 @@ export function createApp(workflow: Workflow, skills = new LegalSkillLibrary(), 
         try { writeFileSync(join(tmpdir(), 'cleo-last-webhook-context.json'), diagnostic, { mode: 0o600 }); } catch { /* Denial is unchanged. */ }
         throw error;
       }
-      if (['/tools/join_meeting','/tools/meeting_status','/tools/meeting_control'].includes(url.pathname)) return json(200, meetings ? await meetings.tool(url.pathname, body) : {status:'not_configured',instruction:'Meeting attendance is not configured.'});
+      if (reviewTools.has(url.pathname)) {
+        if (!review) return json(200,{status:'not_configured',instruction:'Private review is unavailable. Do not request confidential uploads in chat.'});
+        if (!body.input || typeof body.input!=='object' || Array.isArray(body.input)) return json(400,{error:'Expected review input.'});
+        return json(200,await review.tool(workflow.owner(body),url.pathname.slice(7),body.input,body.context));
+      }
       if (url.pathname === '/tools/remember_contract_context' || url.pathname === '/tools/recall_contract_context') {
         return json(200, await workflow.contractContext(body, url.pathname === '/tools/remember_contract_context'));
       }
@@ -107,6 +140,5 @@ export function createApp(workflow: Workflow, skills = new LegalSkillLibrary(), 
       return json(503, { error: 'Operation not confirmed. Retry reading the source before requesting another redline.' });
     }
   });
-  meetings?.transport.attach(server);
   return server;
 }

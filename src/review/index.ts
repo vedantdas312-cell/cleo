@@ -1,0 +1,214 @@
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import type { PostgresStore } from '../store.ts';
+import { DocumentError } from '../docx.ts';
+import { Intake } from '../intake/index.ts';
+import { Investigator } from '../investigation/index.ts';
+import { extractEvidence } from '../evidence/index.ts';
+import { KeikiPrivateMessenger } from '../keiki.mjs';
+import { matterNamespace, Supermemory } from '../supermemory.ts';
+import { Ledger, schema } from './ledger.ts';
+import { Runner } from './runner.ts';
+import {consume,propose,type Proof} from './approvals.ts';
+import {quietHours} from './quiet.ts';
+import {address} from '../handoff/mail.ts';
+import { Coordinator,card } from '../handoff/index.ts';
+import { publishReview,reportSchema } from '../handoff/reports.ts';
+import { Dispatch } from './dispatch.ts';
+
+const field=(v:unknown)=>typeof v==='string'?v.trim():'';
+export class Review {
+  db:Ledger;
+  intake:Intake;
+  dispatch:Dispatch;
+  memory?:Supermemory;
+  handoff?:Coordinator;
+  voice=false;
+  call=false;
+  constructor(store:PostgresStore, identity:{agentId:string;line:string},env:NodeJS.ProcessEnv) {
+    const pool=store.pool;
+    this.db=new Ledger(pool);
+    const db=this.db;
+    const messenger=new KeikiPrivateMessenger({apiKey:env.KEIKI_NOTICE_API_KEY||'',...identity,
+      resolveRecipient:owner=>store.getSender(owner,identity.agentId,identity.line)});
+    const notify=async(owner:string,text:string)=>(await messenger.send({owner,text})).status;
+    this.voice=env.CLEO_KEIKI_VOICE_NOTES==='true';
+    this.call=env.CLEO_KEIKI_OUTBOUND_CALLS==='true';
+    if(env.CLEO_HANDOFF_ENABLED==='true'){
+      this.handoff=new Coordinator(db,env,notify);
+    }
+    const intake=this.intake=new Intake(db,env);
+    const investigator=new Investigator(env);
+    if(env.SUPERMEMORY_API_KEY) this.memory=new Supermemory(env.SUPERMEMORY_API_KEY);
+    const runner=new Runner(db,{
+      extract:async function*(file,owner,matterId){
+        const stream=await intake.download(owner,matterId,file.driveId);
+        for await(const row of extractEvidence(stream,file.name,{env})){
+          if(row.path===file.name&&row.sha256&&row.sha256!==file.sha256)throw Error('Source changed');
+          yield file.location&&row.path.startsWith(file.name)
+            ? {...row,path:file.location+row.path.slice(file.name.length)}:row;
+        }
+      },
+      review:x=>investigator.review(x),analyze:x=>investigator.analyze(x),verify:x=>investigator.verify(x),
+      memory:this.memory,notify,voiceAvailable:this.voice,callAvailable:this.call,
+      publish:m=>publishReview(pool,env,m),
+      handoff:this.handoff?(id,m)=>this.handoff!.deliver(id,m):undefined
+    });
+    this.dispatch=new Dispatch(pool,runner,env);
+  }
+  async start(){
+    await this.db.pool.query(schema);
+    await this.intake.migrate();
+    let polling=false;
+    setInterval(async()=>{
+      if(polling)return;
+      polling=true;
+      try{await this.intake.poll();}catch{console.warn('Drive check deferred.');}finally{polling=false;}
+    },15000).unref();
+    await this.db.pool.query(reportSchema);
+    if(this.handoff){
+      await this.handoff.migrate();
+      const worker=this.handoff;
+      let busy=false;
+      setInterval(async()=>{
+        if(busy)return;
+        busy=true;
+        try{await worker.poll();}catch{console.warn('Private inbox check deferred.');}finally{busy=false;}
+      },15000).unref();
+    }
+    this.dispatch.start();
+  }
+  async handle(req:IncomingMessage,res:ServerResponse,url:URL){
+    if(this.handoff&&url.pathname==='/internal/agentmail')return this.handoff.handle(req,res);
+    return this.dispatch.handle(req,res,url);
+  }
+  async status(owner:string,id:string){
+    return this.db.tx(async q=>{
+      const m=await this.db.owned(owner,id,q,true);
+      const {rows:[s]}=await q.query(`SELECT count(DISTINCT f.id)::int files,count(DISTINCT f.id) FILTER(WHERE f.processed)::int extracted,
+          count(p.id)::int units,count(p.note)::int reviewed,count(p.blocked)::int unreadable
+          FROM cr_files f LEFT JOIN cr_pages p ON p.file_id=f.id WHERE f.matter=$1`,[id]);
+      const {rows:[t]}=await q.query(`SELECT count(*) FILTER(WHERE state='blocked' AND kind NOT IN ('memory','handoff','notice'))::int AS blocked,
+        count(*) FILTER(WHERE state='done' AND kind='verify')::int checked,
+        count(*) FILTER(WHERE state='done' AND kind='verify' AND result->>'verified'='true')::int verified,
+        bool_or(kind='report' AND state='done') AS ready,
+        max(result->>'summary') FILTER(WHERE kind='report' AND state='done') AS summary,
+        bool_or(state='budget') AS budget_paused,
+        bool_or(kind='notice' AND (state IN ('unknown','blocked') OR result->>'delivery' IN ('unknown','unavailable','not_configured'))) AS delivery_issue,
+        bool_or(kind='memory' AND state='blocked') AS memory_issue,
+        max(now()-due) FILTER(WHERE state='pending' AND due<now()-interval '10 minutes') IS NOT NULL AS delayed
+        FROM cr_jobs WHERE matter=$1 AND (revision=$2 OR (revision=0 AND kind IN ('extract','read','memory','handoff')))`,[id,m.revision]);
+      const {rows:issues}=await q.query(`SELECT p.path,p.page,p.blocked FROM cr_pages p JOIN cr_files f ON f.id=p.file_id
+          WHERE f.matter=$1 AND p.blocked IS NOT NULL ORDER BY p.path,p.page LIMIT 50`,[id]);
+      const {rows:[now]}=await q.query('SELECT changed FROM cr_matters WHERE id=$1',[id]);
+      const {rows:questions}=await q.query(`SELECT DISTINCT result->>'question' AS question
+          FROM cr_jobs WHERE matter=$1 AND revision=$2 AND kind='verify' AND state='done' AND length(result->>'question')>0
+          ORDER BY 1 LIMIT 10`,[id,m.revision]);
+      const {rows:pendingUploads}=await q.query(`SELECT r.name,r.stage FROM intake_rooms i
+        JOIN intake_receipts r ON r.room=i.id WHERE i.owner=$1 AND i.matter=$2 AND r.stage NOT IN ('discarded','received')
+        ORDER BY r.created`,[owner,id]);
+      const {rows:[sync]}=await q.query('SELECT sync_failed,synced FROM intake_rooms WHERE owner=$1 AND matter=$2',[owner,id]);
+      const state=sync?.sync_failed?'Drive refresh failed':t.budget_paused?'work paused for budget review':t.blocked||s.unreadable||pendingUploads.length?'needs attention':!m.sealed?'awaiting upload confirmation':
+        t.ready?(questions.length||t.checked>t.verified||!t.checked?'needs human review':'preliminary review ready'):
+        t.delayed?'delayed':s.extracted<s.files?'extracting':s.reviewed<s.units?'reviewing':'cross-checking';
+      return {state,driveChecked:sync?.synced,revision:m.revision,lastUpdate:now.changed,updates:m.updates,voice_notes:m.voice_notes,call_once:m.call_once,quiet:m.quiet,voiceAvailable:this.voice,callAvailable:this.call,...s,...t,
+        pendingUploads,ready:state==='preliminary review ready',issues,questions:questions.map(q=>q.question)};
+    });
+  }
+  async tool(owner:string,action:string,i:Record<string,unknown>,context?:Proof){
+    const db=this.db;
+    if(action==='open_review'){
+      const m=await db.create(owner,field(i.objective),field(i.request_id),false);
+      return {matter_id:m.id,instruction:'Ask which Google account the client will use. Call review_invitation with that email. Never request files in chat.'};
+    }
+    const id=field(i.matter_id);
+    const m=await db.owned(owner,id);
+    if(action==='approve_review_action'){
+      const decision=await consume(db,m,i,context);
+      if(!decision)return {valid:true};
+      const {kind,data,details}=decision;
+      if(kind==='drive')return this.intake.connect(owner,id,field(data.email));
+      if(kind==='preferences')return db.setUpdates(owner,id,true,this.voice&&data.voice_notes===true,this.call&&data.call_once===true,data.quiet);
+      if(kind==='intro'&&this.handoff)return this.handoff.authorize(owner,id,details);
+      if(kind==='reply'&&this.handoff)return this.handoff.answer(owner,id,{...data,approved:true,recipient:card.email},true);
+      if(kind==='revoke'&&this.handoff)return this.handoff.revoke(owner,id,field(data.grant));
+      if(kind==='reindex'&&this.memory)return {scheduled:await db.rebuildMemory(owner,id)};
+      throw new DocumentError('Action unavailable. No action taken.');
+    }
+    if(action==='review_invitation'){
+      const links=await this.intake.links(owner,id);
+      const email=address(field(i.email));
+      if(links.connected&&(!email||email===links.email))return links;
+      if(!email||email===card.email||email===this.handoff?.mail.inbox||links.connected)
+        throw new DocumentError('Use the client’s Google sign-in address. Existing Drive access cannot be reassigned.');
+      return propose(db,m,'drive','Share this matter in Google Drive',
+        'Google account: '+email+'\nMatter: '+id.slice(0,8)+'\nAllow uploads and editing in Client Documents, plus viewing reports and drafts. Sign in to Google to access these folders.',{email});
+    }
+    if(action==='review_uploads'){
+      const sync=await this.intake.refresh(owner,id,true);
+      return {...sync,progress:await this.status(owner,id)};
+    }
+    if(action==='review_answer'){
+      await db.finish(owner,id,field(i.answer),field(i.request_id));
+      return this.status(owner,id);
+    }
+    if(action==='review_updates'){
+      if(i.enabled===false)return db.setUpdates(owner,id,false);
+      if(i.enabled!==true)throw new DocumentError('Specify whether updates are requested.');
+      const quiet=i.quiet===undefined?m.quiet??null:quietHours(i.quiet);
+      const voice=this.voice&&i.voice_notes===true,phone=this.call&&i.call_once===true;
+      return propose(db,m,'preferences','Allow proactive iMessage updates',
+        'Matter '+id.slice(0,8)+' · progress and questions from counsel.\nVoice notes: '+(voice?'up to four':'off')+
+        '\nCalls: '+(phone?'one attempt':'off')+'\nQuiet hours: '+(quiet?quiet.from+':00 to '+quiet.until+':00 '+quiet.zone:'off'),
+        {voice_notes:voice,call_once:phone,quiet});
+    }
+    if(action==='rebuild_review_memory'&&this.memory)return propose(db,m,'reindex','Rebuild this matter’s search index',
+      'Resubmit stored evidence and client statements for matter '+id.slice(0,8)+' to Supermemory. This may use additional quota.');
+    if(action==='lawyer_questions'&&this.handoff)return {questions:await this.handoff.questions(owner,id)};
+    if(action==='draft_lawyer_reply'&&this.handoff){
+      const draft=await this.handoff.answer(owner,id,i);
+      const question=(await this.handoff.questions(owner,id)).find(x=>x.id===i.question_id);
+      if(!question||!draft.answer)throw new DocumentError('Question unavailable.');
+      return propose(db,m,'reply','Send a private email to Jesse Strauss',
+        'To: '+card.email+'\nMatter '+id.slice(0,8)+'\nQuestion: '+question.question+'\n\nYour exact reply:\n'+draft.answer,
+        {question_id:i.question_id,answer:draft.answer});
+    }
+    if(action==='revoke_handoff'&&this.handoff){
+      const {current}=await this.handoff.view(owner,id);
+      if(!current)throw new DocumentError('No active lawyer access.');
+      return propose(db,m,'revoke','Revoke Jesse’s access','Stop sharing matter '+id.slice(0,8)+' and stop future follow-ups. This cannot recall downloaded files or sent email.',{grant:current.id});
+    }
+    if(action==='review_status')return {...await this.status(owner,id),...this.handoff?{handoff:await this.handoff.view(owner,id)}:{}};
+    const offset=Number.isSafeInteger(i.offset)&&Number(i.offset)>0?Math.min(Number(i.offset),1000000):0;
+    if(action==='review_evidence'){
+      const query=field(i.query).slice(0,512);
+      const page=field(i.page_id);
+      const {rows}=await db.pool.query(`SELECT p.id,p.path,p.page,p.kind,p.blocked,p.note->>'summary' AS summary,
+          CASE WHEN p.id::text=$2 THEN left(p.content,24000) END AS excerpt, length(p.content)>24000 AS truncated
+          FROM cr_pages p JOIN cr_files f ON f.id=p.file_id WHERE f.matter=$1 AND ($2='' OR p.id::text=$2)
+          AND ($3='' OR strpos(lower(p.content),lower($3))>0 OR strpos(lower(p.path),lower($3))>0)
+          ORDER BY f.created,p.path,p.page LIMIT 12 OFFSET $4`,[id,page,query,offset]);
+      const leads=query&&this.memory?await this.memory.search(matterNamespace(owner,id),query).catch(()=>[]):[];
+      return {evidence:rows,unverifiedSearchLeads:leads,next_offset:rows.length===12?offset+12:null};
+    }
+    if(action==='review_findings'){
+      const {rows}=await db.pool.query(`SELECT j.id,j.result,
+        (SELECT jsonb_agg(jsonb_build_object('id',p.id,'document',p.path,'page',p.page,'digest',f.digest))
+        FROM cr_pages p JOIN cr_files f ON f.id=p.file_id WHERE f.matter=j.matter AND EXISTS
+        (SELECT FROM jsonb_array_elements(j.result->'sources') s WHERE s->>'pageId'=p.id::text)) AS references
+        FROM cr_jobs j JOIN cr_matters m ON m.id=j.matter AND m.revision=j.revision
+        WHERE j.matter=$1 AND j.kind='verify' AND j.state='done' AND m.owner=$2 AND j.revision=$3
+        ORDER BY CASE j.result->>'priority' WHEN 'high' THEN 0 WHEN 'medium' THEN 1 ELSE 2 END,j.id LIMIT 8 OFFSET $4`,
+        [id,owner,m.revision,offset]);
+      return {revision:m.revision,preliminary:true,findings:rows,next_offset:rows.length===8?offset+8:null,
+        instruction:'Flag unverified findings as unresolved. Use original sources. Escalate legal judgments to independent counsel.'};
+    }
+    if(action==='prepare_handoff'){
+      const {rows}=await db.pool.query(`SELECT receipt->>'name' AS name,digest FROM cr_files WHERE matter=$1 ORDER BY created`,[id]);
+      const preview=await this.handoff?.preview(owner,id);
+      const status=await this.status(owner,id);
+      if(!preview)return {files:rows,status,instruction:'No new introduction is available. Check review and sharing status.'};
+      return {card,files:rows,review:status,...await propose(db,m,'intro','Introduce Jesse and share for 24 hours',preview.details)};
+    }
+    throw new DocumentError('Unknown review operation.');
+  }
+}

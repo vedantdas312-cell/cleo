@@ -214,7 +214,7 @@ test('speech waits for document binding and does not save a new contract questio
 test('voice has no meeting-link creation tool even with connected context',()=>{
  const voice=new CleoVoice({apiKey:'test',emit:()=>{},Session,context:{}});
  try {
-  assert.equal(voice.agent.tools.some(t=>t.name==='create_meeting_link'),false);
-  assert.match(voice.agent.instructions,/cant generate one myself, send over the link and ill hop on/);
+  assert.equal(voice.agent.tools.some(t=>['create_meeting_link','join_meeting','meeting_status','meeting_control'].includes(t.name)),false);
+  assert.doesNotMatch(voice.agent.instructions,/hop on|join_meeting|google meet|meet\.google\.com/i);
  }finally{voice.close();}
 });

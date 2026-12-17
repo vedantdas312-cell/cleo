@@ -4040,6 +4040,78 @@
           "bytes": 7532
         }
       ]
+    },
+    {
+      "id": "teya-financing-reconciliation",
+      "name": "Financing terms and closing documents",
+      "description": "Compare the term sheet, financing documents, equity schedules, side letters and cap table from the client's side.",
+      "jurisdiction": "Confirm for each matter",
+      "language": "English",
+      "license": "MIT",
+      "sourceRepository": "vedantdas312-cell/cleo",
+      "sourceRevision": null,
+      "sourcePath": "skills/legal/cleo/teya-financing-reconciliation/SKILL.md",
+      "author": "Teya",
+      "path": "skills/legal/cleo/teya-financing-reconciliation/SKILL.md",
+      "supportingFiles": [],
+      "requiresUserTemplate": false,
+      "status": "available",
+      "legalAccuracy": "not-validated; verify current authority and user playbook",
+      "files": [
+        {
+          "path": "skills/legal/cleo/teya-financing-reconciliation/SKILL.md",
+          "sha256": "9513093c450a200dcdd110be8c2309b7b37dd4a2a61f241cbed934007da795fd",
+          "bytes": 1287
+        }
+      ]
+    },
+    {
+      "id": "teya-approval-chain",
+      "name": "Corporate approval and execution checks",
+      "description": "Trace board and shareholder consent, delegated authority, equity authorization, signature pages and closing conditions.",
+      "jurisdiction": "Confirm for each matter",
+      "language": "English",
+      "license": "MIT",
+      "sourceRepository": "vedantdas312-cell/cleo",
+      "sourceRevision": null,
+      "sourcePath": "skills/legal/cleo/teya-approval-chain/SKILL.md",
+      "author": "Teya",
+      "path": "skills/legal/cleo/teya-approval-chain/SKILL.md",
+      "supportingFiles": [],
+      "requiresUserTemplate": false,
+      "status": "available",
+      "legalAccuracy": "not-validated; verify current authority and user playbook",
+      "files": [
+        {
+          "path": "skills/legal/cleo/teya-approval-chain/SKILL.md",
+          "sha256": "bf9721a460fed00a4311be832b13d6e7de142db7899bdd3e5dbc4d4ca2e086c9",
+          "bytes": 1112
+        }
+      ]
+    },
+    {
+      "id": "teya-conforming-amendments",
+      "name": "Drafting linked amendments and exceptions",
+      "description": "Turn verified discrepancies into narrow, internally consistent proposed amendments with a separate counsel checklist.",
+      "jurisdiction": "Confirm for each matter",
+      "language": "English",
+      "license": "MIT",
+      "sourceRepository": "vedantdas312-cell/cleo",
+      "sourceRevision": null,
+      "sourcePath": "skills/legal/cleo/teya-conforming-amendments/SKILL.md",
+      "author": "Teya",
+      "path": "skills/legal/cleo/teya-conforming-amendments/SKILL.md",
+      "supportingFiles": [],
+      "requiresUserTemplate": false,
+      "status": "available",
+      "legalAccuracy": "not-validated; verify current authority and user playbook",
+      "files": [
+        {
+          "path": "skills/legal/cleo/teya-conforming-amendments/SKILL.md",
+          "sha256": "bb7cb5a66c66be6cf5d0bf320877b03d2c1116b3c3d3106602a774e377dfb985",
+          "bytes": 1274
+        }
+      ]
     }
   ]
 }

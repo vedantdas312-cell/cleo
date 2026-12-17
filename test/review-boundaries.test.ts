@@ -1,0 +1,207 @@
+import { schema as intakeSchema } from '../src/intake/access.ts';
+import test, { type TestContext } from 'node:test';
+import assert from 'node:assert/strict';
+import { createHmac, randomUUID } from 'node:crypto';
+import { createServer, type Server } from 'node:http';
+import { Pool } from 'pg';
+import { Dispatch } from '../src/review/dispatch.ts';
+import { Ledger, schema } from '../src/review/ledger.ts';
+import { Runner } from '../src/review/runner.ts';
+import { Review } from '../src/review/index.ts';
+import { createApp } from '../src/server.ts';
+import { type Store } from '../src/store.ts';
+import { Workflow } from '../src/workflow.ts';
+
+const database = process.env.INTAKE_TEST_DATABASE_URL;
+const env = { TRIGGER_SECRET_KEY: 'test-only', CLEO_TASK_SECRET: randomUUID() };
+const sign = (raw:string) => createHmac('sha256',env.CLEO_TASK_SECRET).update(raw).digest('hex');
+
+async function serve(t:TestContext, server:Server) {
+  await new Promise<void>(resolve => server.listen(0,'127.0.0.1',resolve));
+  t.after(() => { server.close(); });
+  const a = server.address();
+  assert.ok(a && typeof a !== 'string');
+  return 'http://127.0.0.1:' + a.port;
+}
+
+async function setup(t:TestContext) {
+  const name = 'boundary_' + randomUUID().replaceAll('-','');
+  const root = new Pool({connectionString:database});
+  const pool = new Pool({connectionString:database,options:'-c search_path=' + name});
+  t.after(async () => {
+    await pool.end();
+    try { await root.query('DROP SCHEMA IF EXISTS ' + name + ' CASCADE'); }
+    finally { await root.end(); }
+  });
+  await root.query('CREATE SCHEMA ' + name);
+  await pool.query(intakeSchema);
+  await pool.query(schema);
+  return new Ledger(pool);
+}
+
+test('task callback checks the signature over exact bytes and rejects oversized or misplaced requests', async t => {
+  const calls:string[][]=[];
+  const dispatch=new Dispatch({} as Pool, {run:async(id:string,lease:string)=>{ calls.push([id,lease]); }} as unknown as Runner, env);
+  const base=await serve(t,createServer(async(req,res)=>{
+    if(!await dispatch.handle(req,res,new URL(req.url!,'https://test.invalid'))) res.writeHead(404).end();
+  }));
+  const id=randomUUID(), lease=randomUUID();
+  const raw=JSON.stringify({id,lease});
+  const post=async(body:string,signature:string,path='/internal/review')=>{
+    const response=await fetch(base+path,{method:'POST',body,headers:{'x-cleo-task':signature}});
+    await response.text();
+    return response.status;
+  };
+  assert.equal(await post(raw,''),403);
+  assert.equal(await post(raw+' ',sign(raw)),403);
+  assert.equal(await post(raw,sign(raw),'/other'),404);
+  const tooBig=' '.repeat(513)+raw;
+  assert.equal(await post(tooBig,sign(tooBig)),403);
+  assert.equal((await fetch(base+'/internal/review')).status,403);
+  assert.deepEqual(calls,[]);
+  assert.equal(await post(raw,sign(raw)),204);
+  assert.deepEqual(calls,[[id,lease]]);
+});
+
+test('verified channel identity scopes review tools and source references across clients and matters', {skip:!database}, async t=>{
+  const db=await setup(t);
+  const identity={agentId:'test-agent',line:'test-line'};
+  const key=randomUUID();
+  const workflow=new Workflow({saveSender:async()=>{}} as unknown as Store,{
+    publicUrl:'https://test.invalid',webhookKey:key,downloadSecret:randomUUID(),
+    keikiIdentity:identity,attachmentOrigins:['https://uploads.invalid'],
+  });
+  const review=Object.assign(Object.create(Review.prototype) as Review,{
+    db,handle:async()=>false,
+  });
+  const identitySecret=randomUUID();
+  const base=await serve(t,createApp(workflow,undefined,review,identitySecret));
+  for(const [path,method] of [['/intake','GET'],['/intake/approve','POST'],['/intake/handoff','GET']]){
+    assert.equal((await fetch(base+path,{method})).status,404);
+  }
+  const ownerPhone='+12025550123';
+  const owner=workflow.ownerForSender(ownerPhone);
+  const signed=async(path:string,data:unknown,secret:string=identitySecret,stamp=String(Date.now()))=>{
+    const body=JSON.stringify(data);
+    return fetch(base+path,{method:'POST',body,headers:{'content-type':'application/json','x-keiki-timestamp':stamp,
+      'x-keiki-signature':'sha256='+createHmac('sha256',secret).update(stamp+'.'+body).digest('hex')}});
+  };
+  const sender={channel:'photon',teamId:identity.line,addressing:{isDm:true},userId:ownerPhone};
+  const who={agent:{id:identity.agentId},sender};
+  assert.equal((await signed('/meeting/identity',who,'incorrect')).status,401);
+  assert.equal((await (await signed('/meeting/identity',who)).json()).userId,owner);
+  const direct={input:{},context:{agentId:identity.agentId,phone:ownerPhone,
+    channel:{channel:'imessage',provider:'photon',teamId:identity.line,userId:ownerPhone,isDirect:true}}};
+  const once=String(Date.now());
+  assert.equal((await signed('/tools/list_review_skills',direct,identitySecret,once)).status,200);
+  assert.equal((await signed('/tools/list_review_skills',direct,identitySecret,once)).status,409);
+  assert.equal((await signed('/tools/open_review',direct,identitySecret,once)).status,409);
+  assert.equal((await signed('/tools/list_review_skills',direct,'incorrect')).status,401);
+  const first=await db.create(owner,'First offer','a',false);
+  const other=await db.create(owner,'Unrelated offer','b',false);
+  const file=randomUUID(), page=randomUUID();
+  await db.pool.query("INSERT INTO cr_files(id,matter,receipt,digest) VALUES($1,$2,'{}','example')",[file,first.id]);
+  await db.pool.query("INSERT INTO cr_pages(id,file_id,path,page,kind,content) VALUES($1,$2,'Offer',1,'pdf','Distinctive passage')",[page,file]);
+  const request=async(phone:string, action:string, id:string, line:string=identity.line, webhook:string=key)=>{
+    const context={agentId:identity.agentId, phone,channel:{
+      provider:'photon',channel:'imessage',isDirect:true,userId:phone,teamId:line,
+    }};
+    const input={matter_id:id,owner,phone:ownerPhone,page_id:page,enabled:true,answer:'untrusted',request_id:'x'};
+    return fetch(base+'/tools/'+action,{method:'POST',headers:{'x-orchid-api-key':webhook,'content-type':'application/json'},
+      body:JSON.stringify({context,input})});
+  };
+  assert.equal((await request(ownerPhone,'review_status',first.id,identity.line,'wrong')).status,401);
+  assert.equal((await request(ownerPhone,'review_status',first.id,'wrong')).status,422);
+  for(const action of ['review_evidence','review_status','review_findings','review_answer','review_invitation','review_updates','prepare_handoff']){
+    const denied=await request('+12025550124',action,first.id);
+    assert.equal(denied.status,422,action);
+    assert.doesNotMatch(await denied.text(),/Distinctive passage|First offer/);
+  }
+  assert.equal((await db.owned(owner,first.id)).updates,false);
+  assert.deepEqual((await db.owned(owner,first.id)).answers,[]);
+  const wrongMatter=await request(ownerPhone,'review_evidence',other.id);
+  assert.equal(wrongMatter.status,200);
+  assert.doesNotMatch(await wrongMatter.text(),/Distinctive passage/);
+  const correct=await request(ownerPhone,'review_evidence',first.id);
+  assert.equal(correct.status,200);
+  assert.match(await correct.text(),/Distinctive passage/);
+  const proposed=await (await request(ownerPhone,'review_updates',first.id)).json();
+  const proof={actionId:randomUUID(),decidedVia:'keiki_vault'};
+  const approve=(extra:Record<string,unknown>)=>fetch(base+'/tools/approve_review_action',{method:'POST',
+    headers:{'x-orchid-api-key':key,'content-type':'application/json'},
+    body:JSON.stringify({input:{...proposed.approval_input,approval:proof},context:{agentId:identity.agentId,
+      phone:ownerPhone,channel:{provider:'photon',channel:'imessage',isDirect:true,userId:ownerPhone,teamId:identity.line},...extra}})});
+  assert.equal((await approve({})).status,422);
+  assert.equal((await approve({preflight:true})).status,200);
+  assert.equal((await db.owned(owner,first.id)).updates,false);
+  assert.equal((await approve({approval:proof})).status,200);
+  assert.equal((await db.owned(owner,first.id)).updates,true);
+  assert.equal((await approve({approval:proof})).status,422);
+});
+
+test('replayed and superseded callbacks cannot publish obsolete findings, unreadable sources stay visible', {skip:!database}, async t=>{
+  const db=await setup(t);
+  const matter=await db.create('owner','Pre-signing review','unique',false);
+  const review=Object.assign(Object.create(Review.prototype) as Review,{db});
+  const file={driveId:'A',name:'Draft.pdf',size:10,mime:'application/pdf',sha256:'f'.repeat(64)};
+  await db.receipt(matter.owner,matter.id,file);
+  await db.finish(matter.owner,matter.id);
+  let reads=0, interrupted=false;
+  const runner=new Runner(db,{
+    extract:async function*(f){
+      if(f.driveId==='A') yield {path:f.name,page:1,kind:'pdf',text:'Potential payment'};
+      else yield {path:f.name,page:1,kind:'blocked',text:'',blocked:'Unreadable schedule'};
+    },
+    review:async({pages})=>pages.map(p=>{
+      reads++;
+      return {pageId:p.id,summary:p.text,quotes:[p.text],issues:[]};
+    }),
+    analyze:async({notes,role})=>role==='finance'?[{
+      title:'Earlier price',consequence:'conditional',counterpoint:'review pending',action:'confirm',priority:'high',
+      sources:[{pageId:notes[0].pageId,quote:notes[0].quotes[0]}],
+    }]:[],
+    verify:async({finding})=>{
+      if(!interrupted) {
+        interrupted=true;
+        await db.receipt(matter.owner,matter.id,{...file,driveId:'B',name:'Replacement.pdf',sha256:'e'.repeat(64)});
+      }
+      return {...finding,verified:true};
+    },
+    notify:async()=>{throw Error('Updates disabled');},
+  });
+  const deliveries:{id:string,lease:string}[]=[];
+  const dispatcher=new Dispatch(db.pool,runner,env,async(_,init)=>{
+    deliveries.push(JSON.parse(String(init?.body)).payload);
+    return Response.json({id:'scheduled'});
+  });
+  for(let i=0;i<30;i++){
+    await dispatcher.tick();
+    if(!deliveries.length) break;
+    for(const {id,lease} of deliveries.splice(0)){
+      await runner.run(id,randomUUID());
+      await runner.run(id,lease);
+      await runner.run(id,lease);
+    }
+  }
+  assert.equal(interrupted,true);
+  assert.equal(reads,1);
+  const status=await review.status(matter.owner,matter.id);
+  assert.equal(status.unreadable,1);
+  assert.equal(status.reviewed,1);
+  assert.equal(status.verified,0);
+  assert.equal(status.state,'needs attention');
+  assert.equal(status.issues[0].path,'Replacement.pdf');
+  const results=await review.tool(matter.owner,'review_findings',{matter_id:matter.id});
+  assert.ok('findings' in results);
+  assert.deepEqual(results.findings,[]);
+  assert.equal((await db.pool.query("SELECT COUNT(*)::int AS n FROM cr_jobs WHERE state='done' AND kind='verify'")).rows[0].n,0);
+});
+
+test('Maritime executes the same reserved job without a Trigger development key or external callback',async()=>{
+  const id=randomUUID(),lease=randomUUID(),calls:string[][]=[];
+  const dispatch=new Dispatch({} as Pool,{run:async(...a:string[])=>{calls.push(a);}} as unknown as Runner,
+    {CLEO_REVIEW_EXECUTOR:'maritime'},async()=>{throw Error('Network requests forbidden');});
+  await dispatch.schedule(id,lease);
+  assert.deepEqual(calls,[[id,lease]]);
+  assert.equal(await dispatch.handle({} as any,{} as any,new URL('https://test.invalid/internal/review')),false);
+});

@@ -12,7 +12,7 @@ export function verifiedKeikiSender(body: any, identity: KeikiIdentity): string 
     || !['sms', 'imessage'].includes(channel.channel) || !['photon', 'blooio'].includes(channel.provider)
     || channel.isDirect !== true || line !== identity.line || channel.userId !== context.phone
     || typeof context.phone !== 'string' || !/^\+[1-9]\d{7,14}$/.test(context.phone)) {
-    throw new DocumentError('This tool requires a verified direct iMessage or SMS from this Cleo conversation.');
+    throw new DocumentError('This tool requires a verified direct iMessage or SMS from this Teya conversation.');
   }
   return context.phone;
 }

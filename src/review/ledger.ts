@@ -1,0 +1,185 @@
+import type { Pool, PoolClient } from 'pg';
+import { randomUUID } from 'node:crypto';
+import {quietHours,type Quiet} from './quiet.ts';
+import { DocumentError } from '../docx.ts';
+
+export const roles = ['transaction','finance','IP','chronology','contradictions'] as const;
+export type FileReceipt = {driveId:string; name:string; location?:string; size:number; sha256:string; mime:string};
+export type Job = {id:string; matter:string; revision:number; kind:string; ref:string; attempts:number; lease:string};
+export type Matter = {id:string; owner:string; revision:number; objective:string; sealed:boolean; answers:string[]; updates:boolean; voice_notes?:boolean; call_once?:boolean; quiet?:Quiet|null};
+export const schema = `
+CREATE TABLE IF NOT EXISTS cr_matters (
+ id uuid PRIMARY KEY, owner text NOT NULL, request_id text NOT NULL, objective text NOT NULL,
+ revision integer NOT NULL DEFAULT 0, sealed boolean NOT NULL DEFAULT false, updates boolean NOT NULL DEFAULT false,
+ answers jsonb NOT NULL DEFAULT '[]', changed timestamptz NOT NULL DEFAULT now(), UNIQUE(owner,request_id)
+);
+ALTER TABLE cr_matters ADD COLUMN IF NOT EXISTS voice_notes boolean NOT NULL DEFAULT false;
+ALTER TABLE cr_matters ADD COLUMN IF NOT EXISTS call_once boolean NOT NULL DEFAULT false;
+ALTER TABLE cr_matters ADD COLUMN IF NOT EXISTS quiet jsonb;
+CREATE TABLE IF NOT EXISTS cr_files (
+ id uuid PRIMARY KEY, matter uuid NOT NULL REFERENCES cr_matters ON DELETE CASCADE,
+ receipt jsonb NOT NULL, digest text NOT NULL, created timestamptz NOT NULL DEFAULT now(),
+ processed boolean NOT NULL DEFAULT false, UNIQUE(matter,digest)
+);
+CREATE TABLE IF NOT EXISTS cr_pages (
+ id uuid PRIMARY KEY, file_id uuid NOT NULL REFERENCES cr_files ON DELETE CASCADE,
+ path text NOT NULL, page integer NOT NULL, kind text NOT NULL, content text NOT NULL,
+ blocked text, note jsonb, UNIQUE(file_id,path,page)
+);
+CREATE TABLE IF NOT EXISTS cr_jobs (
+ id uuid PRIMARY KEY, matter uuid NOT NULL REFERENCES cr_matters ON DELETE CASCADE, revision integer NOT NULL,
+ kind text NOT NULL, ref text NOT NULL, state text NOT NULL DEFAULT 'pending', attempts integer NOT NULL DEFAULT 0,
+ due timestamptz NOT NULL DEFAULT now(), lease uuid, until_at timestamptz,
+ result jsonb, created timestamptz NOT NULL DEFAULT now(), UNIQUE(matter,revision,kind,ref)
+);
+CREATE INDEX IF NOT EXISTS cr_work ON cr_jobs(state,due);
+CREATE TABLE IF NOT EXISTS cr_budget_required(id boolean PRIMARY KEY CHECK(id));
+CREATE TABLE IF NOT EXISTS cr_reservations (
+ lease uuid PRIMARY KEY, matter uuid NOT NULL, amount bigint NOT NULL CHECK(amount>0), breakdown jsonb NOT NULL,
+ created timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS cr_reservation_date ON cr_reservations(created);
+CREATE INDEX IF NOT EXISTS cr_reservation_case ON cr_reservations(matter);
+-- Reserve before the external request. Unknown outcomes consume a slot even after a crash.
+CREATE TABLE IF NOT EXISTS cr_contact_slots (
+ job uuid PRIMARY KEY REFERENCES cr_jobs ON DELETE CASCADE,
+ matter uuid NOT NULL REFERENCES cr_matters ON DELETE CASCADE,
+ medium text NOT NULL CHECK(medium IN ('voice','call')),
+ slot integer NOT NULL CHECK(slot BETWEEN 1 AND 4 AND (medium='voice' OR slot=1)),
+ UNIQUE(matter,medium,slot)
+);
+CREATE TABLE IF NOT EXISTS cr_staged (
+ id uuid PRIMARY KEY, job uuid REFERENCES cr_jobs ON DELETE CASCADE, attempt uuid, path text NOT NULL,
+ page int, kind text, content text, blocked text, created timestamptz DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS cr_events (
+ matter uuid NOT NULL REFERENCES cr_matters ON DELETE CASCADE, event text NOT NULL, answer text NOT NULL, created timestamptz DEFAULT now(),
+ PRIMARY KEY(matter,event)
+);
+CREATE TABLE IF NOT EXISTS cr_receipts (
+ matter uuid NOT NULL REFERENCES cr_matters ON DELETE CASCADE, file_id uuid NOT NULL REFERENCES cr_files ON DELETE CASCADE,
+ drive_id text NOT NULL, metadata jsonb NOT NULL, created timestamptz DEFAULT now(), PRIMARY KEY(matter,drive_id)
+);
+`;
+
+export class Ledger {
+  pool: Pool;
+  constructor(pool:Pool) { this.pool=pool; }
+  async tx<T>(fn:(q:PoolClient)=>Promise<T>) {
+    const q=await this.pool.connect();
+    try { await q.query('BEGIN'); const r=await fn(q); await q.query('COMMIT'); return r; }
+    catch (e) { await q.query('ROLLBACK'); throw e; }
+    finally { q.release(); }
+  }
+  async create(owner:string, objective:string, requestId:string, updates:boolean) {
+    if (!objective.trim() || objective.length>3000 || !requestId || requestId.length>200)
+      throw new DocumentError('Supply a short objective and a unique request ID.');
+    const {rows}=await this.pool.query<Matter>(`INSERT INTO cr_matters(id,owner,request_id,objective,updates)
+      VALUES($1,$2,$3,$4,$5) ON CONFLICT(owner,request_id) DO UPDATE SET owner=EXCLUDED.owner RETURNING *`,
+      [randomUUID(),owner,requestId,objective,updates]);
+    if (rows[0].objective!==objective || rows[0].updates!==updates) throw new DocumentError('Use a new request ID for a different matter.');
+    return rows[0];
+  }
+  async owned(owner:string,id:string,q:Pool|PoolClient=this.pool,lock=false) {
+    if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id)) throw new DocumentError('Invalid matter.');
+    const {rows}=await q.query<Matter>('SELECT * FROM cr_matters WHERE owner=$1 AND id=$2'+(lock?' FOR UPDATE':''),[owner,id]);
+    if (!rows[0]) throw new DocumentError('Matter unavailable.');
+    return rows[0];
+  }
+  async enqueue(q:PoolClient,m:Matter,kind:string,ref:string) {
+    await q.query('INSERT INTO cr_jobs(id,matter,revision,kind,ref) VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING',
+      [randomUUID(),m.id,m.revision,kind,ref]);
+  }
+  async setUpdates(owner:string,id:string,enabled:unknown,voiceNotes?:unknown,callOnce?:unknown,quiet?:unknown) {
+    if(typeof enabled!=='boolean'||(voiceNotes!==undefined&&typeof voiceNotes!=='boolean')||
+      (callOnce!==undefined&&typeof callOnce!=='boolean')) throw new DocumentError('Specify communication preferences.');
+    return this.tx(async q=>{
+      const m=await this.owned(owner,id,q,true);
+      const {rows:[result]}=await q.query(`UPDATE cr_matters SET updates=$2,voice_notes=$3,call_once=$4,quiet=$5
+        WHERE id=$1 RETURNING updates,voice_notes,call_once`,
+        [id,enabled,enabled&&(voiceNotes??m.voice_notes),enabled&&(callOnce??m.call_once),quiet===undefined?m.quiet:quietHours(quiet)]);
+      // Do not deliver old reminders after a later opt-in.
+      if (!enabled) await q.query(`UPDATE cr_jobs SET state='superseded' WHERE matter=$1 AND kind='notice'
+        AND state IN ('pending','running','budget')`,[id]);
+      return result;
+    });
+  }
+  async rebuildMemory(owner:string,id:string) {
+    return this.tx(async q=>{
+      const m=await this.owned(owner,id,q,true);
+      // Reconstruct from the exact successful read groups, even if indexing had been disabled.
+      await q.query(`INSERT INTO cr_jobs(id,matter,revision,kind,ref)
+        SELECT gen_random_uuid(),matter,0,'memory',ref FROM cr_jobs
+        WHERE matter=$1 AND kind='read' AND state='done' ON CONFLICT DO NOTHING`,[m.id]);
+      for(let i=0;i<m.answers.length;i++) await this.enqueue(q,{...m,revision:0},'memory','client/'+i);
+      await this.enqueue(q,{...m,revision:0},'memory','objective');
+      await q.query(`UPDATE cr_jobs SET state='pending',attempts=0,due=now(),result=NULL,lease=NULL,until_at=NULL
+        WHERE matter=$1 AND kind='memory' AND state IN ('done','blocked')`,[id]);
+      return (await q.query(`SELECT count(*)::int AS n FROM cr_jobs WHERE matter=$1 AND kind='memory'
+        AND state IN ('pending','running')`,[id])).rows[0].n as number;
+    });
+  }
+  async advance(q:PoolClient,m:Matter) {
+    // Lock the matter row before advancing. A late draft invalidates synthesis, never earlier source coverage.
+    await q.query(`UPDATE cr_matters SET revision=$2,changed=now(),sealed=$3,answers=$4 WHERE id=$1`,
+      [m.id,++m.revision,m.sealed,JSON.stringify(m.answers)]);
+    await q.query(`UPDATE cr_jobs SET state='superseded' WHERE matter=$1 AND revision>0 AND revision<$2 AND state IN ('pending','running','blocked','budget')`,[m.id,m.revision]);
+  }
+  async receipt(owner:string,id:string,file:FileReceipt,db?:PoolClient) {
+    const record=async(q:PoolClient)=>{
+      const m=await this.owned(owner,id,q,true);
+      if (!/^[a-f0-9]{64}$/i.test(file.sha256)) throw new DocumentError('Missing source digest.');
+      const fid=randomUUID();
+      const f=await q.query(`INSERT INTO cr_files(id,matter,receipt,digest) VALUES($1,$2,$3,$4)
+       ON CONFLICT(matter,digest) DO UPDATE SET digest=EXCLUDED.digest RETURNING id`,[fid,id,file,file.sha256.toLowerCase()]);
+      const recorded=await q.query('INSERT INTO cr_receipts(matter,file_id,drive_id,metadata) VALUES($1,$2,$3,$4) ON CONFLICT(matter,drive_id) DO UPDATE SET drive_id=EXCLUDED.drive_id RETURNING file_id',[id,f.rows[0].id,file.driveId,file]);
+      if (recorded.rows[0].file_id!==f.rows[0].id) throw new DocumentError('File version changed. Upload a separate copy.');
+      if (f.rows[0].id!==fid) return false;
+      m.sealed=false;
+      await this.advance(q,m);
+      await this.enqueue(q,{...m,revision:0},'extract',fid);
+      return true;
+    };
+    return db?record(db):this.tx(record);
+  }
+  async finish(owner:string,id:string,answer?:string,event?:string,db?:PoolClient) {
+    const seal=async(q:PoolClient)=>{
+      const m=await this.owned(owner,id,q,true);
+      if (answer!==undefined) {
+        if (!event || !answer.trim() || answer.length>2500 || m.answers.length>=100) throw new DocumentError('Invalid clarification.');
+        const added=await q.query('INSERT INTO cr_events(matter,event,answer) VALUES($1,$2,$3) ON CONFLICT DO NOTHING',[id,event,answer]);
+        if (!added.rowCount) {
+          const prior=await q.query('SELECT answer FROM cr_events WHERE matter=$1 AND event=$2',[id,event]);
+          if (prior.rows[0]?.answer!==answer) throw new DocumentError('Clarification ID already in use.');
+          return;
+        }
+        m.answers.push(answer);
+        await this.advance(q,m);
+      } else if (!m.sealed) {
+        if (!(await q.query('SELECT 1 FROM cr_files WHERE matter=$1',[id])).rowCount) throw new DocumentError('Upload at least one file first.');
+        m.sealed=true;
+        if(m.updates && m.voice_notes) await this.enqueue(q,m,'notice','received');
+        await q.query('UPDATE cr_matters SET sealed=true,changed=now() WHERE id=$1',[id]);
+      }
+      await this.progress(q,m);
+    };
+    return db?seal(db):this.tx(seal);
+  }
+  async progress(q:PoolClient,m:Matter) {
+    if (!m.sealed) return;
+    const {rows:[r]}=await q.query(`SELECT count(*) FILTER(WHERE kind='analyze')::int analyses,
+     count(*) FILTER(WHERE kind IN ('extract','read','analyze','verify') AND state<>'done')::int todo
+     FROM cr_jobs WHERE matter=$1 AND revision IN (0,$2)`,[m.id,m.revision]);
+    if (r.todo) return;
+    if (!r.analyses) {
+      const {rows:[p]}=await q.query(`SELECT count(*)::int AS total FROM cr_pages p JOIN cr_files f ON f.id=p.file_id
+        WHERE f.matter=$1 AND p.note IS NOT NULL`,[m.id]);
+      if (!p.total) return;
+      for(const role of roles) for(let offset=0;offset<p.total;offset+=32)
+        await this.enqueue(q,m,'analyze',role+'/'+offset);
+      if (m.updates) await this.enqueue(q,m,'notice','coverage');
+    } else {
+      await this.enqueue(q,m,'report','preliminary');
+    }
+  }
+}
