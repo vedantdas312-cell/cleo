@@ -2,6 +2,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { PostgresStore } from '../store.ts';
 import { DocumentError } from '../docx.ts';
 import { Intake } from '../intake/index.ts';
+import { uuid } from '../intake/access.ts';
 import { Investigator } from '../investigation/index.ts';
 import { extractEvidence } from '../evidence/index.ts';
 import { KeikiPrivateMessenger } from '../keiki.mjs';
@@ -175,14 +176,17 @@ export class Review {
         throw new DocumentError('Use this private iMessage thread.');
       // A delegated worker may have only the public checklist or an expired link.
       // Resolve against the verified sender, never a URL, phone or guessed prefix.
+      const after=i.after===undefined?null:uuid(i.after);
       const {rows}=await db.pool.query<{matter_id:string;files:number;driveChecked:Date|null}>(`
         SELECT m.id AS matter_id, (SELECT count(*)::int FROM cr_files f WHERE f.matter=m.id) AS files,
           r.synced AS "driveChecked"
         FROM cr_matters m LEFT JOIN intake_rooms r ON r.owner=m.owner AND r.matter=m.id::text
-        WHERE m.owner=$1 ORDER BY m.id LIMIT 21`,[owner]);
-      if(!rows.length)return {status:'no_review',instruction:'No review found in this thread. Confirm the request before starting a new review.'};
-      if(rows.length!==1)return {status:'confirm_matter',reviews:rows.slice(0,20),more:rows.length>20,
-        instruction:'Match the client’s stated upload or ask which review using file counts. Never guess by date or connection, expose IDs, start over or send a sign-in. Call review_status with the verified matter_id.'};
+        WHERE m.owner=$1 AND ($2::uuid IS NULL OR m.id>$2) ORDER BY m.id LIMIT 21`,[owner,after]);
+      if(!after&&!rows.length)return {status:'no_review',instruction:'No review found in this thread. Confirm the request before starting a new review.'};
+      if(after||rows.length!==1)return {status:'confirm_matter',reviews:rows.slice(0,20),
+        ...(rows.length>20?{next_after:rows[19].matter_id}:{}),
+        instruction:rows.length>20?'Continue review_status with after=next_after and no matter_id. Check all pages before matching.':
+          'Match the client’s stated upload or ask which review using file counts. Never guess by date or connection, expose IDs, start over or send a sign-in. Call review_status with the verified matter_id.'};
       const id=rows[0].matter_id;
       return {matter_id:id,...await this.status(owner,id)};
     }

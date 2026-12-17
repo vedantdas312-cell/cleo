@@ -286,3 +286,24 @@ test('Maritime executes the same reserved job without a Trigger development key 
   assert.deepEqual(calls,[[id,lease]]);
   assert.equal(await dispatch.handle({} as any,{} as any,new URL('https://test.invalid/internal/review')),false);
 });
+
+test('review lookup reaches every owned matter without selecting a one-item final page', {skip:!database}, async t=>{
+  const db=await setup(t);
+  const review=Object.assign(Object.create(Review.prototype) as Review,{db});
+  const lookup=(after?:string):Promise<any>=>review.tool('owner','review_status',{after},{channel:{channel:'imessage',isDirect:true}});
+  assert.equal((await lookup()).status,'no_review');
+  const foreign=await db.create('other','Private','one',false);
+  const ids=[];
+  for(let n=0;n<21;n++)ids.push((await db.create('owner','Review',String(n),false)).id);
+  const first=await lookup();
+  assert.equal(first.reviews.length,20);
+  assert.equal(first.next_after,first.reviews.at(-1).matter_id);
+  const last=await lookup(first.next_after);
+  assert.equal(last.status,'confirm_matter');
+  assert.equal(last.matter_id,undefined);
+  assert.equal(last.next_after,undefined);
+  const found=[...first.reviews,...last.reviews].map(r=>r.matter_id);
+  assert.deepEqual(found,ids.sort());
+  assert.ok(!found.includes(foreign.id));
+  await assert.rejects(lookup('invalid'));
+});
