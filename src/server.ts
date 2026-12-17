@@ -64,6 +64,8 @@ export function createApp(workflow: Workflow, skills = new LegalSkillLibrary(), 
       }
       if (request.method==='GET' && url.pathname.startsWith('/cards/')) {
         const html=cards.get(url.pathname.slice(7));
+        // Preserve the exact email link without loading a proxy's decoding script.
+        response.setHeader('Cache-Control','no-store, no-transform');
         response.setHeader('Referrer-Policy','no-referrer');
         response.setHeader('X-Robots-Tag','noindex, nofollow');
         response.setHeader('Content-Security-Policy',cardPolicy(url.pathname.slice(7)));

@@ -95,6 +95,7 @@ test('the first review creates a private walkthrough, forwarding, reuse and newe
   assert.equal((await get(url,'pin=00000000')).status,403);
   const opened=await get(url,pin);
   assert.equal(opened.status,200);assert.match(await opened.text(),/17,500/);
+  assert.equal(opened.headers.get('cache-control'),'private, no-store, no-transform');
   const cookie=opened.headers.get('set-cookie')!.split(';')[0];
   assert.match(await (await get(url,undefined,cookie)).text(),/17,500/);
   assert.doesNotMatch(await (await get(url)).text(),/17,500/);
