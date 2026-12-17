@@ -55,6 +55,19 @@ jobs:
       - name: Check isolated Trigger.dev tasks
         run: npm ci --prefix tasks --ignore-scripts && npm run build --prefix tasks
       - run: npm test
+      - name: Render and decode a synthetic voice note without messaging anyone
+        timeout-minutes: 4
+        run: |
+          set -euo pipefail
+          sandbox=$(mktemp -d)
+          node --input-type=module <<'JS' > "$sandbox/render.sh"
+          import { __run } from './config/prepare_voice_note.mjs';
+          const sample = await __run({ spoken: "Hi, I am Teya. I can help you review a contract and explain the key terms in plain English." });
+          process.stdout.write(sample.command);
+          JS
+          cd "$sandbox"
+          sh render.sh
+          ffmpeg -v error -xerror -nostdin -i teya-*.m4a -map 0:a:0 -f null -
       - run: npm audit --audit-level=high
       - run: npm audit --prefix tasks --audit-level=high
 

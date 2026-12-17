@@ -1,4 +1,48 @@
 {
+  "code_tools": [
+    {
+      "name": "prepare_voice_note",
+      "description": "Prepares a private English iMessage voice note using Kokoro in this conversation's sandbox. Supply the short spoken answer. Then use exec with the exact returned command, then send_file with voice=true after AUDIO_READY. This tool alone does not synthesize or deliver.",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "spoken"
+        ],
+        "properties": {
+          "spoken": {
+            "type": "string",
+            "maxLength": 420,
+            "minLength": 4,
+            "description": "Plain spoken English. Maximum 65 words. No code, URLs, email addresses or line breaks."
+          }
+        },
+        "additionalProperties": false
+      },
+      "timeout": 30000
+    },
+    {
+      "name": "show_teya_card",
+      "description": "Show the interactive iMessage card for a payment comparison, Jesse Strauss or the Drive checklist. Never paste a link. No client data.",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "topic"
+        ],
+        "properties": {
+          "topic": {
+            "enum": [
+              "payment",
+              "lawyer",
+              "upload"
+            ],
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "timeout": 30000
+    }
+  ],
   "description": "Teya contract reading, precise redlines, Google Docs export when connected, private matter context and legal references.",
   "transport": {
     "method": "POST",

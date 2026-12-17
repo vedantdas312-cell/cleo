@@ -97,3 +97,59 @@ test('sync repairs missing Vault policy and refuses an unverified write',async()
   const bad=harness({current:true,ignoreToolWrite:true});
   await assert.rejects(syncKeiki({...bad.args,desired:{...desired,tools:[{...definition,policy:tool.policy}]}}),/approval policy/);
 });
+
+test('Teya restores her exact Keiki voice code and sandbox without changing unrelated tools', async () => {
+  const { readFileSync } = await import('node:fs');
+  const current = revisionConfig(commit, path => readFileSync(path, 'utf8'));
+  const voice = current.tools.find(t => t.name === 'prepare_voice_note');
+  assert.equal(voice.code, readFileSync('config/prepare_voice_note.mjs', 'utf8'));
+  assert.equal(voice.timeout, 30000);
+  assert.deepEqual(voice.input_schema.required, ['spoken']);
+  const h = harness({ current: true });
+  const args = { ...h.args, desired: { ...desired, tools: [definition, voice] } };
+  await syncKeiki({ ...args, checkOnly: true });
+  assert.ok(h.calls.every(c => c.method === 'GET'));
+  assert.equal((await syncKeiki(args)).changed, 2);
+  const tool = h.tools.find(t => t.name === voice.name);
+  assert.equal(tool.execution_type, 'code');
+  assert.equal(tool.webhook_url, undefined);
+  assert.equal(tool.code, voice.code);
+  assert.deepEqual(h.features, { memory: true, sandbox: true, media: true, auto: true });
+  assert.equal((await syncKeiki(args)).changed, 0);
+  tool.code = 'stale';
+  tool.timeout = 100;
+  tool.enabled = false;
+  assert.equal((await syncKeiki(args)).changed, 1);
+  assert.equal(tool.code, voice.code);
+  assert.equal(tool.timeout, 30000);
+  assert.equal(tool.enabled, true);
+  tool.webhook_url = 'https://other.example/voice';
+  h.calls.length = 0;
+  await assert.rejects(syncKeiki(args), /Unexpected Keiki code tool/);
+  assert.ok(h.calls.every(c => c.method === 'GET'));
+});
+
+test('voice tool rejects multiline input and keeps spoken text inside a quoted sandbox script', async () => {
+  const { __run } = await import('../config/prepare_voice_note.mjs');
+  for (const spoken of ['Hi!','try\nTEYA_END','https://example.com','a@b.com','word '.repeat(66)]) {
+    await assert.rejects(__run({ spoken }));
+  }
+  const spoken = 'She said "hello" to Teya.';
+  const { command, instruction } = await __run({ spoken });
+  assert.ok(command.includes("<<'TEYA_END'\nTEYA_SPOKEN=" + JSON.stringify(spoken) + '\n'));
+  assert.match(command, /AUDIO_READY/);
+  assert.match(instruction, /send_file.*voice:true/);
+});
+
+test('both live code tools are versioned and readback rejects a dropped code update', async () => {
+  const { readFileSync } = await import('node:fs');
+  const current = revisionConfig(commit, path => readFileSync(path, 'utf8'));
+  const scripts = current.tools.filter(t => t.code);
+  assert.deepEqual(scripts.map(t => t.name).sort(), ['prepare_voice_note', 'show_teya_card']);
+  const card = scripts.find(t => t.name === 'show_teya_card');
+  assert.equal(card.code, readFileSync('config/show_teya_card.mjs', 'utf8'));
+  const h = harness({ current: true, ignoreToolWrite: true });
+  h.tools.push({ id: 'existing', name: card.name, dev_agent_id: agentId, execution_type: 'code',
+    description: card.description, input_schema: card.input_schema, enabled: true, timeout: card.timeout, code: 'stale' });
+  await assert.rejects(syncKeiki({ ...h.args, desired: { ...desired, tools: [definition, card] } }), /did not match/);
+});
