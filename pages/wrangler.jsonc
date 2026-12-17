@@ -1,0 +1,11 @@
+{
+  "name": "teya-pages",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-09-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "observability": { "enabled": false },
+  "routes": [{ "pattern": "pages.teyalaw.com", "custom_domain": true }],
+  "build": { "command": "cd .. && npm run web:build && node scripts/build-public-cards.mjs" },
+  "assets": { "directory": "../dist/pages", "binding": "PREVIEWS", "run_worker_first": true }
+}

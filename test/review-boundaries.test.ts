@@ -101,9 +101,16 @@ test('verified channel identity scopes review tools and source references across
   const viaWorker={input:{},context:{...direct.context,channel:worker}};
   assert.equal((await signed('/tools/list_review_skills',viaWorker,'incorrect')).status,401);
   assert.equal((await signed('/tools/list_review_skills',viaWorker)).status,200);
-  const opened=await signed('/tools/open_review',{...viaWorker,input:{objective:'Test worker',request_id:randomUUID()}});
+  const opened=await signed('/tools/open_review',{...viaWorker,input:{objective:'Test worker',request_id:randomUUID(),delivery:'vault'}});
   assert.equal(opened.status,200);
-  assert.equal((await opened.json()).presentation.url,'https://test.invalid/cards/upload');
+  const native=await opened.json();
+  assert.equal(native.presentation.url,'https://test.invalid/cards/upload');
+  assert.equal(native.web_url,'https://pages.teyalaw.com/cards/upload');
+  const browser=await signed('/tools/open_review',{...viaWorker,input:{objective:'First time',request_id:randomUUID()}});
+  assert.equal(browser.status,200);
+  const fallback=await browser.json();
+  assert.equal(fallback.presentation,undefined);
+  assert.equal(fallback.web_url,native.web_url);
   const first=await db.create(owner,'First offer','a',false);
   const other=await db.create(owner,'Unrelated offer','b',false);
   const file=randomUUID(), page=randomUUID();
