@@ -27,6 +27,8 @@ const styles=`
 .reader details{margin:22px 0 0;border-bottom:1px solid var(--line)}
 .reader .ledger-line{padding:14px 0;border-bottom:1px solid var(--line);font:13px/1.45 var(--code);white-space:pre-wrap}
 .reader .ledger-line:last-child{border:0}
+.reader .ledger-line strong{display:block;color:var(--muted);font:400 14px/1.35 var(--type);margin-bottom:5px}
+.reader .ledger-line:last-child strong{color:var(--blue)}
 .reader .timeline .stop p{font-size:14px}
 .reader .small{margin-top:16px}
 .unlock input{color:var(--ink);background:#000;border:1px solid var(--muted);width:100%;border-radius:0;padding:14px;font:23px/1.2 var(--code);margin:10px 0;letter-spacing:.18em}
@@ -50,6 +52,12 @@ function comparison(s:Extract<Scene,{kind:'bars'}>) {
   const quantity=unit==='%'?'percentage points':unit.replace(/s?$/,'s');
   return 'Difference of '+number+' '+(difference===1?quantity.replace(/s$/,''):quantity);
 }
+function calculationLine(line:string) {
+  // Keep the original numbered operands. Split only the standard workings layout.
+  const parts=line.split('  ');
+  const body=parts.length===2?'<strong>'+safe(parts[0])+'</strong>'+safe(parts[1]):safe(line);
+  return '<div class="ledger-line">'+body+'</div>';
+}
 function draw(s:Scene,refs:Citation[]) {
   switch(s.kind){
     case 'passages': return s.sources.map((v,i)=>
@@ -62,7 +70,7 @@ function draw(s:Scene,refs:Citation[]) {
       `<div class="stop"><b>${safe(date)}</b><small>${location(source)}</small><p>${safe(source.quote)}</p></div>`).join('')+
       '</div></article><div class="callout">Dates mentioned, in calendar order</div>';
     case 'calculation':return '<article class="sheet"><small>Checked calculation</small><b>'+safe(s.condition)+'</b>'+
-      s.steps.map(l=>`<div class="ledger-line">${safe(l)}</div>`).join('')+'</article>';
+      s.steps.map(calculationLine).join('')+'</article>';
     case 'effect':return `<article class="sheet"><small>Preliminary reading</small><p>${safe(s.text)}</p></article>
       <div class="callout">What could change that?</div>
       <article class="sheet focus"><p>${safe(s.caveat)}</p></article>`;
@@ -97,5 +105,5 @@ export function unlockPage(wrong=false) {
     ${wrong?'<p role="alert">That code didn’t match. Check the latest message.</p>':''}
     <form method="post" class="unlock"><label for="pin">8-digit code</label>
       <input id="pin" type="text" name="pin" inputmode="numeric" pattern="[0-9]{8}" maxlength="8" autocomplete="one-time-code" required>
-      <button class="primary">Open walkthrough →</button></form>`,styles);
+      <button class="primary">Open walkthrough</button></form>`,styles);
 }
