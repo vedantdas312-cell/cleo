@@ -54,7 +54,7 @@ function inventory(config, live, desired) {
     assert.ok(tool.id && !ids.has(tool.id) && !names.has(tool.name), 'Ambiguous Keiki tool inventory.');
     ids.add(tool.id); names.add(tool.name);
     const definition = desired.tools.find(t => t.name === tool.name);
-    if (definition?.code) {
+    if ((tool.name === 'prepare_voice_note' && desired.tools.some(t => t.name === 'render_voice_note')) || definition?.code) {
       assert.ok(tool.execution_type === 'code' && !tool.webhook_url && !tool.authored_source && !tool.policy,
         'Unexpected Keiki code tool configuration; inspect before syncing.');
     } else if (definition) {
@@ -93,6 +93,8 @@ export async function syncKeiki({ apiKey, commit, desired = revisionConfig(commi
   assert.ok(health.ok, 'Backend is not healthy; Keiki settings unchanged.');
   const state = await health.json();
   assert.ok(state.ok === true && state.service === 'cleo-redlines' && state.revision === commit, 'Backend revision mismatch; Keiki settings unchanged.');
+  const realtime = desired.tools.some(t => t.name === 'render_voice_note');
+  if (realtime) assert.equal(state.realtimeVoice, true, 'Realtime voice is not configured. Keiki unchanged.');
   let changed = 0;
   for (const definition of desired.tools) {
     const old = live.find(t => t.name === definition.name);
@@ -114,7 +116,7 @@ export async function syncKeiki({ apiKey, commit, desired = revisionConfig(commi
     await api(`tools/${encodeURIComponent(tool.id)}`, 'PATCH', { agent_id: agentId, enabled: false }); changed++;
   }
   const cards = desired.tools.some(t => t.name === 'approve_review_action' && t.policy?.approvalProof === 'verified');
-  const voice = desired.tools.some(t => t.name === 'prepare_voice_note' && t.code);
+  const voice = realtime || desired.tools.some(t => t.name === 'prepare_voice_note' && t.code);
   const requested = {
     ...(cards ? { dynamicUi: true } : {}),
     ...((cards || voice) ? { media: true, auto: true } : {}),
@@ -124,6 +126,15 @@ export async function syncKeiki({ apiKey, commit, desired = revisionConfig(commi
   if (before.system_prompt?.trim() !== desired.prompt.trim() || updateFeatures) {
     await api('config', 'PATCH', { agent_id: agentId, system_prompt: desired.prompt,
       ...(updateFeatures ? { features: requested } : {}) }); changed++;
+  }
+  // Retire only Teya's former sandbox generator, after switching the prompt.
+  if (realtime) {
+    const prior = live.find(t => t.name === 'prepare_voice_note');
+    if (prior?.enabled) {
+      await api(`tools/${encodeURIComponent(prior.id)}`, 'PATCH', { agent_id: agentId, enabled: false });
+      retired.push(prior);
+      changed++;
+    }
   }
   const after = await api(`config?agent_id=${agentId}`), afterTools = (await api(`tools?agent_id=${agentId}`)).tools;
   inventory(after, afterTools, desired);

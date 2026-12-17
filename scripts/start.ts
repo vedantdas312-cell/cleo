@@ -1,3 +1,5 @@
+import { noteKey } from '../src/speech/realtime.ts';
+import { VoiceNotes } from '../src/speech/voice.ts';
 import { PostgresStore } from '../src/store.ts';
 import { Workflow } from '../src/workflow.ts';
 import { createApp } from '../src/server.ts';
@@ -19,6 +21,9 @@ const config = {
   },
   attachmentOrigins: required('KEIKI_ATTACHMENT_ORIGINS').split(',').map(s => s.trim()).filter(Boolean),
 };
+const voice = VoiceNotes.withKey(noteKey(process.env));
+// Keep the voice credential out of document conversion and other child processes.
+delete process.env.CLEO_REALTIME_API_KEY;
 const port = Number(required('PORT'));
 if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('PORT must be a valid TCP port.');
 const store = process.env.CLEO_LOCAL_DB ? new LocalStore(process.env.CLEO_LOCAL_DB) : new PostgresStore(required('DATABASE_URL'));
@@ -48,7 +53,7 @@ if (process.env.CLEO_REVIEW_ENABLED==='true') {
   review=new Review(store,config.keikiIdentity,process.env);
   await review.start();
 }
-const server = createApp(workflow,undefined,review,process.env.KEIKI_IDENTITY_SECRET);
+const server = createApp(workflow,undefined,review,process.env.KEIKI_IDENTITY_SECRET,voice);
 server.listen(port, process.env.CLEO_LOCAL_DB ? '127.0.0.1' : '0.0.0.0', () => console.log(`Cleo backend listening on port ${port}.`));
 let stopping = false;
 async function shutdown() {
