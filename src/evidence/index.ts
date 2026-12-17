@@ -1,8 +1,8 @@
-import { createReadStream } from 'node:fs';
+import { textFormats, textEvidence } from './text.ts';
 import { mkdtemp, open, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { extname, join } from 'node:path';
-import { Blocked, check, chunksOf, MiB, reason, row, spool, type Budget, type Row, type Source } from './core.ts';
+import { Blocked, check, MiB, reason, row, spool, type Budget, type Row, type Source } from './core.ts';
 import { directory, safeName, unpack } from './zip.ts';
 import { image, pdf } from './pages.ts';
 import { office } from './office.ts';
@@ -24,25 +24,6 @@ async function* webChunks(input: ReadableStream<Uint8Array>) {
     if (!complete) await reader.cancel().catch(() => undefined);
     reader.releaseLock();
   }
-}
-
-async function* plain(source: Source, kind: string): AsyncGenerator<Row> {
-  const decoder = new TextDecoder('utf-8', { fatal: true });
-  let page = 0, readable = false;
-  function* emit(text: string) {
-    check(!/[\u0000-\u0008\u000b\u000e-\u001f\ufffe\uffff]/u.test(text), 'Binary content in a text file.');
-    readable ||= !!text.trim();
-    for (const section of chunksOf(text)) yield row(source, ++page, kind, section);
-  }
-  try {
-    for await (const chunk of createReadStream(source.file, { highWaterMark: 32000 }))
-      yield* emit(decoder.decode(chunk, { stream: true }));
-    yield* emit(decoder.decode());
-  } catch (error) {
-    if (error instanceof TypeError) throw new Blocked('Text is not valid UTF-8.');
-    throw error;
-  }
-  check(readable, 'No readable text in this file.');
 }
 
 function filename(dir: string, name: string) {
@@ -86,9 +67,9 @@ async function* route(source: Source, context: Context, depth: number): AsyncGen
     check(starts('504b0304') || starts('504b0506'), mismatch);
     if (ext === '.zip') yield* archive(source, context, depth);
     else yield* office(source, context.budget, ext === '.docx');
-  } else if (['.txt', '.md', '.csv', '.tsv', '.log', '.json', '.srt', '.vtt'].includes(ext)) {
+  } else if (Object.hasOwn(textFormats, ext.slice(1))) {
     check(!magic.startsWith('%PDF-') && !starts('504b0304'), mismatch);
-    yield* plain(source, ext === '.csv' || ext === '.tsv' ? 'table' : 'text');
+    yield* textEvidence(source, ext.slice(1));
   } else if (['.jpg', '.jpeg', '.png', '.tiff', '.tif', '.bmp', '.webp', '.gif'].includes(ext)) {
     const signatures: Record<string, boolean> = {
       '.jpg': starts('ffd8ff'), '.jpeg': starts('ffd8ff'), '.png': starts('89504e470d0a1a0a'),
