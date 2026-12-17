@@ -107,6 +107,8 @@ test('Keiki receives ordered voice preferences before delegation and retains saf
   const rules = routing.split('\n').filter(line => /^\d+\. /.test(line));
   assert.equal(rules.length, 4);
   assert.match(rules[0], /Choose text.*reply in text.*voice note.*no-audio.*unreadable.*Never render/);
+  assert.match(rules[0], /in writing instead of audio.*incompatible reply format.*specific details in writing is compatible/);
+  assert.match(rules[1], /reply by voice and text me the deadline.*one native voice reply.*deadline only in a separate text/);
   assert.match(rules[1], /explicitly asks.*typed message.*attachment.*audio link.*privacy, approvals/);
   assert.match(rules[2], /only a current voice note identified by Keiki.*transcript alone.*forwarded recording.*never triggers/);
   assert.match(rules[3], /text for a typed message.*after audio/);
