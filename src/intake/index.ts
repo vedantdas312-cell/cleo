@@ -1,3 +1,5 @@
+import type { Draft } from '../store.ts';
+import { publish } from './matter-files.ts';
 import type {Pool,PoolClient} from 'pg';
 import {setTimeout as delay} from 'node:timers/promises';
 import {randomUUID} from 'node:crypto';
@@ -76,6 +78,17 @@ export class Intake {
     if(!room?.client_email||!room.sync_due)return {connected:false};
     return {connected:true,folder:link(room.folder),upload:link(room.uploads),email:room.client_email,
       lastChecked:room.synced,checkFailed:room.sync_failed};
+  }
+  async saveDraft(owner:string, matter:string, draft:Draft) {
+    const {id} = await this.db.owned(owner,matter);
+    if (draft.owner !== owner || !(await this.links(owner,id)).connected)
+      throw new DocumentError('Draft not saved. Check the existing shared Drive connection for this matter.');
+    // Version zero is independent of review revisions. A stable name binds retries
+    // to the same Drive file even after the underlying matter advances.
+    const title = draft.input.title.replace(/[^\p{L}\p{N} _()-]/gu,' ').replace(/\s+/g,' ').trim();
+    const name = (Array.from(title).slice(0,40).join('').trim() || 'Teya draft')+' - '+draft.id.slice(0,16)+'.docx';
+    await publish(this.pool,this.env,owner,id,0,[{category:'draft',name,bytes:draft.bytes}]);
+    return {status:'saved_to_drive',draft_id:draft.id,matter_id:id,folder:'03 Drafts & Revisions',filename:name};
   }
   async refresh(owner:string,matter:string,done=false){
     try{

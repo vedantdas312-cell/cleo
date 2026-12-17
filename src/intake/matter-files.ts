@@ -46,9 +46,13 @@ export async function publish(pool:Pool,env:NodeJS.ProcessEnv,owner:string,matte
     const mime = formats[doc.name.slice(doc.name.lastIndexOf('.')+1).toLowerCase() as keyof typeof formats];
     await transaction(pool,async db=>{
       const {rows:[current]} = await db.query('SELECT revision FROM intake_outputs WHERE id=$1 FOR UPDATE',[row.id]);
-      if (current.revision) return;
       const file = { id:row.id, name:doc.name, mime, size:row.size, folder:row.folder, matterFolder:room.folder,
         driveId:row.drive_id, sharedDrive:room.shared_drive, sha256:row.sha256 };
+      if (current.revision) {
+        // A standalone resend can be requested long after initial publication.
+        if (revision===0 && doc.category==='draft') await vault.check({...file,revision:current.revision});
+        return;
+      }
       // A lost response is recovered via the stored Google ID and digest on the
       // next pass. Short generated files can restart without storing an upload URL.
       const pinned = await vault.transfer(file,async pos=>doc.bytes.subarray(pos,pos+chunkSize),null,async()=>{});

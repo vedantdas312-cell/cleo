@@ -87,7 +87,7 @@ export function createApp(workflow: Workflow, skills = new LegalSkillLibrary(), 
         const {body} = await readJson(request);
         return json(200,await workflow.desktopContext(url.pathname.slice('/desktop/'.length),body.input));
       }
-      if (request.method !== 'POST' || !reviewTools.has(url.pathname) && !['/tools/render_voice_note', '/tools/remember_contract_context', '/tools/recall_contract_context', '/tools/read_contract', '/tools/read_contract_page', '/tools/redline_contract', '/tools/create_legal_draft', '/tools/list_review_skills', '/tools/get_review_skill'].includes(url.pathname)) return json(404, { error: 'Not found.' });
+      if (request.method !== 'POST' || !reviewTools.has(url.pathname) && !['/tools/render_voice_note', '/tools/remember_contract_context', '/tools/recall_contract_context', '/tools/read_contract', '/tools/read_contract_page', '/tools/redline_contract', '/tools/create_legal_draft', '/tools/get_legal_draft', '/tools/save_draft_to_drive', '/tools/list_review_skills', '/tools/get_review_skill'].includes(url.pathname)) return json(404, { error: 'Not found.' });
       const supplied = request.headers['x-orchid-api-key'];
       const legacyAuthenticated = typeof supplied === 'string' && equalSecret(supplied, workflow.config.webhookKey);
       const signedCandidate = supplied === undefined && identity && typeof request.headers['x-keiki-signature'] === 'string' && typeof request.headers['x-keiki-timestamp'] === 'string';
@@ -147,6 +147,20 @@ export function createApp(workflow: Workflow, skills = new LegalSkillLibrary(), 
         catch (error) {
           if (error instanceof VoiceError) return json(422, { error: error.message });
           return json(503, { error: 'Voice generation failed. Reply once in text.' });
+        }
+      }
+      if (url.pathname === '/tools/get_legal_draft' || url.pathname === '/tools/save_draft_to_drive') {
+        if (!identity || !source || typeof source !== 'object' || source.isDirect !== true || context?.preflight)
+          return json(403,{error:'Use the verified private conversation.'});
+        if (url.pathname === '/tools/get_legal_draft') return json(200,await workflow.retrieveDraft(body));
+        const owner = workflow.owner(body);
+        if (!review || typeof body.input?.matter_id !== 'string')
+          throw new DocumentError('Draft not saved. Confirm the existing shared matter first.');
+        const draft = await workflow.storedDraft(owner, body.input.draft_id);
+        try { return json(200,await review.intake.saveDraft(owner,body.input.matter_id,draft)); }
+        catch (error) {
+          if (error instanceof DocumentError) throw error;
+          return json(503,{error:'Drive save not confirmed. Retry only with the same draft and matter. Do not regenerate or resend.'});
         }
       }
       if (reviewTools.has(url.pathname)) {
