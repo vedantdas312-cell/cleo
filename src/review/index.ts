@@ -200,7 +200,7 @@ export class Review {
       return card??{status:'unavailable',instruction:'No eligible card. Explain in plain text and flag anything that is unverified. Do not send an email.'};
     }
     if(action==='review_findings'){
-      const {rows}=await db.pool.query(`SELECT j.id,j.result,
+      const {rows}=await db.pool.query(`SELECT j.id,j.result-'visualEvidence' AS result,
         (SELECT jsonb_agg(jsonb_build_object('id',p.id,'document',p.path,'page',p.page,'digest',f.digest))
         FROM cr_pages p JOIN cr_files f ON f.id=p.file_id WHERE f.matter=j.matter AND EXISTS
         (SELECT FROM jsonb_array_elements(j.result->'sources') s WHERE s->>'pageId'=p.id::text)) AS references
@@ -213,7 +213,7 @@ export class Review {
         instruction:'Flag unverified findings as unresolved. Use original sources. Escalate legal judgments to independent counsel.',...visual};
     }
     if(action==='prepare_handoff'){
-      if(i.expected_revision!==undefined&&i.expected_revision!==m.revision)
+      if(i.expected_revision!==m.revision)
         throw new DocumentError('This review has changed. Request a fresh introduction card.');
       const {rows}=await db.pool.query(`SELECT receipt->>'name' AS name,digest FROM cr_files WHERE matter=$1 ORDER BY created`,[id]);
       const preview=await this.handoff?.preview(owner,id);

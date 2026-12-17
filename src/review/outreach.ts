@@ -101,7 +101,8 @@ export async function prepareNotice(ledger:Ledger,job:Job,m:Matter,svc:Outreach)
       AND state='done' AND kind='verify' AND result->'verified'='true'::jsonb LIMIT 1`,[current.id,current.revision]);
     const prompt=visual&&visual.rowCount?
       ' Also call review_findings for matter '+current.id+' now. If a walkthrough is returned, present it and send unlock_code separately as private text. Never speak the code or read IDs aloud.':'';
-    const delivery=await svc.notify(m.owner,instruction+notice.message+prompt);
+    const channelInstruction=prompt&&medium==='text'?'Send a private text. Do not call or send audio. ':instruction;
+    const delivery=await svc.notify(m.owner,channelInstruction+notice.message+prompt);
     if (['unavailable','not_configured'].includes(delivery)) {
       await release();
       if(job.attempts<5) await q.query(`UPDATE cr_jobs SET state='pending',due=now()+attempts*interval '1 minute',lease=NULL

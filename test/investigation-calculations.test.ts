@@ -44,7 +44,10 @@ test('conditional ownership is computed from quoted figures and independently re
   assert.match(finding.consequence, /7200 \+ 1200 = 8,400 shares/);
   assert.match(finding.consequence, /1200 \/ #1 ≈ 0\.142857 fraction/);
   assert.match(finding.consequence, /#2 \* 100 ≈ 14\.29 %/);
-  assert.equal((await investigator.verify({ objective, finding, pages: [page] })).verified, true);
+  const checked=await investigator.verify({ objective, finding, pages: [page] });
+  assert.equal(checked.verified,true);
+  assert.equal(checked.checkedScenarios?.[0].condition,scenario.condition);
+  assert.match(checked.checkedScenarios![0].steps[2],/14\.29 %/);
   const missing = await investigator.verify({ objective, finding, pages: [page] });
   assert.equal(missing.verified, false);
   assert.match(missing.counterpoint, /calculation could not be independently confirmed/);

@@ -22,7 +22,7 @@ async function ready(t:TestContext){
   });
   t.mock.method(Vault.prototype,'remove',async()=>permissions.pop());
   const {review,owner,m,h}=f;
-  const proposal=await review.tool(owner,'prepare_handoff',{matter_id:m.id}) as any;
+  const proposal=await review.tool(owner,'prepare_handoff',{matter_id:m.id,expected_revision:m.revision}) as any;
   const b=proposal.approval_input;
   const view=()=>h.view(owner,m.id);
   const approve=()=>review.tool(owner,'approve_review_action',b,proof());
@@ -77,9 +77,9 @@ test('Face ID binds the exact review in direct iMessage, only marked questions c
   assert.equal((await view()).current,undefined);assert.equal(permissions.length,0);assert.ok(grant.id);
 });
 test('ambiguous send is held, never duplicated or followed by a briefing',opts,async t=>{
-  const {approve,provider,drain,sent,view}=await ready(t);
+  const {approve,provider,drain,sent,view,notices}=await ready(t);
   await approve();provider.status=502;await drain();await drain();
-  assert.equal(sent.length,1);
+  assert.equal(sent.length,1);assert.equal(notices.length,0);
   assert.equal((await view()).letters[0].state,'unknown');
 });
 test('retry-safe publication pins identical draft bytes after interruption',opts,async t=>{

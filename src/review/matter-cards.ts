@@ -29,7 +29,10 @@ export class MatterCards {
     if(ctx?.preflight||ch?.channel!=='imessage'||ch.isDirect!==true||!this.origin.startsWith('https://')||this.#key.length<32)return;
     const profile=mode==='lawyer';
     return this.db.tx(async q=>{
-      const current=await this.db.owned(m.owner,m.id,q,true);
+      // The outreach worker may still be awaiting Keiki's notice response.
+      // Serialize card issuance separately from the matter's outreach lock.
+      await q.query("SELECT pg_advisory_xact_lock(hashtext($1))",['cards/'+m.id]);
+      const current=await this.db.owned(m.owner,m.id,q);
       if(!current.sealed||m.revision!==current.revision)return;
       const ready=await q.query(`SELECT FROM cr_jobs j WHERE j.matter=$1 AND j.revision=$2 AND j.kind='report' AND j.state='done'
         AND NOT EXISTS(SELECT FROM intake_rooms i LEFT JOIN intake_receipts r ON i.id=r.room
@@ -40,15 +43,15 @@ export class MatterCards {
       if(!profile&&!plan)return;
       const ref=plan?.id??'lawyer';
       await q.query("DELETE FROM cr_visual_cards WHERE expires<=now()");
-      const prior=await q.query(`SELECT used FROM cr_visual_cards WHERE matter=$1 AND revision=$2 AND ref=$3`,[m.id,m.revision,ref]);
-      if(mode==='auto'&&prior.rowCount||profile&&prior.rows[0]?.used)return;
+      const prior=await q.query(`SELECT used FROM cr_visual_cards WHERE matter=$1 AND revision=$2 AND ref=$3 FOR UPDATE`,[m.id,m.revision,ref]);
+      if((mode==='auto'&&prior.rowCount)||(profile&&prior.rows[0]?.used))return;
       const token=random(),id=digest(token);
       const pin=profile?'':String(randomInt(10000000,100000000));
       const proof=profile?null:this.#proof(id,pin);
       await q.query(`INSERT INTO cr_visual_cards(id,matter,revision,ref,proof,expires)
         VALUES($1,$2,$3,$4,$5,now()+interval '15 minutes')
         ON CONFLICT(matter,revision,ref) DO UPDATE SET id=EXCLUDED.id,proof=EXCLUDED.proof,
-          expires=EXCLUDED.expires,used=false,failures=0,session=NULL`,[id,m.id,m.revision,ref,proof]);
+          expires=EXCLUDED.expires,used=false,failures=0,session=NULL,request_state=NULL`,[id,m.id,m.revision,ref,proof]);
       return {presentation:{type:'app',live:true,id,url:this.origin+'/walk/'+token,
           caption:profile?'Jesse Strauss':'A closer look at your documents',
           subcaption:profile?'Your Fractional General Counsel':'Private walkthrough · expires in 15 minutes'},
@@ -89,7 +92,7 @@ export class MatterCards {
         FOR UPDATE OF m,c`,[id]);
       if(!row)return;
       if(row.ref==='lawyer'){
-        if(!post)return row.used?{html:pending()}:{html:lawyerPage(true),profile:true};
+        if(!post)return row.used?{html:row.request_state==='pending'?pending():failed()}:{html:lawyerPage(true),profile:true};
         if(body!=='request=intro'||row.used||!this.handoff||!await this.handoff.preview(row.owner,row.matter,q))return;
         await q.query('UPDATE cr_visual_cards SET used=true WHERE id=$1',[id]);
         return {request:{owner:String(row.owner),matter:String(row.matter),revision:Number(row.revision)}};
@@ -100,7 +103,7 @@ export class MatterCards {
         if(row.used||!row.proof)return;
         if(!/^pin=\d{8}$/.test(body)||!timingSafeEqual(Buffer.from(row.proof),Buffer.from(this.#proof(id,body.slice(4))))){
           await q.query('UPDATE cr_visual_cards SET failures=failures+1 WHERE id=$1',[id]);
-          return row.failures<4?{html:unlockPage(),wrong:true}:undefined;
+          return row.failures<4?{html:unlockPage(true),wrong:true}:undefined;
         }
         device=random();
         await q.query('UPDATE cr_visual_cards SET used=true,proof=NULL,session=$2 WHERE id=$1',[id,digest(device)]);
@@ -116,7 +119,9 @@ export class MatterCards {
       const {owner,matter,revision}=action.request;
       const result=await this.handoff!.notify(owner,'The Introduce me button was tapped. In this direct thread call prepare_handoff for matter '+matter+
         ' with expected_revision '+revision+'. Show its exact approval_input via approve_review_action. Nothing is approved or sent yet. Do not ask for another text confirmation.').catch(()=>'unknown');
-      return ['queued','accepted_for_agent'].includes(result)?send(202,pending()):send(503,failed());
+      const accepted=['queued','accepted_for_agent'].includes(result);
+      await this.db.pool.query("UPDATE cr_visual_cards SET request_state=$2 WHERE id=$1",[id,accepted?'pending':'uncertain']);
+      return accepted?send(202,pending()):send(503,failed());
     }
     if(action.device)res.setHeader('Set-Cookie',cookie+'='+action.device+'; Max-Age=900; Path=/; HttpOnly; Secure; SameSite=Strict');
     return send(action.wrong?403:200,action.html,action.profile);

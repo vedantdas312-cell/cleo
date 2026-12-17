@@ -5,7 +5,7 @@ import { once } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import { setup } from './handoff-fixture.ts';
 import { MatterCards } from '../src/review/matter-cards.ts';
-import { planLesson } from '../src/review/scene.ts';
+import { pageStamp, planLesson } from '../src/review/scene.ts';
 import { renderLesson } from '../src/review/scene-view.ts';
 import type { Finding } from '../src/investigation/index.ts';
 import { Vault } from '../src/intake/storage.ts';
@@ -34,7 +34,7 @@ test('verified passages become distinct instructions with source locations and l
   assert.match(view,/\$17,500/);assert.match(view,/\$22,500/);assert.match(view,/p\. 3/);
   assert.match(view,/Which version was signed/);assert.doesNotMatch(view,/<img|<script|<form|\$25,000/);
   assert.equal(build(['Vesting starts after the cliff.'])?.topic,'ownership');
-  assert.equal(build(['Notice must arrive within 12 days.','The renewal date is in June.'])?.scenes[0].kind,'sequence');
+  assert.equal(build(['Notice must arrive within 12 days.','The renewal date is in June.'])?.scenes[0].kind,'passages');
   assert.equal(build(['The founder shall assign title.'])?.topic,'obligations');
   assert.equal(build(['A generic table of contents.']),undefined);
 });
@@ -57,7 +57,8 @@ async function ready(t:TestContext){
   const {db,review,owner,m,h,pool}=f;
   review.cards=new MatterCards(db,f.env.PUBLIC_URL,f.env.INTAKE_SECRET,h);
   const {rows:[page]}=await pool.query('UPDATE cr_pages SET content=$1 RETURNING id',[payment]);
-  const result=finding([payment]);result.sources[0].pageId=page.id;
+  const result={...finding([payment]),visualEvidence:[{id:page.id,stamp:pageStamp({...evidence(payment,page.id),page:1,path:'Agreement.pdf'})}]};
+  result.sources[0].pageId=page.id;
   const job=randomUUID();
   await pool.query("INSERT INTO cr_jobs(id,matter,revision,kind,ref,state,result) VALUES($1,$2,1,'verify','v','done',$3)",[job,m.id,result]);
   const server=createServer(async(req,res)=>{
@@ -96,6 +97,9 @@ test('the first review creates a private walkthrough, forwarding, reuse and newe
   assert.match(await (await get(url,undefined,cookie)).text(),/17,500/);
   assert.doesNotMatch(await (await get(url)).text(),/17,500/);
   assert.equal((await get(url,pin)).status,410);
+  await pool.query("UPDATE cr_pages SET content=content||' Amended by addendum.'");
+  assert.equal((await get(url,undefined,cookie)).status,410);
+  await pool.query('UPDATE cr_pages SET content=$1',[payment]);
   await pool.query('UPDATE cr_pages SET blocked=$1',['bad scan']);
   assert.equal((await get(url,undefined,cookie)).status,410);
   assert.equal((await show('explain')).status,'unavailable');
@@ -125,6 +129,7 @@ test('two taps request one approval. Only an approved original introduction trig
   assert.deepEqual(requests.map(r=>r.status).sort(),[202,410]);
   assert.equal(notices.length,1);assert.match(notices[0],/prepare_handoff/);
   assert.equal(sent.length,0);
+  await assert.rejects(review.tool(owner,'prepare_handoff',{matter_id:m.id},direct));
   await assert.rejects(review.tool(owner,'prepare_handoff',{matter_id:m.id,expected_revision:2},direct));
   const proposal=await review.tool(owner,'prepare_handoff',{matter_id:m.id,expected_revision:1},direct) as any;
   await assert.rejects(review.tool(owner,'approve_review_action',proposal.approval_input,direct));
@@ -133,4 +138,27 @@ test('two taps request one approval. Only an approved original introduction trig
   await drain();await drain();
   assert.equal(sent.length,2);assert.equal(notices.length,2);
   assert.match(notices[1],/sent the email to Jesse and copied you/);
+});
+
+test('a provider outage cannot turn a failed request into a pending approval on reload',options,async t=>{
+  const {show,get,provider,sent}=await ready(t);
+  const {presentation}=await show('lawyer');
+  provider.notice='unavailable';
+  const post=await get(presentation.url,'request=intro');
+  assert.equal(post.status,503);
+  assert.match(await (await get(presentation.url)).text(),/couldn’t confirm/);
+  assert.equal(sent.length,0);
+});
+
+test('draw a calendar only for explicit, valid dates and distinguish verified math from prose',()=>{
+  const due=build(['Final payment on 2027-07-12.','First payment on 2026-03-01.'])!;
+  const calendar=due.scenes.find(s=>s.kind==='dates');
+  assert.deepEqual(calendar?.dates.map(d=>d.date),['2026-03-01','2027-07-12']);
+  for(const first of ['Next spring','2026-02-31','2026-05-01 or 2026-09-01']){
+    assert.ok(!build(['Payment on '+first,'Payment on 2027-12-01'])!.scenes.some(s=>s.kind==='dates'));
+  }
+  const f=finding([payment]);f.consequence+='\n#1 invented  1 + 1 = 7';
+  assert.ok(!planLesson(f,[evidence(payment,'0')])!.scenes.some(s=>s.kind==='calculation'));
+  const markup=renderLesson(build(['Each buyer shall fund the second payment.','Each buyer may fund the second payment.'])!);
+  assert.match(markup,/<mark>shall<\/mark>/);assert.match(markup,/<mark>may<\/mark>/);
 });

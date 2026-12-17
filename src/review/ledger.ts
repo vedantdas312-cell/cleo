@@ -19,8 +19,9 @@ ALTER TABLE cr_matters ADD COLUMN IF NOT EXISTS quiet jsonb;
 CREATE TABLE IF NOT EXISTS cr_visual_cards (
  id text PRIMARY KEY, matter uuid NOT NULL REFERENCES cr_matters ON DELETE CASCADE,
  revision integer NOT NULL, ref text NOT NULL, proof text, session text, failures int NOT NULL DEFAULT 0,
- used boolean NOT NULL DEFAULT false, expires timestamptz NOT NULL, UNIQUE(matter,revision,ref)
+ request_state text, used boolean NOT NULL DEFAULT false, expires timestamptz NOT NULL, UNIQUE(matter,revision,ref)
 );
+ALTER TABLE cr_visual_cards ADD COLUMN IF NOT EXISTS request_state text;
 CREATE INDEX IF NOT EXISTS cr_card_expiry ON cr_visual_cards(expires);
 CREATE TABLE IF NOT EXISTS cr_files (
  id uuid PRIMARY KEY, matter uuid NOT NULL REFERENCES cr_matters ON DELETE CASCADE,
@@ -86,9 +87,9 @@ export class Ledger {
     if (rows[0].objective!==objective || rows[0].updates!==updates) throw new DocumentError('Use a new request ID for a different matter.');
     return rows[0];
   }
-  async owned(owner:string,id:string,q:Pool|PoolClient=this.pool,lock=false) {
+  async owned(owner:string,id:string,q:Pool|PoolClient=this.pool,lock:boolean|'notice'=false) {
     if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id)) throw new DocumentError('Invalid matter.');
-    const {rows}=await q.query<Matter>('SELECT * FROM cr_matters WHERE owner=$1 AND id=$2'+(lock?' FOR UPDATE':''),[owner,id]);
+    const {rows}=await q.query<Matter>('SELECT * FROM cr_matters WHERE owner=$1 AND id=$2'+(lock==='notice'?' FOR NO KEY UPDATE':lock?' FOR UPDATE':''),[owner,id]);
     if (!rows[0]) throw new DocumentError('Matter unavailable.');
     return rows[0];
   }

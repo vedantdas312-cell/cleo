@@ -204,3 +204,21 @@ test('silent synthetic video gets timestamped frame attempts and a separate inco
     assert.ok(rows.some(r => r.kind === 'video-visual' && r.blocked));
     assert.ok(rows.some(r => r.kind === 'audio-transcript' && r.blocked));
   });
+
+test('walkthrough uses actual extracted PDF passages and drops a citation absent from the source', {skip:!hasPoppler},async()=>{
+  const {planLesson}=await import('../src/review/scene.ts');
+  const {renderLesson}=await import('../src/review/scene-view.ts');
+  const rows=await read('Comparison.pdf',await documentBytes(doc=>{
+    doc.text('Payment is $12,345 after approval.').addPage().text('Payment is $16,789 after approval.');
+  }));
+  const pages=rows.map(row=>({id:String(row.page),path:row.path,kind:row.kind,page:row.page,content:row.text,digest:row.sha256!}));
+  const finding={verified:true,priority:'high' as const,title:'Compare the amounts',action:'Check the signed copy.',
+    consequence:'The figures differ.',counterpoint:'Both are subject to approval.',
+    sources:pages.map(p=>({pageId:p.id,quote:p.content.trim()}))};
+  const lesson=planLesson(finding,pages)!;
+  assert.ok(lesson);
+  assert.deepEqual(lesson.scenes.find(s=>s.kind==='bars')?.values,[12345,16789]);
+  assert.match(renderLesson(lesson),/Comparison.pdf · p. 2/);
+  finding.sources[1].quote='Payment is $50,000.';
+  assert.equal(planLesson(finding,pages),undefined);
+});

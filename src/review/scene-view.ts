@@ -29,14 +29,14 @@ const styles=`
 .unlock input{color:var(--ink);background:var(--wash);border:1px solid var(--line);width:100%;border-radius:12px;padding:14px;font-size:23px;margin:12px 0;letter-spacing:.18em}
 .unlock label{display:block;margin-top:18px}
 `;
-const location=(s:Citation)=>safe(s.path)+' · '+(s.kind==='pdf'?'p. ':'unit ')+s.page+' · '+safe(s.digest.slice(0,8));
+const location=(s:Citation)=>safe(s.path)+' · '+(/^(pdf|docx)(-|$)/.test(s.kind)?'p. ':'unit ')+s.page+' · '+'version '+safe(s.digest.slice(0,8));
 function quote(s:Citation) {
   const pos=s.focus?s.quote.indexOf(s.focus):-1;
   if(pos<0)return safe(s.quote);
   return safe(s.quote.slice(0,pos))+'<mark>'+safe(s.focus)+'</mark>'+safe(s.quote.slice(pos+s.focus.length));
 }
 const labels={timing:'Timing',ownership:'Ownership',payments:'Money',comparison:'Compare terms',obligations:'Obligations'};
-const names={passages:'Read the wording',bars:'Compare amounts',effect:'What it means',question:'What to ask',calculation:'Check the math',sequence:'Follow the terms'};
+const names={dates:'See the dates',passages:'Read the wording',bars:'Compare values',effect:'What it means',question:'What to ask',calculation:'Check the math'};
 function draw(s:Scene,refs:Citation[]) {
   switch(s.kind){
     case 'passages': return s.sources.map((v,i)=>
@@ -44,11 +44,12 @@ function draw(s:Scene,refs:Citation[]) {
       `<article class="sheet${i?' focus':''}"><small>${location(v)}</small><blockquote>${quote(v)}</blockquote></article>`).join('');
     case 'bars':return s.values.map((n,i)=>`<article class="sheet"><small>${location(refs[i])}</small>
       <b>${safe(refs[i].focus)}</b><div class="barline"><i style="width:${n/Math.max(...s.values)*100}%"></i></div></article>`).join('')+
-      '<div class="callout">Amounts as written in each source</div>';
-    case 'sequence':return '<article class="sheet"><div class="timeline">'+s.sources.map(v=>
-      `<div class="stop"><small>${location(v)}</small><p>${quote(v)}</p></div>`).join('')+'</div></article>';
-    case 'calculation':return '<article class="sheet"><small>Checked calculation</small>'+
-      s.lines.map(l=>`<div class="ledger-line">${safe(l)}</div>`).join('')+'</article>';
+      '<div class="callout">Figures from the two passages</div>';
+    case 'dates':return '<article class="sheet"><div class="timeline">'+s.dates.map(({date,source})=>
+      `<div class="stop"><b>${safe(date)}</b><small>${location(source)}</small><p>${safe(source.quote)}</p></div>`).join('')+
+      '</div></article><div class="callout">Dates mentioned, in calendar order</div>';
+    case 'calculation':return '<article class="sheet"><small>Checked calculation</small><b>'+safe(s.condition)+'</b>'+
+      s.steps.map(l=>`<div class="ledger-line">${safe(l)}</div>`).join('')+'</article>';
     case 'effect':return `<article class="sheet"><small>Preliminary reading</small><p>${safe(s.text)}</p></article>
       <div class="callout">What could change that?</div>
       <article class="sheet focus"><p>${safe(s.caveat)}</p></article>`;
@@ -58,7 +59,7 @@ function draw(s:Scene,refs:Citation[]) {
 }
 export function renderLesson(lesson:Lesson) {
   const {scenes}=lesson;
-  const refs=scenes.flatMap(s=>s.kind==='passages'||s.kind==='sequence'?s.sources:[]);
+  const refs=scenes.flatMap(s=>s.kind==='passages'?s.sources:[]);
   const show=scenes.map((_,i)=>`#beat${i}:checked~.beat${i}{display:block}`).join('');
   return screen('Document walkthrough',`<div class="lesson reader" role="group" aria-label="Preliminary review">
     <div class="terms">${labels[lesson.topic]} · Preliminary review</div><h1>${safe(lesson.title)}</h1>
@@ -77,9 +78,10 @@ export function renderLesson(lesson:Lesson) {
     </div>`,styles+show);
 }
 
-export function unlockPage() {
+export function unlockPage(wrong=false) {
   return screen('Private walkthrough',`<h1>Open your walkthrough</h1>
     <p>Use the one-time code Teya sent separately in your private iMessage thread. Keep it private.</p>
+    ${wrong?'<p role="alert">That code didn’t match. Check the latest message.</p>':''}
     <form method="post" class="unlock"><label for="pin">8-digit code</label>
       <input id="pin" type="text" name="pin" inputmode="numeric" pattern="[0-9]{8}" maxlength="8" autocomplete="one-time-code" required>
       <button class="primary">Open walkthrough →</button></form>`,styles);

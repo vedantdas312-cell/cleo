@@ -1,14 +1,18 @@
+import { createHash } from 'node:crypto';
 import type { Finding } from '../investigation/index.ts';
 import type { PoolClient } from 'pg';
 import type { Matter } from './ledger.ts';
 
 export type Evidence = {id:string; path:string; page:number; digest:string; content:string; kind:string};
+export const pageStamp=(p:Evidence)=>createHash('sha256')
+  .update(JSON.stringify([p.id,p.digest,p.path,p.page,p.kind,p.content])).digest('hex');
+type CheckedFinding=Finding & {visualEvidence?:{id:string;stamp:string}[]};
 export type Citation = Omit<Evidence,'content'> & {quote:string; focus:string};
 type Topic = 'payments'|'ownership'|'timing'|'obligations'|'comparison';
 export type Scene =
   | {kind:'passages'; sources:Citation[]}
-  | {kind:'sequence'; sources:Citation[]}
-  | {kind:'calculation'; lines:string[]}
+  | {kind:'dates'; dates:{date:string; source:Citation}[]}
+  | {kind:'calculation'; condition:string; steps:string[]}
   | {kind:'bars'; values:[number,number]; unit:string}
   | {kind:'effect'; text:string; caveat:string}
   | {kind:'question'; question?:string; action:string};
@@ -39,6 +43,36 @@ function compare(sources:Citation[]):Extract<Scene,{kind:'bars'}>|undefined {
   return {kind:'bars',values:[values[0],values[1]],unit:unit(x[0])};
 }
 
+// Compare the text in place. Never infer which instrument is signed or later.
+function emphasizeChange([a,b]:Citation[]) {
+  if(!a||!b)return;
+  const x=a.quote.split(' '), y=b.quote.split(' ');
+  let prefix=0, suffix=0;
+  while(prefix<Math.min(x.length,y.length)&&x[prefix]===y[prefix])prefix++;
+  while(prefix+suffix<Math.min(x.length,y.length)&&x.at(-suffix-1)===y.at(-suffix-1))suffix++;
+  const delta=(tokens:string[])=>tokens.slice(prefix,tokens.length-suffix).join(' ');
+  if(prefix+suffix<3||!delta(x)||!delta(y)||Math.max(delta(x).length,delta(y).length)>60)return;
+  if(a.quote.split(delta(x)).length===2&&b.quote.split(delta(y)).length===2){
+    a.focus=delta(x);b.focus=delta(y);
+  }
+}
+
+// A citation list is not a timeline. Require one unambiguous ISO date per
+// passage and explicitly order calendar dates, without inferring precedence.
+function calendar(sources:Citation[]):Extract<Scene,{kind:'dates'}>|undefined {
+  const dates=[];
+  for(const source of sources) {
+    const matches=source.quote.match(/\b\d{4}-\d{2}-\d{2}\b/g);
+    if(matches?.length!==1)return;
+    const date=matches[0];
+    const value=Date.parse(date);
+    if(!Number.isFinite(value)||new Date(value).toISOString().slice(0,10)!==date)return;
+    dates.push({date,source});
+  }
+  if(new Set(dates.map(d=>d.date)).size<2)return;
+  return {kind:'dates',dates:dates.sort((a,b)=>a.date.localeCompare(b.date))};
+}
+
 // The verified reviewer supplies the meaning. The planner selects only bounded
 // drawing operations and cites original page text rather than search snippets.
 export function planLesson(f:Finding,pages:Evidence[]):Lesson|undefined{
@@ -63,36 +97,45 @@ export function planLesson(f:Finding,pages:Evidence[]):Lesson|undefined{
     sources.length>1?'comparison':signal.test(text)&&f.priority==='high'?'obligations':undefined;
   if(!topic||f.priority==='low'&&sources.length===1)return;
   const bars=compare(sources);
+  const dates=calendar(sources);
+  if(!bars&&sources.length===2)emphasizeChange(sources);
   const scenes:Scene[]=[];
-  for(let i=0;i<sources.length;i+=2) scenes.push({kind:topic==='timing'&&!bars&&sources.length>1?'sequence':'passages',sources:sources.slice(i,i+2)});
+  for(let i=0;i<sources.length;i+=2) scenes.push({kind:'passages',sources:sources.slice(i,i+2)});
   if(bars)scenes.push(bars);
-  // The verifier compares generated arithmetic with an independent calculation.
-  // Keep the condition attached to the working, never parse model text into code.
-  const split=f.consequence.indexOf('\n');
-  const math=split>0&&/^#1 .+  .+ (?:=|≈) /m.test(f.consequence);
-  if(math)scenes.push({kind:'calculation',lines:f.consequence.slice(split+1).split('\n').filter(Boolean)});
-  scenes.push({kind:'effect',text:math?f.consequence.slice(0,split):f.consequence,caveat:f.counterpoint},
+  if(dates)scenes.push(dates);
+  let textEffect=f.consequence;
+  if(f.checkedScenarios?.length){
+    const working=f.checkedScenarios.map(s=>'\n'+[s.condition,...s.steps].join('\n')).join('\n');
+    if(!textEffect.endsWith(working))return;
+    textEffect=textEffect.slice(0,-working.length);
+    for(const {condition,steps} of f.checkedScenarios)scenes.push({kind:'calculation',condition,steps});
+  }
+  scenes.push({kind:'effect',text:textEffect,caveat:f.counterpoint},
     {kind:'question',question:f.question,action:f.action});
   return {topic,title:f.title,scenes};
 }
 
 export async function lessonFor(q:PoolClient,m:Matter,focus?:string) {
   if(!m.sealed)return;
-  const {rows}=await q.query<{id:string;result:Finding}>(`SELECT id,result FROM cr_jobs
+  const {rows}=await q.query<{id:string;result:CheckedFinding}>(`SELECT id,result FROM cr_jobs
     WHERE matter=$1 AND revision=$2 AND kind='verify' AND state='done'
     AND result->'verified'='true'::jsonb AND ($3::text IS NULL OR id::text=$3)
     ORDER BY CASE result->>'priority' WHEN 'high' THEN 0 WHEN 'medium' THEN 1 ELSE 2 END,id LIMIT 24`,
     [m.id,m.revision,focus??null]);
   if(!rows.length)return;
   const ids=new Set<string>();
-  for(const {result} of rows)if(Array.isArray(result.sources)&&result.sources.length<=8)
-    for(const src of result.sources)if(typeof src?.pageId==='string'&&/^[a-f\d]{8}(-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(src.pageId))ids.add(src.pageId);
+  for(const {result} of rows)if(Array.isArray(result.visualEvidence)&&result.visualEvidence.length<=14)
+    for(const src of result.visualEvidence)if(typeof src?.id==='string'&&/^[a-f\d]{8}(-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(src.id))ids.add(src.id);
   if(!ids.size)return;
   const pages=await q.query<Evidence>(`SELECT p.id,p.path,p.page,p.kind,p.content,f.digest
     FROM cr_pages p JOIN cr_files f ON f.id=p.file_id WHERE f.matter=$1
     AND p.id=ANY($2::uuid[]) AND p.blocked IS NULL AND p.note IS NOT NULL AND f.processed`,[m.id,[...ids]]);
+  const stamps=new Map(pages.rows.map(p=>[p.id,pageStamp(p)]));
   for(const {id,result} of rows){
-    const lesson=planLesson(result,pages.rows);
+    const bound=result.visualEvidence;
+    if(!Array.isArray(bound)||!bound.length||bound.length>14||
+       !bound.every(p=>p&&typeof p.stamp==='string'&&stamps.get(p.id)===p.stamp))continue;
+    const lesson=planLesson(result,pages.rows.filter(p=>bound.some(b=>b.id===p.id)));
     if(lesson)return {id,lesson};
   }
 }

@@ -6,6 +6,8 @@ export type Page = { id: string; name: string; page: number; text: string };
 export type Note = { pageId: string; summary: string; quotes: string[]; issues: string[] };
 export type Finding = {
   title: string; consequence: string; counterpoint: string; action: string; question?: string;
+  calculationPlan?: ReturnType<typeof calculations.parse>;
+  checkedScenarios?: {condition:string; steps:string[]}[];
   priority: 'high' | 'medium' | 'low'; sources: { pageId: string; quote: string }[]; verified?: boolean;
 };
 
@@ -136,6 +138,7 @@ export class Investigator {
       const { calculations, question, ...finding } = item;
       return {
         ...finding, consequence: finding.consequence + withCalculations({ calculations, sources: item.sources }),
+        ...(calculations.length ? { calculationPlan:calculations } : {}),
         ...(question ? { question } : {}), verified: false,
       };
     });
@@ -145,6 +148,9 @@ export class Investigator {
     // Both passes must see the same evidence even if the caller changes its objects.
     const { objective, pages, finding: candidate } = structuredClone(input);
     delete candidate.verified;
+    const plan=candidate.calculationPlan;
+    delete candidate.calculationPlan;
+    delete candidate.checkedScenarios;
     const index = pageIndex(pages);
     if (!grounded(candidate.sources, index)) {
       return {
@@ -183,7 +189,20 @@ export class Investigator {
     const verified = covered && mathChecked && result.citations.every(item => item.verdict === 'accurate')
       && result.agreement === 'supported' && result.assumptions === 'explicit'
       && !result.concern && !result.question;
-    if (verified) return { ...candidate, verified };
+    if (verified) {
+      // Only expose the structured, independently reproduced working. Never infer
+      // checked lines by parsing a reviewer's free-form explanation for markers.
+      if (computed && independentlyCalculated && plan?.length) {
+        const quotes=candidate.sources.map(s=>s.quote);
+        const block=workings(plan,quotes);
+        if(candidate.consequence.endsWith(block) && plan.every(s=>
+          !/[\r\n]/.test(s.condition) && s.steps.every(step=>!/[\r\n]/.test(step.label+step.unit)))) {
+          const checkedScenarios=plan.map(s=>({condition:s.condition,steps:workings([s],quotes).split('\n').slice(2)}));
+          return {...candidate,verified,checkedScenarios};
+        }
+      }
+      return { ...candidate, verified };
+    }
 
     const concern = result.concern ?? (!covered ? 'The independent reading did not corroborate all cited pages.'
       : !mathChecked ? 'The calculation could not be independently confirmed.'
