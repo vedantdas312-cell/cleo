@@ -10,6 +10,8 @@ import {AgentMail,address,authentic,forFounder,ProviderError,wake,type Letter,ty
 
 export const profile={id:'jesse-strauss',name:'Jesse Strauss',organization:'Your Fractional General Counsel',owner:'counsel:jesse'};
 export const card={name:profile.name,organization:profile.organization,email:'jesse@yourfractionalgc.com',website:'https://www.yfgc.ai/',practice:'Business counsel for startups'};
+const jointSubject=(id:string)=>'Teya introduction · '+id.slice(0,8);
+const privateSubject=(id:string)=>'Private founder review · '+id.slice(0,8);
 const intro='Jesse, I’m introducing you to the founder copied here at their request. A separate private message will include the preliminary review and time-limited file access. Please use that message for private questions.';
 const schema=`
 CREATE TABLE IF NOT EXISTS cr_handoffs(
@@ -59,7 +61,7 @@ export class Coordinator {
     await q.query(`INSERT INTO cr_letters(id,access_id,kind,parent,question) VALUES($1,$2,$3,$4,$5)`,[id,access,kind,parent,question]);
     await this.db.enqueue(q,{...m,revision:0},'handoff',id);
   }
-  async preview(owner:string,matter:string,q:PoolClient|Ledger['pool']=this.db.pool){
+  async preview(owner:string,matter:string,q:PoolClient|Ledger['pool']=this.db.pool,grant:string=randomUUID()){
     const {rows:[r]}=await q.query(`SELECT j.result->>'lawyerBrief' AS brief,m.revision,r.id AS room,r.folder,r.client_email AS email
       FROM cr_matters m JOIN intake_rooms r ON r.owner=m.owner AND r.matter=m.id::text
       JOIN cr_jobs j ON j.matter=m.id AND j.revision=m.revision AND j.kind='report' AND j.state='done'
@@ -69,14 +71,14 @@ export class Coordinator {
     const url=link(r.folder);
     const privateText='For '+card.name+' only. Founder email '+r.email+'.\nSign in to Google Drive within 24 hours of approval.\n'+url+
       '\n\nReply only to Teya. To ask the founder a question, start the first line with “Ask founder: ” and end it with a question mark. Only that line is relayed. Use one question per message.\n\n'+(r.brief.length<=5800?r.brief:r.brief.slice(0,5700)+'\n[Excerpt. See the complete counsel memorandum in the Drive folder.]');
-    return {room:r.room,email:r.email,revision:r.revision,privateText,details:'Share the entire Drive matter '+matter.slice(0,8)+' with Jesse Strauss ('+card.email+') as a viewer for 24 hours, including future uploads and all drafts. Downloaded copies cannot be recalled.\n\nIntroduction copied to '+r.email+'\n'+intro+'\n\nPrivate email to Jesse only\n'+privateText};
+    return {grant,room:r.room,email:r.email,revision:r.revision,privateText,details:'Share the entire Drive matter '+matter.slice(0,8)+' with Jesse Strauss ('+card.email+') as a viewer for 24 hours, including future uploads and all drafts. Downloaded copies cannot be recalled.\n\nFrom: '+this.mail.inbox+'\nTo: '+card.email+'\nCc: '+r.email+'\nSubject: '+jointSubject(grant)+'\n\n'+intro+'\n\nPrivate email to Jesse only\nTo: '+card.email+'\nSubject: '+privateSubject(grant)+'\n\n'+privateText};
   }
-  async authorize(owner:string,matter:string,details:string){
+  async authorize(owner:string,matter:string,details:string,id:string,revision:number){
     return this.db.tx(async q=>{
       const m=await this.db.owned(owner,matter,q,true);
-      const review=await this.preview(owner,matter,q);
+      ensure(revision===undefined||revision===m.revision,409);
+      const review=await this.preview(owner,matter,q,uuid(id));
       ensure(review&&review.details===details,409);
-      const id=randomUUID();
       await q.query(`INSERT INTO drive_grants(id,room,email,expires) VALUES($1,$2,$3,now()+interval '24 hours')`,[id,review.room,card.email]);
       await q.query('INSERT INTO cr_handoffs(id,matter,revision,email,brief) VALUES($1,$2,$3,$4,$5)',[id,matter,m.revision,review.email,review.privateText]);
       await this.queue(q,m,id,'intro');
@@ -92,10 +94,11 @@ export class Coordinator {
       return {card,current,letters};
     });
   }
-  async revoke(owner:string,matter:string,id:string){
+  async revoke(owner:string,matter:string,id:string,revision?:number){
     await this.db.owned(owner,matter);
     const revoked=await this.db.pool.query(`UPDATE drive_grants p SET revoked=coalesce(revoked,now()) FROM cr_handoffs h
-      WHERE p.id=$1 AND h.id=p.id AND h.matter=$2 AND p.expires>now() AND NOT p.removed RETURNING p.id`,[uuid(id),matter]);
+      WHERE p.id=$1 AND h.id=p.id AND h.matter=$2 AND p.expires>now() AND NOT p.removed
+      AND ($3::int IS NULL OR EXISTS(SELECT FROM cr_matters WHERE id=h.matter AND revision=$3)) RETURNING p.id`,[uuid(id),matter,revision]);
     ensure(revoked.rowCount,404);
     await this.withdraw(id);
     return {revoked:true};
@@ -119,12 +122,13 @@ export class Coordinator {
       AND `+active+` ORDER BY l.created`,[owner,matter]);
     return rows;
   }
-  async answer(owner:string,matter:string,b:Record<string,unknown>,confirm=false){
+  async answer(owner:string,matter:string,b:Record<string,unknown>,confirm=false,revision?:number){
     const id=uuid(b.question_id);
     ensure(typeof b.answer==='string'&&b.answer.trim()&&b.answer.length<=2500&&!/[\u0000-\u0008\u000b-\u001f]/.test(b.answer),400);
     const text=b.answer;
     return this.db.tx(async q=>{
       const m=await this.db.owned(owner,matter,q,true);
+      ensure(revision===undefined||revision===m.revision,409);
       const {rows:[r]}=await q.query(`SELECT l.* `+match+` JOIN cr_letters l ON l.access_id=h.id
         WHERE h.matter=$1 AND l.id=$2 AND l.kind='question' AND `+active+` FOR UPDATE OF l,p`,[matter,id]);
       ensure(r,404);
@@ -169,10 +173,10 @@ export class Coordinator {
         await vault.folder(r.shared_drive,r.folder);
         const permission=await vault.share(r.folder,card.email,'reader',r.expires);
         await q.query('UPDATE drive_grants SET permission=$2 WHERE id=$1',[l.access_id,permission]);
-        mail={to:card.email,cc:l.email,subject:'Teya introduction · '+l.access_id.slice(0,8),text:intro};
+        mail={to:card.email,cc:l.email,subject:jointSubject(l.access_id),text:intro};
       }else if(l.kind==='brief'){
         ensure(l.brief,409);
-        mail={to:card.email,subject:'Private founder review · '+l.access_id.slice(0,8),text:l.brief};
+        mail={to:card.email,subject:privateSubject(l.access_id),text:l.brief};
       }else if(l.kind==='reply'){
         const {rows:[a]}=await q.query("SELECT answer FROM cr_letters WHERE access_id=$1 AND parent=$2 AND kind='question'",[l.access_id,l.parent]);
         ensure(a?.answer&&l.private_thread,409);

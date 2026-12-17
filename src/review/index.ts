@@ -8,7 +8,8 @@ import { KeikiPrivateMessenger } from '../keiki.mjs';
 import { matterNamespace, Supermemory } from '../supermemory.ts';
 import { Ledger, schema } from './ledger.ts';
 import { Runner } from './runner.ts';
-import {consume,propose,type Proof} from './approvals.ts';
+import {WebApprovals} from './web-approvals.ts';
+import {consume,propose,type Proof,type Approved} from './approvals.ts';
 import {quietHours} from './quiet.ts';
 import {address} from '../handoff/mail.ts';
 import { Coordinator,card } from '../handoff/index.ts';
@@ -24,6 +25,7 @@ export class Review {
   memory?:Supermemory;
   handoff?:Coordinator;
   cards?:MatterCards;
+  web?:WebApprovals;
   voice=false;
   call=false;
   constructor(store:PostgresStore, identity:{agentId:string;line:string},env:NodeJS.ProcessEnv) {
@@ -33,6 +35,8 @@ export class Review {
     const messenger=new KeikiPrivateMessenger({apiKey:env.KEIKI_NOTICE_API_KEY||'',...identity,
       resolveRecipient:owner=>store.getSender(owner,identity.agentId,identity.line)});
     const notify=async(owner:string,text:string)=>(await messenger.send({owner,text})).status;
+    this.web=new WebApprovals(db,env.INTAKE_SECRET!,identity,
+      (owner,id,decision)=>this.execute(owner,id,decision),notify);
     this.voice=env.CLEO_KEIKI_VOICE_NOTES==='true';
     this.call=env.CLEO_KEIKI_OUTBOUND_CALLS==='true';
     if(env.CLEO_HANDOFF_ENABLED==='true'){
@@ -81,6 +85,7 @@ export class Review {
     this.dispatch.start();
   }
   async handle(req:IncomingMessage,res:ServerResponse,url:URL){
+    if(this.web&&await this.web.handle(req,res,url))return true;
     if(this.cards&&await this.cards.handle(req,res,url))return true;
     if(this.handoff&&url.pathname==='/internal/agentmail')return this.handoff.handle(req,res);
     return this.dispatch.handle(req,res,url);
@@ -118,6 +123,17 @@ export class Review {
         pendingUploads,ready:state==='preliminary review ready',issues,questions:questions.map(q=>q.question)};
     });
   }
+  private async execute(owner:string,id:string,decision:Approved){
+    const db=this.db;
+    const {kind,data,details,revision}=decision;
+    if(kind==='drive')return this.intake.connect(owner,id,field(data.email),revision);
+    if(kind==='preferences')return db.setUpdates(owner,id,true,this.voice&&data.voice_notes===true,this.call&&data.call_once===true,data.quiet,revision,data.epoch);
+    if(kind==='intro'&&this.handoff)return this.handoff.authorize(owner,id,details,field(data.grant),revision);
+    if(kind==='reply'&&this.handoff)return this.handoff.answer(owner,id,{...data,approved:true,recipient:card.email},true,revision);
+    if(kind==='revoke'&&this.handoff)return this.handoff.revoke(owner,id,field(data.grant),revision);
+    if(kind==='reindex'&&this.memory)return {scheduled:await db.rebuildMemory(owner,id,revision)};
+    throw new DocumentError('Action unavailable. No action taken.');
+  }
   async tool(owner:string,action:string,i:Record<string,unknown>,context?:Proof){
     const db=this.db;
     if(action==='open_review'){
@@ -126,17 +142,13 @@ export class Review {
     }
     const id=field(i.matter_id);
     const m=await db.owned(owner,id);
+    if(this.web&&(action==='offer_review_link'||(action==='approve_review_action'&&!context?.preflight&&context?.approval===undefined))){
+      return this.web.offer(m,i,context);
+    }
     if(action==='approve_review_action'){
       const decision=await consume(db,m,i,context);
       if(!decision)return {valid:true};
-      const {kind,data,details}=decision;
-      if(kind==='drive')return this.intake.connect(owner,id,field(data.email));
-      if(kind==='preferences')return db.setUpdates(owner,id,true,this.voice&&data.voice_notes===true,this.call&&data.call_once===true,data.quiet);
-      if(kind==='intro'&&this.handoff)return this.handoff.authorize(owner,id,details);
-      if(kind==='reply'&&this.handoff)return this.handoff.answer(owner,id,{...data,approved:true,recipient:card.email},true);
-      if(kind==='revoke'&&this.handoff)return this.handoff.revoke(owner,id,field(data.grant));
-      if(kind==='reindex'&&this.memory)return {scheduled:await db.rebuildMemory(owner,id)};
-      throw new DocumentError('Action unavailable. No action taken.');
+      return this.execute(owner,id,decision);
     }
     if(action==='review_invitation'){
       const links=await this.intake.links(owner,id);
@@ -163,7 +175,7 @@ export class Review {
       return propose(db,m,'preferences','Allow proactive iMessage updates',
         'Matter '+id.slice(0,8)+' · progress and questions from counsel.\nVoice notes: '+(voice?'up to four':'off')+
         '\nCalls: '+(phone?'one attempt':'off')+'\nQuiet hours: '+(quiet?quiet.from+':00 to '+quiet.until+':00 '+quiet.zone:'off'),
-        {voice_notes:voice,call_once:phone,quiet});
+        {voice_notes:voice,call_once:phone,quiet,epoch:m.consent_epoch});
     }
     if(action==='rebuild_review_memory'&&this.memory)return propose(db,m,'reindex','Rebuild this matter’s search index',
       'Resubmit stored evidence and client statements for matter '+id.slice(0,8)+' to Supermemory. This may use additional quota.');
@@ -219,7 +231,7 @@ export class Review {
       const preview=await this.handoff?.preview(owner,id);
       const status=await this.status(owner,id);
       if(!preview)return {files:rows,status,instruction:'No new introduction is available. Check review and sharing status.'};
-      return {card,files:rows,review:status,...await propose(db,m,'intro','Introduce Jesse and share for 24 hours',preview.details)};
+      return {card,files:rows,review:status,...await propose(db,m,'intro','Introduce Jesse and share for 24 hours',preview.details,{grant:preview.grant})};
     }
     throw new DocumentError('Unknown review operation.');
   }

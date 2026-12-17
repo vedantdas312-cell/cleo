@@ -118,7 +118,7 @@ export class MatterCards {
       // Drive access, choose a recipient, authorize or send a letter.
       const {owner,matter,revision}=action.request;
       const result=await this.handoff!.notify(owner,'The Introduce me button was tapped. In this direct thread call prepare_handoff for matter '+matter+
-        ' with expected_revision '+revision+'. Show its exact approval_input via approve_review_action. Nothing is approved or sent yet. Do not ask for another text confirmation.').catch(()=>'unknown');
+        ' with expected_revision '+revision+'. Follow its web approval instructions unless Vault is confirmed working. Nothing is approved or sent yet. Do not ask for another text confirmation.').catch(()=>'unknown');
       const accepted=['queued','accepted_for_agent'].includes(result);
       const state=accepted?'pending':['unavailable','not_configured'].includes(result)?'failed':'uncertain';
       await this.db.pool.query("UPDATE cr_visual_cards SET request_state=$2 WHERE id=$1",[id,state]);

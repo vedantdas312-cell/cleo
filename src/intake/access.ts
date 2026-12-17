@@ -43,6 +43,18 @@ CREATE TABLE IF NOT EXISTS drive_decisions (
   revision int NOT NULL, payload jsonb NOT NULL, expires timestamptz NOT NULL, used timestamptz
 );
 CREATE TABLE IF NOT EXISTS drive_actions(action text PRIMARY KEY,decision uuid NOT NULL UNIQUE);
+CREATE TABLE IF NOT EXISTS review_web (
+  decision uuid PRIMARY KEY REFERENCES drive_decisions ON DELETE CASCADE,
+  token_hash text UNIQUE NOT NULL, binding text NOT NULL, failures int NOT NULL DEFAULT 0,
+  session_hash text, subject text, challenge text, pending jsonb
+);
+CREATE TABLE IF NOT EXISTS review_keys (
+  account text PRIMARY KEY, subject text NOT NULL, credential text UNIQUE NOT NULL,
+  public_key bytea NOT NULL, counter bigint NOT NULL
+);
+ALTER TABLE drive_actions ADD COLUMN IF NOT EXISTS via text DEFAULT 'vault';
+ALTER TABLE drive_actions ADD COLUMN IF NOT EXISTS outcome text;
+ALTER TABLE drive_actions ADD COLUMN IF NOT EXISTS notice text;
 CREATE INDEX IF NOT EXISTS drive_decisions_matter ON drive_decisions(owner,matter);
 CREATE TABLE IF NOT EXISTS intake_receipts (
   id uuid PRIMARY KEY, room uuid NOT NULL REFERENCES intake_rooms(id), name text NOT NULL,
