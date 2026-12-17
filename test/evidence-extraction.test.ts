@@ -308,13 +308,16 @@ test('saved Word boundaries must match the page count and exclude ambiguous sect
   assert.deepEqual(pages.map(r=>[r.page,r.kind,r.path]),[1,2].map(n=>[n,'docx','input.docx (saved Word layout)']));
   assert.ok(pages[0].text.endsWith('First page') && pages[1].text.startsWith('Second page'));
   const oversized = 'A'.repeat(4999) + '🪐' + 'B'.repeat(495000);
-  doc.file('word/document.xml',marked.replace('Second page',oversized));
+  count(3);
+  doc.file('word/document.xml',marked.replace('Second page',oversized+'</w:t><w:lastRenderedPageBreak/><w:t>Last page'));
   const split = await read('input.docx',await doc.generateAsync({type:'nodebuffer',compression:'DEFLATE'}));
-  const parts = split.slice(1);
+  const parts = split.slice(1,-1);
+  assert.equal(split.at(-1)!.page,3);
+  assert.deepEqual(split.toSorted((a,b)=>a.path.localeCompare(b.path) || a.page-b.page),split);
   assert.equal(split[0].page,1);
   assert.ok(parts.length > 100 && parts.every((r,i) => r.kind==='docx' && r.page===2 && !r.blocked &&
-    r.text.isWellFormed() && r.text.length <= 5000 && r.path.endsWith(' · part '+(i+1))));
-  assert.equal(parts.map(r=>r.text).join(''),oversized+'\n');
+    r.text.isWellFormed() && r.text.length <= 5000 && r.path.endsWith(' · part '+String(i+1).padStart(5,'0'))));
+  assert.equal(parts.map(r=>r.text).join(''),oversized);
   doc.file('word/document.xml',marked);
   count(3);
   assert.equal((await run())[0].kind,'word-text');
@@ -345,4 +348,23 @@ test('portable Word rendering gives the same real page citations directly and in
     [{id:'abc',path:last.path,kind:last.kind,page:last.page,content:last.text,digest:last.sha256!}]);
   assert.ok(lesson);
   assert.match(renderLesson(lesson),/input\.docx \(Teya PDF layout\) · p\. 4/);
+});
+
+test('rendered footer wording cannot stand in for original Word body text', {skip:!hasPoppler,timeout:70000}, async () => {
+  const {createDraftDocx} = await import('../src/draft-docx.ts');
+  const {bytes} = await createDraftDocx({title:'Example',blocks:[{kind:'paragraph',text:'Payment due 12'}]});
+  const doc = await JSZip.loadAsync(bytes);
+  const rel = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+  const w = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
+  const replace = async (file:string,match:string,insert:string) =>
+    doc.file(file,(await doc.file(file)!.async('string')).replace(match,insert+match));
+  await replace('[Content_Types].xml','</Types>',
+    '<Override PartName="/word/footer1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml"/>');
+  await replace('word/_rels/document.xml.rels','</Relationships>',
+    '<Relationship Id="rId2" Type="'+rel+'/footer" Target="footer1.xml"/>');
+  await replace('word/document.xml','<w:pgSz','<w:footerReference xmlns:r="'+rel+'" w:type="default" r:id="rId2"/>');
+  doc.file('word/footer1.xml','<w:ftr xmlns:w="'+w+'"><w:p><w:r><w:t>Footer 12</w:t></w:r></w:p></w:ftr>');
+  const rows = await read('input.docx',await doc.generateAsync({type:'nodebuffer'}),'wasm');
+  assert.ok(rows.some(r=>r.kind==='docx' && r.text.includes('Footer 12')));
+  assert.ok(rows.some(r=>r.kind==='word-text' && r.text.includes('Payment due 12') && !r.text.includes('Footer')));
 });

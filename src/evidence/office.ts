@@ -100,16 +100,25 @@ function savedLayout(parts: Parts, body: Element, ns: string, text: string) {
   } catch { /* Optional metadata cannot establish page locations. Use the renderer. */ }
 }
 
-// A saved page boundary is not a size bound. Keep the physical page number
-// on every part and distinguish rows by path for UNIQUE(file_id,path,page).
-function* pageParts(page: Row): Generator<Row> {
-  if (page.text.length <= 5000) { yield page; return; }
-  let part = 0;
-  for (const text of chunksOf(page.text, 5000)) {
-    if (text.trim()) yield { ...page, path: page.path + ' · part ' + (++part), text };
-  }
-  if (!part) yield { ...page, text: '', blocked: page.blocked ?? 'No readable Word page text.' };
+// Readers sort by path, then page. From the first split onward, give every
+// row a fixed-width document ordinal (20,000 row limit), including later
+// unsplit pages. The separate page column always holds the physical page.
+function pageSplitter() {
+  let ordinal = 0;
+  return function* pageParts(page: Row): Generator<Row> {
+    if (!ordinal && page.text.length <= 5000) { yield page; return; }
+    const nextPath = () => page.path + ' · part ' + String(++ordinal).padStart(5, '0');
+    let readable = false;
+    for (const text of chunksOf(page.text, 5000)) {
+      if (!text.trim()) continue;
+      readable = true;
+      yield { ...page, path: nextPath(), text };
+    }
+    if (!readable) yield { ...page, path: nextPath(), text: '', blocked: page.blocked ?? 'No readable Word page text.' };
+  };
 }
+
+const wording = (text: string) => text.replace(/\s+/g, ' ').trim();
 
 function* changes(doc: Document, key: string) {
   const serializer = new XMLSerializer();
@@ -212,21 +221,22 @@ async function* word(source: Source, parts: Parts, mode?: string): AsyncGenerato
   const marked = Array.from(wordText(bodies[0], ns, bodyGaps, true)).join('');
   for (const gap of bodyGaps) gaps.add(gap);
   const saved = !gaps.size && savedLayout(parts, bodies[0], ns, marked);
+  const pageParts = pageSplitter();
   if (saved) {
     const layout = { ...source, path: source.path + ' (saved Word layout)' };
     for (const [index, text] of saved.entries()) yield* pageParts(row(layout, index + 1, 'docx', text));
   } else {
     let pages = 0, incomplete = false;
     const bodyText = marked.replaceAll('\f', '');
-    const wording = bodyText.normalize('NFKC').replace(/\s/g, '');
+    const expected = wording(bodyText);
     let matched = 0;
     try {
       for await (const result of wordPages(source, mode, !gaps.size)) {
-        // Ignore extra characters from repeated headers, list labels and footers.
-        // Keep native XML text as well if the rendered pages omit original wording.
-        for (const char of result.text.normalize('NFKC')) {
-          if (matched < wording.length && wording.codePointAt(matched) === char.codePointAt(0)) matched += char.length;
-        }
+        // A running footer or list label can supply missing characters.
+        // Only a full match, allowing layout whitespace, replaces native text.
+        const rendered = (pages ? ' ' : '') + wording(result.text);
+        if (!expected.startsWith(rendered, matched)) incomplete = true;
+        matched += rendered.length;
         pages = result.page;
         incomplete ||= !!result.blocked || !result.text.trim();
         yield* pageParts(result);
@@ -238,7 +248,7 @@ async function* word(source: Source, parts: Parts, mode?: string): AsyncGenerato
       if (pages) gaps.add('Word pagination interrupted. ' + reason(error));
       incomplete = true;
     }
-    if (!pages || incomplete || matched !== wording.length) {
+    if (!pages || incomplete || matched !== expected.length) {
       const fallback = pages ? { ...source, path: source.path + '::unpaginated' } : source;
       let unit = 0;
       for (const text of chunksOf(bodyText, 5000))
