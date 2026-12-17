@@ -1,0 +1,76 @@
+// Expose only Teya card views. No tool, file, voice, or approval routes.
+const site = 'https://pages.teyalaw.com';
+const server = 'https://b259077e-1eff-426b-8f36-2289b6f445e2.mtm.sh';
+const titles = {
+  lawyer: 'Jesse Strauss',
+  payment: 'What changes when “shall” becomes “may”?',
+  upload: 'Your upload checklist',
+  review: 'Your private review'
+};
+const privacy = {
+  'Cache-Control': 'private, no-store, no-transform',
+  'Referrer-Policy': 'no-referrer',
+  'X-Robots-Tag': 'noindex, nofollow, noarchive',
+  'X-Content-Type-Options': 'nosniff'
+};
+const reject = (status = 404) => new Response('This page is unavailable. Ask Teya in Messages.', {status, headers: privacy});
+
+export async function serve(request, env, load = fetch) {
+  const url = new URL(request.url);
+  const { pathname } = url;
+  if (url.origin !== site || url.search || url.hash) return reject();
+  const post = request.method === 'POST';
+  if (!post && !['GET','HEAD'].includes(request.method)) return reject(405);
+  if (!post && /^\/(lawyer|payment|upload|review)\.png$/.test(pathname)) {
+    return env.PREVIEWS.fetch(new Request(url, {method:request.method}));
+  }
+  const walk = /^\/walk\/[A-Za-z0-9_-]{43}$/.test(pathname);
+  if (!walk && !/^\/cards\/(lawyer|payment|upload|[A-Za-z0-9_-]{43})$/.test(pathname)) return reject();
+  const headers = new Headers();
+  // Never send Cloudflare cookies, credentials or identity headers upstream.
+  if (walk) {
+    const cookie = (request.headers.get('Cookie') || '').split(/;\s*/)
+      .filter(c => /^__Host-teya-[0-9a-f]{20}=[\w-]{43}$/.test(c)).join('; ');
+    if (cookie) headers.set('Cookie', cookie);
+  }
+  let body;
+  if (post) {
+    if (!walk || request.headers.get('Origin') !== site ||
+        request.headers.get('Content-Type')?.split(';')[0] !== 'application/x-www-form-urlencoded') return reject(403);
+    if (Number(request.headers.get('content-length')) > 100) return reject(413);
+    const reader = request.body?.getReader();
+    if (!reader) return reject(400);
+    const decoder = new TextDecoder();
+    body = '';
+    for (let size = 0;;) {
+      const {done, value} = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > 100) { await reader.cancel(); return reject(413); }
+      body += decoder.decode(value);
+    }
+    if (!/^(request=intro|pin=\d{8})$/.test(body)) return reject(400);
+    // Keep the backend's same-origin form rule after verifying the browser's real Origin above.
+    headers.set('Origin', server);
+    headers.set('Content-Type','application/x-www-form-urlencoded');
+  }
+  const upstream = await load(server + pathname, {
+    method:post ? 'POST' : 'GET', headers, body, redirect:'manual', cache:'no-store'
+  });
+  const policy = upstream.headers.get('Content-Security-Policy');
+  if ((!upstream.ok && ![403,410,503].includes(upstream.status)) || !policy || !upstream.headers.get('Content-Type')?.startsWith('text/html')) {
+    return reject(upstream.status >= 400 ? upstream.status : 502);
+  }
+  const out = new Headers({...privacy, 'Content-Type':'text/html; charset=utf-8','Content-Security-Policy':policy});
+  const session = upstream.headers.get('Set-Cookie');
+  if (post && session?.startsWith('__Host-teya-')) out.set('Set-Cookie',session);
+  // Only public, pre-rendered artwork. Never include a client, PIN, token or finding in metadata.
+  const key = pathname.match(/^\/cards\/(lawyer|payment|upload)$/)?.[1] || 'review';
+  const meta = '<meta property="og:site_name" content="Teya"><meta property="og:title" content="'+titles[key]+
+    '"><meta property="og:image" content="'+site+'/'+key+'.png"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630">';
+  const html = request.method === 'HEAD' ? null : (await upstream.text()).replace('<head>', '<head>'+meta);
+  return new Response(html, {status:upstream.status,headers:out});
+}
+export default { async fetch(request,env) {
+  try { return await serve(request,env); } catch { return reject(502); }
+}};
