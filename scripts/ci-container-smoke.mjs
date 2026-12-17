@@ -85,7 +85,8 @@ try {
   const homepage = await request('/');
   assert.equal(homepage.status, 200, 'The built homepage must ship in the production image.');
   const html = await homepage.text();
-  assert.match(html, /Text Cleo/);
+  assert.match(html, /Text Teya/);
+  assert.ok(html.includes('href="sms:+14157188445"'));
   const assets = [...html.matchAll(/(?:src|href)="(\/landing-assets\/[^"]+)"/g)];
   assert.equal(assets.length, 2);
   for (const [, path] of assets) assert.equal((await request(path)).status, 200, 'The homepage bundle must be available.');
