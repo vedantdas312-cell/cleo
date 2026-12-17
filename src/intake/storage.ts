@@ -68,6 +68,7 @@ function id(value: string) {
   return value;
 }
 type Permission={id:string;type:string;emailAddress?:string;role:string;deleted?:boolean;expirationTime?:string};
+const expired=(p:Permission)=>!!p.expirationTime&&Date.parse(p.expirationTime)<=Date.now();
 type InputFile={id:string;name:string;size:number;mime:string;sha256:string;revision:string;folder:boolean};
 type Scope={client:string; uploads:string;lawyer?:string;until?:Date|null};
 export async function matterVault(pool:import('pg').Pool|import('pg').PoolClient,env:NodeJS.ProcessEnv,owner:string,matter:string){
@@ -140,7 +141,7 @@ export class Vault {
         configured(p.role==='reader'||(p.role==='writer'&&(writable||file===this.scope.uploads)));
       }else{
         configured(email===this.scope.lawyer&&p.role==='reader'&&
-          (this.scope.until===null?!p.expirationTime:p.expirationTime&&this.scope.until&&
+          (this.scope.until===null?(!p.expirationTime||expired(p)):p.expirationTime&&this.scope.until&&
             Date.parse(p.expirationTime)<=this.scope.until.getTime()+1000));
       }
     }
@@ -152,7 +153,14 @@ export class Vault {
     else if(until)configured(role==='reader'&&email===this.scope.lawyer&&until>new Date()&&until.getTime()===this.scope.until?.getTime());
     else configured(email===this.scope.client&&(role==='reader'||file===this.scope.uploads));
     const find=async()=> (await this.permissions(file)).find(p=>p.type==='user'&&!p.deleted&&p.emailAddress?.toLowerCase()===email&&p.role===role);
-    const existing=await find();
+    let existing=await find();
+    // Only a newly authorized ongoing grant can replace a retained, expired
+    // reader permission. Never extend an unexpired or malformed timed grant.
+    if(until===null&&existing&&expired(existing)){
+      const removed=await this.request(api+'/'+id(file)+'/permissions/'+id(existing.id)+'?supportsAllDrives=true',{method:'DELETE'});
+      configured(removed.ok||removed.status===404);
+      existing=await find();
+    }
     if(!existing){
       const response=await this.request(api+'/'+id(file)+'/permissions?supportsAllDrives=true&sendNotificationEmail=false&fields=id',{
         method:'POST',headers:{'Content-Type':'application/json'},

@@ -126,12 +126,23 @@ test('verified Google setup, automatic Drive layout, nested uploads, scan, versi
   for(const key of folders.keys())assert.equal(acl(key).find(p=>p.emailAddress===card.email).expirationTime,until.toISOString());
   await vault.remove('f1',card.email);
   assert.ok(!acl('f2').some(p=>p.emailAddress===card.email));
-  await pool.query("UPDATE drive_grants SET removed=true,revoked=now() WHERE email=$1",[card.email]);
+  await vault.share('f1',card.email,'reader',until);
+  // A new grant must not silently extend an active timed permission.
+  await pool.query("UPDATE drive_grants SET expires=now()-interval '1 minute' WHERE email=$1",[card.email]);
   await pool.query('INSERT INTO drive_grants(id,room,email,expires) SELECT gen_random_uuid(),id,$2,NULL FROM intake_rooms WHERE matter=$1',[matter_id,card.email]);
   const ongoing=await matterVault(pool,env,owner,matter_id);
   await assert.rejects(ongoing.share('f1',card.email,'writer',null));
   await assert.rejects(ongoing.share('f1','other@example.org','reader',null));
-  await ongoing.share('f1',card.email,'reader',null);
+  const previous=acl('f1').find(p=>p.emailAddress===card.email);
+  await assert.rejects(ongoing.folder('drive','f1'));
+  await assert.rejects(ongoing.share('f1',card.email,'reader',null));
+  assert.equal(acl('f1').find(p=>p.emailAddress===card.email).id,previous.id);
+  // Simulate a list response that retains a naturally expired ACL entry.
+  previous.expirationTime=new Date(Date.now()-60000).toISOString();
+  await ongoing.folder('drive','f1');
+  const replacement=await ongoing.share('f1',card.email,'reader',null);
+  assert.notEqual(replacement,previous.id);
+  assert.equal(acl('f1').filter(p=>p.emailAddress===card.email).length,1);
   for(const key of folders.keys()){
     const granted=acl(key).find(p=>p.emailAddress===card.email);
     assert.equal(granted.role,'reader');assert.equal(granted.expirationTime,undefined);
