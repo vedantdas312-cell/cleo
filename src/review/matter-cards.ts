@@ -66,7 +66,7 @@ export class MatterCards {
     const token=url.pathname.slice(6);
     const send=(status:number,body:string,profile=false)=>{
       res.setHeader('Referrer-Policy','no-referrer');
-      res.setHeader('Cache-Control','private, no-store');
+      res.setHeader('Cache-Control','private, no-store, no-transform');
       res.setHeader('X-Robots-Tag','noindex, nofollow');
       res.setHeader('Content-Security-Policy',cardPolicy(profile?'lawyer':'walk').replace("form-action 'none'","form-action 'self'")+" frame-ancestors 'none';");
       res.writeHead(status,{'Content-Type':'text/html; charset=utf-8'});

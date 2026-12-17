@@ -28,6 +28,10 @@ test('public landing serves its built assets without exposing backend files or b
         assert.doesNotMatch(policy, /script-src/);
       }
     }
+    const profile = await fetch(origin + '/cards/lawyer');
+    assert.equal(profile.status, 200);
+    assert.equal(profile.headers.get('cache-control'), 'no-store, no-transform');
+    assert.match(await profile.text(), /<!--email_off--><a class="contact" href="mailto:Jesse@yourfractionalgc\.com">.*Jesse@yourfractionalgc\.com.*<\/a><!--\/email_off-->/);
     const home = await fetch(origin);
     assert.equal(home.status, 200);
     assert.match(home.headers.get('content-type')!, /text\/html/);

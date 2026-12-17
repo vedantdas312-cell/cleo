@@ -61,7 +61,7 @@ export function lawyerPage(attached=false) {
 <div class="paper"><span>Your Fractional<br>General Counsel</span>
 <h1>Jesse Strauss</h1><span>Strauss Law PLLC</span></div>
 <img src="data:image/jpeg;base64,${portrait}" alt="Jesse Strauss"></div></div></div>
-<a class="contact" href="mailto:Jesse@yourfractionalgc.com">${icon('mail')}Jesse@yourfractionalgc.com${icon('arrow')}</a>
+<!--email_off--><a class="contact" href="mailto:Jesse@yourfractionalgc.com">${icon('mail')}Jesse@yourfractionalgc.com${icon('arrow')}</a><!--/email_off-->
 </div>
 <section class="fit"><h2>Why I’d ask Jesse</h2>
 <p>As Common Living’s general counsel, Jesse closed its Series C and D funding rounds.</p>
