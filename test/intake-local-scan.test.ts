@@ -108,7 +108,7 @@ test('intake and extraction agree on scanned UTF-8 evidence, DOCX and ZIP member
     assert.equal(digest,createHash('sha256').update(bytes).digest('hex'));
     assert.equal(types.length,0);
     const rows=[];
-    for await(const row of extractEvidence(new Response(new Uint8Array(bytes)).body!,name))rows.push(row);
+    for await(const row of extractEvidence(new Response(new Uint8Array(bytes)).body!,name,{env:{CLEO_WORD_RENDERER:'text'}}))rows.push(row);
     return rows;
   };
   const zip = new JSZip();

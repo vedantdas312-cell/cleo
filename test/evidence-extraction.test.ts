@@ -6,7 +6,7 @@ import JSZip from 'jszip';
 import PDFDocument from 'pdfkit';
 import { extractEvidence, type EvidenceRow } from '../src/evidence/index.ts';
 
-async function read(name: string, data: Buffer | string) {
+async function read(name: string, data: Buffer | string, renderer = 'text') {
   const bytes = typeof data === 'string' ? Buffer.from(data) : data;
   const stream = new ReadableStream<Uint8Array>({
     start(controller) {
@@ -16,7 +16,7 @@ async function read(name: string, data: Buffer | string) {
     },
   });
   const result: EvidenceRow[] = [];
-  for await (const item of extractEvidence(stream, name, { env: {} })) result.push(item);
+  for await (const item of extractEvidence(stream, name, { env: { CLEO_WORD_RENDERER: renderer } })) result.push(item);
   assert.ok(result.length);
   assert.equal(new Set(result.map(item => JSON.stringify([item.path, item.page]))).size, result.length);
   return result;
@@ -224,10 +224,7 @@ test('walkthrough uses actual extracted PDF passages and drops a citation absent
   assert.equal(planLesson(finding,pages),undefined);
 });
 
-test('Word text stays reviewable with no renderer, directly and inside ZIP, with separately identified gaps', async t => {
-  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
-  Object.defineProperty(process, 'platform', { value: 'darwin' });
-  t.after(() => Object.defineProperty(process, 'platform', platform));
+test('Word text stays reviewable with no renderer, directly and inside ZIP, with separately identified gaps', async () => {
   const w = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
   const para = (text: string) => '<w:p><w:r><w:t>' + text + '</w:t></w:r></w:p>';
   const terms = 'x'.repeat(4999) + '🪐 Payment '.repeat(650) + 'END';
@@ -287,4 +284,49 @@ test('static HTML preserves case, entities, table boundaries and the tail withou
   assert.equal(network.mock.callCount(),0);
   for (const invalid of ['<script>bad</script>', '<div>'.repeat(300)+'deep', '\x00hidden', Buffer.from([255])])
     assert.ok((await read('bad.html',invalid))[0].blocked);
+});
+
+test('saved Word boundaries must match the page count and exclude ambiguous section breaks', async () => {
+  const {createDraftDocx} = await import('../src/draft-docx.ts');
+  const {bytes} = await createDraftDocx({title:'Example',blocks:[{kind:'paragraph',text:'Terms'}]});
+  const doc = await JSZip.loadAsync(bytes);
+  const original = await doc.file('word/document.xml')!.async('string');
+  const marked = original.replace('Terms', 'First page</w:t><w:lastRenderedPageBreak/><w:t>Second page');
+  doc.file('word/document.xml', marked);
+  const count = (n: number) => doc.file('docProps/app.xml',
+    '<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties"><Pages>'+n+'</Pages></Properties>');
+  const run = async () => read('input.docx',await doc.generateAsync({type:'nodebuffer'}));
+  count(2);
+  const pages = await run();
+  assert.deepEqual(pages.map(r=>[r.page,r.kind,r.path]),[1,2].map(n=>[n,'docx','input.docx (saved Word layout)']));
+  assert.ok(pages[0].text.endsWith('First page') && pages[1].text.startsWith('Second page'));
+  count(3);
+  assert.equal((await run())[0].kind,'word-text');
+  count(2);
+  doc.file('word/document.xml',marked.replace('<w:pPr>','<w:pPr><w:sectPr><w:type w:val="continuous"/></w:sectPr>'));
+  assert.equal((await run())[0].kind,'word-text');
+});
+
+test('portable Word rendering gives the same real page citations directly and in ZIP without native LibreOffice',
+  { skip: !hasPoppler, timeout: 140000 }, async () => {
+  const {createDraftDocx} = await import('../src/draft-docx.ts');
+  const {planLesson} = await import('../src/review/scene.ts');
+  const {renderLesson} = await import('../src/review/scene-view.ts');
+  const blocks = Array.from({length:100},(_,i)=>({kind:'paragraph',text:'Row number '+(i+1)+' contains the payment terms.'}));
+  const {bytes} = await createDraftDocx({ title:'Example document', blocks });
+  const direct = await read('input.docx',bytes,'wasm');
+  const nested = await read('folder.zip',await zip({'files/input.docx':bytes}),'wasm');
+  assert.deepEqual(nested,direct.map(r=>({...r,path:'folder.zip!/files/'+r.path})));
+  assert.equal(direct.length,4);
+  assert.deepEqual(direct.map(r=>r.page),[1,2,3,4]);
+  assert.ok(direct.every(r=>!r.blocked && r.kind==='docx' && r.sha256===createHash('sha256').update(bytes).digest('hex')));
+  const content = direct.map(r=>r.text).join('').replace(/\s/g,'');
+  assert.ok(content.endsWith(blocks.map(b=>b.text).join('').replace(/\s/g,'')));
+  const last = direct.at(-1)!;
+  const lesson = planLesson({verified:true,priority:'high',title:'Payment',action:'Confirm the terms.',
+    consequence:'Check the amount.',counterpoint:'The signature date matters.',
+    sources:[{pageId:'abc',quote:blocks.at(-1)!.text}]},
+    [{id:'abc',path:last.path,kind:last.kind,page:last.page,content:last.text,digest:last.sha256!}]);
+  assert.ok(lesson);
+  assert.match(renderLesson(lesson),/input\.docx \(Teya PDF layout\) · p\. 4/);
 });

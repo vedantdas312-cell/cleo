@@ -1,4 +1,5 @@
-import { lstat, mkdir, rm } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
+import { lstat, mkdir, realpath, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { Blocked, check, command, MiB, reason, row, type Row, type Source } from './core.ts';
 
@@ -80,7 +81,7 @@ export async function* image(source: Source): AsyncGenerator<Row> {
   yield row(source, 2, 'image-visual', '', 'Image OCR does not establish visual coverage. Inspect the original image, including any additional frames.');
 }
 
-export async function* wordPages(source: Source): AsyncGenerator<Row> {
+async function nativeWord(source: Source) {
   // A distinct profile is not a security boundary. Do not retry unsandboxed when
   // the host disallows unprivileged user namespaces or lacks bubblewrap.
   if (process.platform !== 'linux') throw new Blocked('Isolated Word pagination requires the Linux evidence worker.');
@@ -99,5 +100,48 @@ export async function* wordPages(source: Source): AsyncGenerator<Row> {
   await command(source.dir, 'bwrap', args, 100);
   const result = join(workspace, 'input.pdf');
   check((await lstat(result).catch(() => undefined))?.isFile(), 'Word conversion did not produce a regular file.');
-  yield* pdf(source, result, 'docx');
+  return result;
+}
+
+// Loading the WASM engine has a substantial transient memory cost. Never run
+// multiple copies at once in this worker, including across simultaneous ZIPs.
+let renderQueue = Promise.resolve();
+async function portableWord(source: Source, staticDocument: boolean) {
+  check(staticDocument, 'Only static Word documents support portable rendering.');
+  const previous = renderQueue;
+  let release!: () => void;
+  renderQueue = new Promise<void>(resolve => { release = resolve; });
+  await previous;
+  try {
+    check((await lstat(source.file)).size <= 32 * MiB, 'Word file exceeds portable rendering limit.');
+    if (process.platform === 'linux')
+      check(process.availableMemory() >= 1792 * MiB, 'Insufficient free memory for portable Word rendering.');
+    const workspace = join(await realpath(source.dir), 'portable');
+    await mkdir(workspace, { mode: 0o700 });
+    const output = join(workspace, 'render.pdf');
+    const worker = fileURLToPath(new URL('./word-render.mjs', import.meta.url));
+    const engine = fileURLToPath(new URL('../', import.meta.resolve('@matbee/libreoffice-converter')));
+    const schema = fileURLToPath(new URL('./', import.meta.resolve('zod')));
+    const args = ['--permission', '--allow-worker', '--max-old-space-size=256', '--disable-wasm-trap-handler',
+      ...[worker, engine, schema, workspace, source.file].map(path => '--allow-fs-read=' + path),
+      '--allow-fs-write=' + output, worker, source.file, output];
+    await command(workspace, process.execPath, args, 60);
+    check((await lstat(output)).isFile(), 'No portable Word rendering.');
+    return output;
+  } finally { release(); }
+}
+
+export async function* wordPages(source: Source, mode: string | undefined, staticDocument: boolean): AsyncGenerator<Row> {
+  if (mode === 'text') return;
+  let file: string;
+  if (process.platform === 'linux' && mode !== 'wasm') {
+    try { file = await nativeWord(source); }
+    catch (error) {
+      console.warn('Using portable Word renderer.', reason(error));
+      file = await portableWord(source, staticDocument);
+    }
+  } else file = await portableWord(source, staticDocument);
+  // These are physical pages in this PDF layout. A desktop copy of Word can
+  // reflow the source differently, especially when substituting fonts.
+  yield* pdf({ ...source, path: source.path + ' (Teya PDF layout)' }, file, 'docx');
 }

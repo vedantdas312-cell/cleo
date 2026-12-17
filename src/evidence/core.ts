@@ -39,7 +39,10 @@ export async function spool(input: AsyncIterable<Uint8Array>, file: string, limi
 // Never pass application credentials, a shell command, or client filenames to a parser.
 export async function command(dir: string, tool: string, args: string[], seconds = 40, outputLimit = MiB) {
   const linux = process.platform === 'linux';
-  const limits = ['--as=1610612736', '--fsize=268435456', '--core=0', '--cpu=' + seconds, '--'];
+  // V8 reserves virtual address ranges for WebAssembly and worker isolates.
+  // Keep the smaller native tool limit, even for native LibreOffice.
+  const addressSpace = tool === process.execPath ? 12 * 1024 * MiB : 1536 * MiB;
+  const limits = ['--as=' + addressSpace, '--fsize=268435456', '--core=0', '--cpu=' + seconds, '--'];
   const child = spawn(linux ? 'prlimit' : tool, linux ? [...limits, tool, ...args] : args, {
     cwd: dir, detached: true, stdio: ['ignore', 'pipe', 'pipe'],
     env: { PATH: '/usr/local/bin:/usr/bin:/bin:/opt/homebrew/bin', LANG: 'C.UTF-8',

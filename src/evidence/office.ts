@@ -44,7 +44,7 @@ const wordNamespaces = new Set([
 
 // Deleted and moved-away runs belong only in the revision record, never in the
 // current wording. Traverse in document order, including paragraphs in tables.
-function* wordText(node: Element, ns: string, gaps: Set<string>): Generator<string> {
+function* wordText(node: Element, ns: string, gaps: Set<string>, markPages = false): Generator<string> {
   const name = node.localName ?? '';
   if (/^(drawing|pict|object|altChunk|subDoc|AlternateContent|sym|oMath|control|contentPart)$/.test(name))
     gaps.add('Embedded, visual or alternate Word content needs inspection.');
@@ -52,7 +52,9 @@ function* wordText(node: Element, ns: string, gaps: Set<string>): Generator<stri
     if (name === 'del' || name === 'moveFrom' || name === 'delText') return;
     // Page fields are layout instructions, not missing document wording.
     if (name === 'instrText' && /^\s*(PAGE|NUMPAGES|SECTIONPAGES)(?:\s+\\\*\s+\w+)*\s*$/i.test(node.textContent ?? '')) return;
+    if (markPages && name === 'lastRenderedPageBreak') yield '\f';
     if (name === 't') {
+      check(!node.textContent?.includes('\f'), 'Invalid Word text control character.');
       check(!Array.from(node.childNodes).some(child => child.nodeType === 1), 'Malformed Word text run.');
       yield node.textContent ?? '';
       return;
@@ -64,7 +66,7 @@ function* wordText(node: Element, ns: string, gaps: Set<string>): Generator<stri
     if (/^(vanish|webHidden|dataBinding|ffData)$/.test(name)) gaps.add('Hidden or dynamic Word content needs inspection.');
   }
   for (let child = node.firstChild; child; child = child.nextSibling) {
-    if (child.nodeType === 1) yield* wordText(child as Element, ns, gaps);
+    if (child.nodeType === 1) yield* wordText(child as Element, ns, gaps, markPages);
     else if ((child.nodeType === 3 || child.nodeType === 4) && child.textContent?.trim())
       gaps.add('Unsupported Word text or field instructions need inspection.');
   }
@@ -72,6 +74,30 @@ function* wordText(node: Element, ns: string, gaps: Set<string>): Generator<stri
     if (name === 'p' || name === 'tr') yield '\n';
     if (name === 'tc') yield '\t';
   }
+}
+
+// Saved boundaries describe the last layout, not necessarily today's display.
+// Require a complete set, cross-check the count, and decline ambiguous layouts
+// (including continuous section breaks, which Word can mark as page breaks).
+function savedLayout(parts: Parts, body: Element, ns: string, text: string) {
+  if (!text.includes('\f') || !parts.has('docProps/app.xml')) return;
+  const pages = text.split('\f');
+  if (pages.length > 5000 || pages.some(page => !page.trim())) return;
+  const nodes = Array.from(body.getElementsByTagNameNS(ns, '*'));
+  const breaks = nodes.filter(n => n.localName === 'lastRenderedPageBreak');
+  if (breaks.length !== pages.length - 1 || breaks.some(n => (n.parentNode as Element)?.localName !== 'r') ||
+      nodes.some(n => /^(ins|del|moveFrom|moveTo|pageBreakBefore|pgNumType|txbxContent)$/.test(n.localName ?? '') ||
+        (n.localName === 'sectPr' && n.parentNode !== body) ||
+        (n.localName === 'br' && n.getAttributeNS(ns, 'type') === 'page'))) return;
+  try {
+    const props = parse(parts, 'docProps/app.xml');
+    const counts = elements(props, 'Pages');
+    const root = props.documentElement;
+    if (root?.localName === 'Properties' && root.namespaceURI === 'http://schemas.openxmlformats.org/officeDocument/2006/extended-properties' &&
+        counts.length === 1 && counts[0].namespaceURI === root.namespaceURI &&
+        counts[0].parentNode === root && counts[0].textContent?.trim() === String(pages.length))
+      return pages;
+  } catch { /* Optional metadata cannot establish page locations. Use the renderer. */ }
 }
 
 function* changes(doc: Document, key: string) {
@@ -83,7 +109,7 @@ function* changes(doc: Document, key: string) {
   }
 }
 
-async function* word(source: Source, parts: Parts): AsyncGenerator<Row> {
+async function* word(source: Source, parts: Parts, mode?: string): AsyncGenerator<Row> {
   const doc = parse(parts, 'word/document.xml');
   const root = doc.documentElement;
   const ns = root?.namespaceURI;
@@ -125,7 +151,7 @@ async function* word(source: Source, parts: Parts): AsyncGenerator<Row> {
     const extra = { ...source, path: source.path + '::' + key };
     let unit = 0;
     for (const text of chunksOf(Array.from(wordText(story, ns, gaps)).join(''), 5000))
-      if (text.trim()) yield row(extra, ++unit, 'word-text', text);
+      if (text.trim()) yield row(extra, ++unit, 'word-note', text);
   }
   for (const ref of ['footnote','endnote','comment']) {
     for (const node of Array.from(doc.getElementsByTagNameNS(ns, ref + 'Reference')))
@@ -149,26 +175,43 @@ async function* word(source: Source, parts: Parts): AsyncGenerator<Row> {
     }
   }
 
-  let pages = 0, incomplete = false;
-  try {
-    for await (const result of wordPages(source)) {
-      pages = result.page;
-      incomplete ||= !!result.blocked || !result.text.trim();
-      yield result;
+  const bodyGaps = new Set<string>();
+  const marked = Array.from(wordText(bodies[0], ns, bodyGaps, true)).join('');
+  for (const gap of bodyGaps) gaps.add(gap);
+  const saved = !gaps.size && savedLayout(parts, bodies[0], ns, marked);
+  if (saved) {
+    const layout = { ...source, path: source.path + ' (saved Word layout)' };
+    for (const [index, text] of saved.entries()) yield row(layout, index + 1, 'docx', text);
+  } else {
+    let pages = 0, incomplete = false;
+    const bodyText = marked.replaceAll('\f', '');
+    const wording = bodyText.normalize('NFKC').replace(/\s/g, '');
+    let matched = 0;
+    try {
+      for await (const result of wordPages(source, mode, !gaps.size)) {
+        // Ignore extra characters from repeated headers, list labels and footers.
+        // Keep native XML text as well if the rendered pages omit original wording.
+        for (const char of result.text.normalize('NFKC')) {
+          if (matched < wording.length && wording.codePointAt(matched) === char.codePointAt(0)) matched += char.length;
+        }
+        pages = result.page;
+        incomplete ||= !!result.blocked || !result.text.trim();
+        yield result;
+      }
+    } catch (error) {
+      // No renderer is required for verified static text. A failure midway through
+      // real pages is different: preserve the pages and report the interruption.
+      if (process.platform === 'linux') console.warn('Using Word text units.', reason(error));
+      if (pages) gaps.add('Word pagination interrupted. ' + reason(error));
+      incomplete = true;
     }
-  } catch (error) {
-    // No renderer is required for verified static text. A failure midway through
-    // real pages is different: preserve the pages and report the interruption.
-    if (process.platform === 'linux') console.warn('Using Word text units.', reason(error));
-    if (pages) gaps.add('Word pagination interrupted. ' + reason(error));
-    incomplete = true;
-  }
-  if (!pages || incomplete) {
-    const fallback = pages ? { ...source, path: source.path + '::unpaginated' } : source;
-    let unit = 0;
-    for (const text of chunksOf(Array.from(wordText(bodies[0], ns, gaps)).join(''), 5000))
-      if (text.trim()) yield row(fallback, ++unit, 'word-text', text);
-    if (!unit) gaps.add('No readable Word body text. Inspect the original.');
+    if (!pages || incomplete || matched !== wording.length) {
+      const fallback = pages ? { ...source, path: source.path + '::unpaginated' } : source;
+      let unit = 0;
+      for (const text of chunksOf(bodyText, 5000))
+        if (text.trim()) yield row(fallback, ++unit, 'word-text', text);
+      if (!unit) gaps.add('No readable Word body text. Inspect the original.');
+    }
   }
   let issue = 0;
   for (const gap of gaps) yield row({ ...source, path: source.path + '::coverage' }, ++issue, 'word-coverage', '', gap);
@@ -246,8 +289,8 @@ function* spreadsheet(source: Source, parts: Parts): Generator<Row> {
     yield row(source, ++page, 'spreadsheet', '', 'External data or unreferenced worksheets require inspection.');
 }
 
-export async function* office(source: Source, budget: Budget, wordFile: boolean): AsyncGenerator<Row> {
+export async function* office(source: Source, budget: Budget, wordFile: boolean, mode?: string): AsyncGenerator<Row> {
   const parts = await officeParts(source.file, budget);
-  if (wordFile) yield* word(source, parts);
+  if (wordFile) yield* word(source, parts, mode);
   else yield* spreadsheet(source, parts);
 }
