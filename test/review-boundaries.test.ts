@@ -138,6 +138,13 @@ test('verified channel identity scopes review tools and source references across
   const file=randomUUID(), page=randomUUID();
   await db.pool.query("INSERT INTO cr_files(id,matter,receipt,digest) VALUES($1,$2,'{}','example')",[file,first.id]);
   await db.pool.query("INSERT INTO cr_pages(id,file_id,path,page,kind,content) VALUES($1,$2,'Offer',1,'pdf','Distinctive passage')",[page,file]);
+  const progress=await (await signed('/tools/review_status',{...viaWorker,input:{matter_id:first.id}})).json();
+  assert.match(progress.web_url,/^https:\/\/pages\.teyalaw\.com\/cards\/[\w-]{43}$/);
+  assert.equal(progress.unlock_code,undefined);
+  assert.match(progress.delivery_instruction,/progress snapshot now/);
+  const html=await (await fetch(base+new URL(progress.web_url).pathname)).text();
+  assert.match(html,/0 of 1 sections reviewed/);
+  assert.doesNotMatch(html,/Distinctive passage|First offer/);
   const request=async(phone:string, action:string, id:string, line:string=identity.line, webhook:string=key)=>{
     const context={agentId:identity.agentId, phone,channel:{
       provider:'photon',channel:'imessage',isDirect:true,userId:phone,teamId:line,
