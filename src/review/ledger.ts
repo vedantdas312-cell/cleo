@@ -141,6 +141,36 @@ export class Ledger {
     };
     return db?record(db):this.tx(record);
   }
+  // The old extractor committed unreadable Word placeholders as a successful
+  // extraction. Re-uploading identical bytes cannot dislodge those digest keys.
+  // Only an explicit upload check may retry an entirely stalled batch, once.
+  async retryWordBatch(owner:string,id:string) {
+    return this.tx(async q=>{
+      const m=await this.owned(owner,id,q,true);
+      if(!m.sealed)return 0;
+      const {rows:[batch]}=await q.query(`SELECT
+        EXISTS(SELECT FROM cr_pages p JOIN cr_files f ON f.id=p.file_id WHERE f.matter=$1
+          AND p.kind='docx-xml' AND p.blocked LIKE 'Word pagination incomplete.%') AS legacy,
+        EXISTS(SELECT FROM cr_jobs WHERE matter=$1 AND
+          (kind<>'extract' OR state NOT IN ('done','blocked') OR revision<>0)) AS started,
+        EXISTS(SELECT FROM cr_pages p JOIN cr_files f ON f.id=p.file_id WHERE f.matter=$1
+          AND (p.note IS NOT NULL OR p.blocked IS NULL OR p.blocked NOT LIKE 'Word pagination incomplete.%'
+            OR p.kind NOT IN ('docx','docx-xml'))) AS other,
+        EXISTS(SELECT FROM cr_files f WHERE f.matter=$1 AND NOT EXISTS(
+          SELECT FROM intake_rooms r JOIN intake_receipts i ON i.room=r.id
+          WHERE r.matter=$1::uuid::text AND r.owner=$2 AND r.client_email IS NOT NULL
+            AND i.id::text=f.receipt->>'driveId' AND i.stage='received' AND i.sha256=f.digest)) AS missing`,[id,owner]);
+      if(!batch.legacy||batch.started||batch.other||batch.missing)return 0;
+      // Preserve source receipts, originals and budget history. Every file still
+      // goes through the normal version, digest, antivirus and budget checks.
+      await q.query('DELETE FROM cr_pages p USING cr_files f WHERE f.matter=$1 AND p.file_id=f.id',[id]);
+      await q.query('UPDATE cr_files SET processed=false WHERE matter=$1',[id]);
+      const retried=await q.query(`UPDATE cr_jobs SET state='pending',attempts=0,due=now(),result=NULL,lease=NULL,until_at=NULL
+        WHERE matter=$1 AND kind='extract' AND state IN ('done','blocked')`,[id]);
+      await this.advance(q,m);
+      return retried.rowCount??0;
+    });
+  }
   async finish(owner:string,id:string,answer?:string,event?:string,db?:PoolClient) {
     const seal=async(q:PoolClient)=>{
       const m=await this.owned(owner,id,q,true);

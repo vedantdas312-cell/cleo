@@ -100,7 +100,9 @@ export async function prepareNotice(ledger:Ledger,job:Job,m:Matter,svc:Outreach)
       'Send only a private text. Do not call or send audio. ';
     const visual=job.ref==='reviewed'&&await q.query(`SELECT FROM cr_jobs WHERE matter=$1 AND revision=$2
       AND state='done' AND kind='verify' AND result->'verified'='true'::jsonb LIMIT 1`,[current.id,current.revision]);
-    const prompt=visual&&visual.rowCount?
+    const prompt=job.ref==='coverage'?
+      ' Also call review_status for matter '+current.id+' and present its progress snapshot to this same thread now. Send a returned web_url separately in text. Never speak links or IDs.':
+      visual&&visual.rowCount?
       ' Also call review_findings for matter '+current.id+' now. If a walkthrough is returned, present it and send unlock_code separately as private text. Never speak the code or read IDs aloud.':'';
     const channelInstruction=prompt&&medium==='text'?'Send a private text. Do not call or send audio. ':instruction;
     const delivery=await svc.notify(m.owner,channelInstruction+notice.message+prompt);

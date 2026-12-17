@@ -85,6 +85,7 @@ test('private review, replay, worker recovery, late amendment, verification and 
   assert.equal(initial.reviewed,41);
   assert.ok(initial.verified>0);
   assert.equal(notices.length,2);
+  assert.ok(notices.some(msg=>msg.includes('review_status for matter '+m.id)&&msg.includes('progress snapshot')));
   assert.equal(memory.size,12);
   const room=randomUUID();
   await pool.query('INSERT INTO intake_rooms(id,owner,matter,folder) VALUES($1,$2,$3,$4)',[room,owner,m.id,'test-folder']);
@@ -161,4 +162,43 @@ test('failed streams purge staging and malformed citations remain visible withou
     assert.deepEqual(row.result.sources,[]);
   }
   assert.equal((await pool.query("SELECT * FROM cr_jobs WHERE kind='report' AND state='done'")).rowCount,1);
+});
+
+test('a same-folder check recovers an untouched legacy Word batch once and rescans the bytes',
+  {skip:!database},async t=>{
+  const ns='legacy_'+randomUUID().replaceAll('-','');
+  const pool=new Pool({connectionString:database,options:'-c search_path='+ns});
+  await pool.query('CREATE SCHEMA '+ns);
+  t.after(async()=>{await pool.query('DROP SCHEMA '+ns+' CASCADE');await pool.end();});
+  const db=new Ledger(pool);
+  await pool.query(intakeSchema);
+  await pool.query(schema);
+  const owner='founder',m=await db.create(owner,'Read my Word files','req',false),room=randomUUID();
+  await pool.query(`INSERT INTO intake_rooms(id,owner,matter,folder,client_email) VALUES($1,$2,$3,'folder','test@example.com')`,[room,owner,m.id]);
+  for(const name of ['batch.zip','one.docx']){
+    const driveId=randomUUID(),sha256=(name==='one.docx'?'a':'b').repeat(64),mime='application/zip';
+    await pool.query(`INSERT INTO intake_receipts(id,room,name,mime,size,stage,sha256) VALUES($1,$2,$3,$4,20,'received',$5)`,[driveId,room,name,mime,sha256]);
+    await db.receipt(owner,m.id,{name,driveId,sha256,size:20,mime});
+  }
+  await db.finish(owner,m.id);
+  await pool.query(`UPDATE cr_files SET processed=true WHERE receipt->>'name'='batch.zip'`);
+  await pool.query(`UPDATE cr_jobs j SET attempts=3,state=CASE WHEN f.processed THEN 'done' ELSE 'blocked' END FROM cr_files f WHERE j.ref=f.id::text`);
+  await pool.query(`INSERT INTO cr_pages(id,file_id,path,page,kind,content,blocked)
+    SELECT gen_random_uuid(),id,'batch.zip!/one.docx::unpaginated',1,'docx-xml','old','Word pagination incomplete. sandbox unavailable' FROM cr_files WHERE processed`);
+  await assert.rejects(db.retryWordBatch('wrong',m.id));
+  await pool.query("UPDATE intake_receipts SET stage='missing'");
+  assert.equal(await db.retryWordBatch(owner,m.id),0);
+  await pool.query("UPDATE intake_receipts SET stage='received'");
+  await pool.query("UPDATE cr_pages SET blocked=NULL");
+  assert.equal(await db.retryWordBatch(owner,m.id),0);
+  await pool.query("UPDATE cr_pages SET blocked='Word pagination incomplete. sandbox unavailable'");
+  const review=Object.assign(Object.create(Review.prototype) as Review,{db,intake:{refresh:async()=>({files:2,added:0})}});
+  const check=async()=>await review.tool(owner,'review_uploads',{matter_id:m.id}) as {retried:number};
+  const attempts=await Promise.all([check(),check()]);
+  assert.deepEqual(attempts.map(r=>r.retried).sort(),[0,2]);
+  assert.equal((await pool.query('SELECT FROM cr_pages')).rowCount,0);
+  assert.equal((await pool.query("SELECT FROM cr_jobs WHERE kind='extract' AND state='pending' AND attempts=0")).rowCount,2);
+  assert.equal((await pool.query('SELECT FROM cr_receipts')).rowCount,2);
+  assert.equal((await review.status(owner,m.id)).state,'extracting');
+  assert.equal((await db.owned(owner,m.id)).updates,false);
 });

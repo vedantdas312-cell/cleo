@@ -100,7 +100,8 @@ export class Review {
     return this.db.tx(async q=>{
       const m=await this.db.owned(owner,id,q,true);
       const {rows:[s]}=await q.query(`SELECT count(DISTINCT f.id)::int files,count(DISTINCT f.id) FILTER(WHERE f.processed)::int extracted,
-          count(p.id)::int units,count(p.note)::int reviewed,count(p.blocked)::int unreadable
+          count(p.id)::int units,count(p.note)::int reviewed,count(p.blocked)::int unreadable,
+          count(DISTINCT f.id) FILTER(WHERE p.kind='word-text')::int word_text_files
           FROM cr_files f LEFT JOIN cr_pages p ON p.file_id=f.id WHERE f.matter=$1`,[id]);
       const {rows:[t]}=await q.query(`SELECT count(*) FILTER(WHERE state='blocked' AND kind NOT IN ('memory','handoff','notice'))::int AS blocked,
         count(*) FILTER(WHERE state='done' AND kind='verify')::int checked,
@@ -125,7 +126,7 @@ export class Review {
       const state=sync?.sync_failed?'Drive refresh failed':t.budget_paused?'work paused for budget review':t.blocked||s.unreadable||pendingUploads.length?'needs attention':!m.sealed?'awaiting upload confirmation':
         t.ready?(questions.length||t.checked>t.verified||!t.checked?'needs human review':'preliminary review ready'):
         t.delayed?'delayed':s.extracted<s.files?'extracting':s.reviewed<s.units?'reviewing':'cross-checking';
-      return {state,driveChecked:sync?.synced,revision:m.revision,lastUpdate:now.changed,updates:m.updates,voice_notes:m.voice_notes,call_once:m.call_once,quiet:m.quiet,voiceAvailable:this.voice,callAvailable:this.call,...s,...t,
+      return {state,...(s.word_text_files?{word_text:'Word text is available by numbered unit. Cite clause and unit instead of guessing physical page numbers. Do not request PDFs just for pagination.'}:{}),driveChecked:sync?.synced,revision:m.revision,lastUpdate:now.changed,updates:m.updates,voice_notes:m.voice_notes,call_once:m.call_once,quiet:m.quiet,voiceAvailable:this.voice,callAvailable:this.call,...s,...t,
         pendingUploads,ready:state==='preliminary review ready',issues,questions:questions.map(q=>q.question)};
     });
   }
@@ -160,7 +161,8 @@ export class Review {
     }
     if(action==='review_uploads'){
       const sync=await this.intake.refresh(owner,id,true);
-      return {...sync,progress:await this.status(owner,id)};
+      const retried=sync.files&&!sync.added?await db.retryWordBatch(owner,id):0;
+      return {...sync,retried,progress:await this.status(owner,id)};
     }
     if(action==='review_answer'){
       await db.finish(owner,id,field(i.answer),field(i.request_id));
@@ -215,7 +217,7 @@ export class Review {
     }
     if(action==='review_findings'){
       const {rows}=await db.pool.query(`SELECT j.id,j.result-'visualEvidence' AS result,
-        (SELECT jsonb_agg(jsonb_build_object('id',p.id,'document',p.path,'page',p.page,'digest',f.digest))
+        (SELECT jsonb_agg(jsonb_build_object('id',p.id,'document',p.path,'kind',p.kind,'page',p.page,'digest',f.digest))
         FROM cr_pages p JOIN cr_files f ON f.id=p.file_id WHERE f.matter=j.matter AND EXISTS
         (SELECT FROM jsonb_array_elements(j.result->'sources') s WHERE s->>'pageId'=p.id::text)) AS references
         FROM cr_jobs j JOIN cr_matters m ON m.id=j.matter AND m.revision=j.revision

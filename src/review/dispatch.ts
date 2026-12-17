@@ -13,12 +13,14 @@ export class Dispatch {
   fetchImpl:typeof fetch;
   timer?:NodeJS.Timeout;
   readonly maritime:boolean;
+  readonly singleScanner:boolean;
   busy=false;
   policy:ReturnType<typeof budgetPolicy>;
   constructor(pool:Pool,runner:Runner,env:NodeJS.ProcessEnv,fetchImpl=fetch) {
     this.policy=budgetPolicy(env.CLEO_REVIEW_BUDGET_MICROS);
     this.pool=pool;this.runner=runner;this.fetchImpl=fetchImpl;
     this.maritime=env.CLEO_REVIEW_EXECUTOR==='maritime';
+    this.singleScanner=env.INTAKE_SCAN_MODE==='clamav';
     this.key=env.TRIGGER_SECRET_KEY||'';
     this.secret=env.CLEO_TASK_SECRET||'';
     if (!this.maritime&&(!this.key||this.secret.length<32)) throw Error('Review task credentials required.');
@@ -50,12 +52,20 @@ export class Dispatch {
         }
         const n=await db.query("SELECT count(*)::int AS used FROM cr_jobs WHERE state IN ('pending','running') AND until_at>=now()");
         const available=Math.max(0,3-n.rows[0].used);
-        const picked=await db.query(`WITH pick AS (
+        // The local ClamAV worker accepts one scan. Do not spend attempts or
+        // reserve budget for the rest of a batch while that slot is occupied.
+        const picked=await db.query(`WITH next_scan AS (
+          SELECT id FROM cr_jobs WHERE kind='extract' AND revision=0 AND due<=now()
+            AND (state='pending' OR ($2::boolean AND state='budget')) AND (until_at IS NULL OR until_at<now())
+            AND NOT EXISTS (SELECT FROM cr_jobs WHERE kind='extract' AND state IN ('pending','running') AND until_at>=now())
+          ORDER BY created,id LIMIT 1
+        ), pick AS (
         SELECT id FROM cr_jobs j WHERE EXISTS (SELECT FROM cr_matters m WHERE m.id=j.matter AND j.revision IN (0,m.revision)) AND (state='pending' OR ($2::boolean AND state='budget')) AND due<=now() AND (until_at IS NULL OR until_at<now())
+        AND (NOT $3::boolean OR kind<>'extract' OR id=(SELECT id FROM next_scan))
         ORDER BY CASE WHEN kind='notice' THEN 0 WHEN kind='memory' THEN 2 ELSE 1 END,created,id
         LIMIT $1 FOR UPDATE SKIP LOCKED)
         UPDATE cr_jobs SET state='pending',until_at=now()+interval '5 minutes', lease=gen_random_uuid()
-        FROM pick WHERE cr_jobs.id=pick.id RETURNING cr_jobs.id,lease,kind,matter`,[available,!!this.policy]);
+        FROM pick WHERE cr_jobs.id=pick.id RETURNING cr_jobs.id,lease,kind,matter`,[available,!!this.policy,this.singleScanner]);
         return {rows:this.policy?await reserve(db,picked.rows,this.policy):picked.rows};
       });
       await Promise.all(rows.map(({id,lease})=>this.schedule(id,lease)));
