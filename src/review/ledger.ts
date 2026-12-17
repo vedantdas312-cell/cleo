@@ -93,9 +93,9 @@ export class Ledger {
     return rows[0];
   }
   async owned(owner:string,id:string,q:Pool|PoolClient=this.pool,lock:boolean|'notice'=false) {
-    if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id)) throw new DocumentError('Invalid matter.');
+    if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id)) throw new DocumentError('Invalid matter. Call review_status without matter_id in this private thread. Do not start another review or send a sign-in.');
     const {rows}=await q.query<Matter>('SELECT * FROM cr_matters WHERE owner=$1 AND id=$2'+(lock==='notice'?' FOR NO KEY UPDATE':lock?' FOR UPDATE':''),[owner,id]);
-    if (!rows[0]) throw new DocumentError('Matter unavailable.');
+    if (!rows[0]) throw new DocumentError('Matter unavailable. Call review_status without matter_id in this private thread. Do not start another review or send a sign-in.');
     return rows[0];
   }
   async enqueue(q:PoolClient,m:Matter,kind:string,ref:string) {
@@ -140,6 +140,26 @@ export class Ledger {
       return true;
     };
     return db?record(db):this.tx(record);
+  }
+  // One extra scheduled selection attempt after the normal three failures.
+  // Keep attempts and reservations intact so repeated requests cannot loop.
+  async retryBlockedReads(owner:string,id:string) {
+    return this.tx(async q=>{
+      const m=await this.owned(owner,id,q,true);
+      if(!m.sealed)return 0;
+      const queued=await q.query(`UPDATE cr_jobs j SET state='pending',due=now(),lease=NULL,until_at=NULL
+        WHERE j.matter=$1 AND j.kind='read' AND j.revision=0 AND j.state='blocked' AND j.attempts=3
+          AND j.result IS NULL AND j.ref<>'' AND NOT EXISTS (
+            SELECT FROM unnest(string_to_array(j.ref,',')) AS item(id) WHERE NOT EXISTS (
+              SELECT FROM cr_pages p JOIN cr_files f ON f.id=p.file_id
+              JOIN intake_rooms r ON r.owner=$2 AND r.matter=f.matter::text
+              JOIN intake_receipts i ON i.room=r.id AND i.id::text=f.receipt->>'driveId'
+              WHERE f.matter=j.matter AND p.id::text=item.id AND p.note IS NULL AND p.blocked IS NULL
+                AND r.client_email IS NOT NULL AND i.stage='received' AND i.sha256=f.digest
+            )
+          )`,[id,owner]);
+      return queued.rowCount??0;
+    });
   }
   // The old extractor committed unreadable Word placeholders as a successful
   // extraction. Re-uploading identical bytes cannot dislodge those digest keys.

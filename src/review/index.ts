@@ -2,6 +2,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { PostgresStore } from '../store.ts';
 import { DocumentError } from '../docx.ts';
 import { Intake } from '../intake/index.ts';
+import { uuid } from '../intake/access.ts';
 import { Investigator } from '../investigation/index.ts';
 import { extractEvidence } from '../evidence/index.ts';
 import { KeikiPrivateMessenger } from '../keiki.mjs';
@@ -152,18 +153,46 @@ export class Review {
         // still has only a checklist. Never infer which matter the client meant.
         await q.query("SELECT pg_advisory_xact_lock(hashtext($1))",['open-review/'+owner]);
         if(i.separate_matter!==true){
-          const active=await q.query(`SELECT 1 FROM cr_matters WHERE owner=$1 AND NOT sealed
-            AND NOT EXISTS(SELECT FROM cr_matters WHERE owner=$1 AND request_id=$2) LIMIT 1`,[owner,request]);
+          // Sealing finishes upload intake. Reading and verification may still be running.
+          const active=await q.query(`SELECT 1 FROM cr_matters m WHERE m.owner=$1
+            AND NOT EXISTS(SELECT FROM cr_matters WHERE owner=$1 AND request_id=$2)
+            AND (NOT m.sealed OR NOT EXISTS(SELECT FROM cr_jobs j WHERE j.matter=m.id
+              AND j.revision=m.revision AND j.kind='report' AND j.ref='preliminary' AND j.state='done'))
+            LIMIT 1`,[owner,request]);
           if(active.rowCount)return;
         }
         return db.create(owner,field(i.objective),request,true,anchor,q);
       });
-      if(!m)return {status:'confirm_matter',instruction:'A review is open. For access call review_invitation with the original verified matter_id only. If unclear, ask which review. Only use separate_matter for an explicitly different review.'};
+      if(!m)return {status:'confirm_matter',instruction:'A review is open. Call review_status without matter_id to recover the existing review. Never use separate_matter for an upload, retry or status request.'};
       // A retry with the original request ID must not take a client back to the checklist.
       const prior=await db.pool.query(`SELECT 1 FROM drive_decisions WHERE owner=$1 AND matter=$2 AND kind='drive'
         UNION ALL SELECT 1 FROM intake_rooms WHERE owner=$1 AND matter=$2 AND client_email IS NOT NULL LIMIT 1`,[owner,m.id]);
       if(prior.rowCount)return driveInvitation(db,this.intake,m);
       return {matter_id:m.id,instruction:'Public checklist only. No uploads, sign-in or code on this card. Ask which Google account the client will use. Call review_invitation with this matter_id and that email. Never request files in chat.'};
+    }
+    const resume=action==='review_uploads'&&i.resume_blocked_reads===true;
+    const lookup=action==='review_status'&&i.matter_id===undefined;
+    if(lookup||resume){
+      const channel=context?.channel as {channel?:string;isDirect?:boolean}|undefined;
+      if(channel?.channel!=='imessage'||channel.isDirect!==true||context?.preflight||context?.approval!==undefined)
+        throw new DocumentError('Use this private iMessage thread.');
+    }
+    if(lookup){
+      // A delegated worker may have only the public checklist or an expired link.
+      // Resolve against the verified sender, never a URL, phone or guessed prefix.
+      const after=i.after===undefined?null:uuid(i.after);
+      const {rows}=await db.pool.query<{matter_id:string;files:number;driveChecked:Date|null}>(`
+        SELECT m.id AS matter_id, (SELECT count(*)::int FROM cr_files f WHERE f.matter=m.id) AS files,
+          r.synced AS "driveChecked"
+        FROM cr_matters m LEFT JOIN intake_rooms r ON r.owner=m.owner AND r.matter=m.id::text
+        WHERE m.owner=$1 AND ($2::uuid IS NULL OR m.id>$2) ORDER BY m.id LIMIT 21`,[owner,after]);
+      if(!after&&!rows.length)return {status:'no_review',instruction:'No review found in this thread. Confirm the request before starting a new review.'};
+      if(after||rows.length!==1)return {status:'confirm_matter',reviews:rows.slice(0,20),
+        ...(rows.length>20?{next_after:rows[19].matter_id}:{}),
+        instruction:rows.length>20?'Continue review_status with after=next_after and no matter_id. Check all pages before matching.':
+          'Match the client’s stated upload or ask which review using file counts. Never guess by date or connection, expose IDs, start over or send a sign-in. Call review_status with the verified matter_id.'};
+      const id=rows[0].matter_id;
+      return {matter_id:id,...await this.status(owner,id)};
     }
     const id=field(i.matter_id);
     const m=await db.owned(owner,id);
@@ -176,7 +205,8 @@ export class Review {
     if(action==='review_uploads'){
       const sync=await this.intake.refresh(owner,id,true);
       const retried=sync.files&&!sync.added?await db.retryWordBatch(owner,id):0;
-      return {...sync,retried,progress:await this.status(owner,id)};
+      const queued_reads=resume&&sync.files&&!retried?await db.retryBlockedReads(owner,id):0;
+      return {matter_id:id,...sync,retried,queued_reads,progress:await this.status(owner,id)};
     }
     if(action==='review_answer'){
       await db.finish(owner,id,field(i.answer),field(i.request_id));
@@ -206,7 +236,7 @@ export class Review {
       }
       return db.setUpdates(owner,id,true,this.voice?i.voice_notes:false,this.call?i.call_once:false,i.quiet,m.revision,m.consent_epoch);
     }
-    if(action==='review_status')return {...await this.status(owner,id),...this.handoff?{handoff:await this.handoff.view(owner,id)}:{}};
+    if(action==='review_status')return {matter_id:id,...await this.status(owner,id),...this.handoff?{handoff:await this.handoff.view(owner,id)}:{}};
     const offset=Number.isSafeInteger(i.offset)&&Number(i.offset)>0?Math.min(Number(i.offset),1000000):0;
     if(action==='review_evidence'){
       const query=field(i.query).slice(0,512);

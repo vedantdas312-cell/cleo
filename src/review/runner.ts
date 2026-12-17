@@ -10,7 +10,7 @@ import { matterNamespace, type Supermemory } from '../supermemory.ts';
 type Unit = {path:string;page:number;text:string;kind:string;blocked?:string};
 type Services = Outreach & {
   extract:(receipt:FileReceipt,owner:string,matterId:string)=>AsyncIterable<Unit>;
-  review:(input:{objective:string;pages:Page[]})=>Promise<Note[]>;
+  review:(input:{objective:string;pages:Page[];selectPassages?:boolean})=>Promise<Note[]>;
   analyze:(input:{objective:string;role:string;notes:Note[];answers:string[]})=>Promise<Finding[]>;
   verify:(input:{objective:string;finding:Finding;pages:Page[]})=>Promise<Finding>;
   memory?: Pick<Supermemory,'add'>;
@@ -96,7 +96,7 @@ export class Runner {
     };
     if(kind==='read'){
       const pages=await source(ref.split(','));
-      const notes=await svc.review({objective:m.objective,pages:pages.map(({id,name,page,kind,text})=>({id,name,page,kind,text}))});
+      const notes=await svc.review({objective:m.objective,selectPassages:job.attempts>1,pages:pages.map(({id,name,page,kind,text})=>({id,name,page,kind,text}))});
       if(notes.length!==pages.length||pages.some(p=>!notes.some(n=>n.pageId===p.id))) throw Error('Incomplete review.');
       return async q=>{
         for(const n of notes) await q.query('UPDATE cr_pages SET note=$2 WHERE id=$1',[n.pageId,n]);

@@ -1,3 +1,4 @@
+import { originalQuote, passages } from './quotes.ts';
 import { calculationInstructions, calculations, workings, shareIssue, type ShareIssue } from './calculations.ts';
 import { specialistInstructions } from './specialists.ts';
 import { choice, list, optionalText, record, request, sentence } from './structured.ts';
@@ -13,6 +14,7 @@ export type Finding = {
 };
 
 const note = record({ pageId: sentence, summary: sentence, quotes: list(sentence), issues: list(sentence) });
+const selection = record({ pageId: sentence, summary: sentence, passageIds: list(sentence), issues: list(sentence) });
 const citation = { pageId: sentence, quote: sentence };
 const sources = list(record(citation));
 const report = record({
@@ -31,11 +33,13 @@ const challenge = record({
   concern: optionalText, question: optionalText,
 });
 
-const reading = `Read every supplied source unit in full. Only rendered pdf or docx (including OCR and mixed) has physical page numbers. For other kinds, especially Word XML, cite unit numbers and clause headings, never infer visual layout. Include tables, footnotes, headers and
+const reading = (select: boolean) => `Read every supplied source unit in full. Only rendered pdf or docx (including OCR and mixed) has physical page numbers. For other kinds, especially Word XML, cite unit numbers and clause headings, never infer visual layout. Include tables, footnotes, headers and
 qualifiers. Return exactly one note per page, in order, copying id to pageId. Summarize
 the document name, page, clause, version/status, parties and operative effect. Never infer
-execution from a date, specimen or recital. Capture all material text as separate exact,
-contiguous quotations from that page's text, including amounts, units, dates, definitions,
+execution from a date, specimen or recital. ${select
+  ? 'Select passageIds from that page’s passages array only. Return each selected id once, never quote text in place of an id. Include all passages covering material text,'
+  : 'Capture all material text as separate exact, contiguous quotations from that page’s text,'}
+including amounts, units, dates, definitions,
 conditions, exceptions, approvals and remedies. Include at least one identifying passage
 even for a page with no finding. List issues, alternative interpretations, missing evidence,
 cross-references, cut-off clauses, omissions and unclear text. Use [] if none.
@@ -74,15 +78,15 @@ function pageIndex(pages: Page[]): Map<string, string> {
   return index;
 }
 
-// A page permits an exact substring. A specialist must cite one complete excerpt
-// selected by the page reader, so qualifiers cannot be dropped between stages.
-function grounded(refs: Finding['sources'], index: ReadonlyMap<string, string | string[]>): boolean {
-  return refs.length > 0 && refs.every(({ pageId, quote }) =>
-    typeof quote === 'string' && quote.trim() && index.get(pageId)?.includes(quote));
+function resolveSources(refs: Finding['sources'], index: ReadonlyMap<string, string | string[]>) {
+  return refs.flatMap(({ pageId, quote }) => {
+    const original = originalQuote(index.get(pageId), quote);
+    return original ? [{ pageId, quote: original }] : [];
+  });
 }
 
-function checkSources(refs: Finding['sources'], index: ReadonlyMap<string, string | string[]>): void {
-  if (!grounded(refs, index)) throw new Error('Missing or unsupported investigation citation.');
+function unsupported(): never {
+  throw new Error('Missing or unsupported investigation citation.');
 }
 
 function withCalculations(item: { calculations: ReturnType<typeof calculations.parse>; sources: Finding['sources'] }) {
@@ -102,20 +106,36 @@ export class Investigator {
     this.fetchImpl = fetchImpl;
   }
 
-  async review(input: { objective: string; pages: Page[] }): Promise<Note[]> {
+  async review(input: { objective: string; pages: Page[]; selectPassages?: boolean }): Promise<Note[]> {
     const { objective, pages } = input;
     if (!pages.length) return [];
     const index = pageIndex(pages);
-    const { notes } = await request(this.fetchImpl, this.#apiKey, this.model, 'page_review',
-      record({ notes: list(note) }), reading, { objective, pages });
+    let notes: Note[];
+    if (input.selectPassages) {
+      const units = pages.map(({ text, ...page }, i) => ({ ...page, passages: passages(text, i) }));
+      const lookup = new Map(units.map(page => [page.id, new Map(page.passages.map(p => [p.id, p.text]))]));
+      const result = await request(this.fetchImpl, this.#apiKey, this.model, 'page_selection',
+        record({ notes: list(selection) }), reading(true), { objective, pages: units });
+      notes = result.notes.map(({ passageIds, ...item }) => {
+        const choices = lookup.get(item.pageId);
+        if (!choices || !passageIds.length || passageIds.some(id => !choices.has(id))) unsupported();
+        const selected = new Set(passageIds);
+        const quotes = [...choices].filter(([id]) => selected.has(id)).map(([, text]) => text.trim());
+        return { ...item, quotes };
+      });
+    } else {
+      const result = await request(this.fetchImpl, this.#apiKey, this.model, 'page_review',
+        record({ notes: list(note) }), reading(false), { objective, pages });
+      notes = result.notes;
+    }
     const byId = new Map(notes.map(item => [item.pageId, item]));
     if (notes.length !== pages.length || pages.some(page => !byId.has(page.id))) {
       throw new Error('Incomplete investigation page coverage.');
     }
     return pages.map(page => {
       const item = byId.get(page.id)!;
-      checkSources(item.quotes.map(quote => ({ pageId: item.pageId, quote })), index);
-      return item;
+      if (!item.quotes.length) unsupported();
+      return { ...item, quotes: item.quotes.map(quote => originalQuote(index.get(item.pageId), quote) ?? unsupported()) };
     });
   }
 
@@ -130,12 +150,14 @@ export class Investigator {
     const { findings } = await request(this.fetchImpl, this.#apiKey, this.verifier, 'specialist_findings',
       record({ findings: list(report) }), instructions + '\n' + calculationInstructions, { objective, notes, answers });
     return findings.map(item => {
-      if(!grounded(item.sources,index))return {
+      const resolved = resolveSources(item.sources, index);
+      if (!resolved.length || resolved.length !== item.sources.length) return {
         title:'Unconfirmed '+role+' issue',priority:'high' as const,verified:false,sources:[],
         consequence:'A candidate finding could not be tied to the supplied passages.',
         counterpoint:'The proposed source was missing or inaccurate.',
         action:'Have counsel check the original documents before drawing a conclusion.'
       };
+      item.sources = resolved;
       const { calculations, question, ...finding } = item;
       return {
         ...finding, consequence: finding.consequence + withCalculations({ calculations, sources: item.sources }),
@@ -154,25 +176,29 @@ export class Investigator {
     delete candidate.checkedScenarios;
     delete candidate.checkedEffect;
     const index = pageIndex(pages);
-    if (!grounded(candidate.sources, index)) {
+    const resolved = resolveSources(candidate.sources, index);
+    if (!resolved.length || resolved.length !== candidate.sources.length) {
       return {
-        ...candidate, verified: false, sources: candidate.sources.filter(source => grounded([source], index)),
+        ...candidate, verified: false, sources: resolved,
         counterpoint: candidate.counterpoint + '\nSource check failed. A required passage could not be located.',
       };
     }
 
+    candidate.sources = resolved;
     // No title, question, proposed quotes, reviewer notes or conversation history in this pass.
     const blind = await request(this.fetchImpl, this.#apiKey, this.verifier, 'independent_reading',
       blindReview, independent + '\n' + calculationInstructions, { objective, pages });
     const observations = blind.observations.map(item => {
-      checkSources(item.sources, index);
+      const refs = resolveSources(item.sources, index);
+      if (!refs.length || refs.length !== item.sources.length) unsupported();
+      item.sources = refs;
       return { conclusion: item.conclusion + withCalculations(item), limitation: item.limitation, sources: item.sources };
     });
     const corroboration = observations.flatMap(item => item.sources);
     const result = await request(this.fetchImpl, this.#apiKey, this.verifier, 'challenge_finding',
       challenge, reconcile, { objective, pages, observations, gaps: blind.gaps, candidate });
     if (result.citations.length !== candidate.sources.length || result.citations.some((item, i) =>
-      item.pageId !== candidate.sources[i].pageId || item.quote !== candidate.sources[i].quote)) {
+      item.pageId !== candidate.sources[i].pageId || !originalQuote([candidate.sources[i].quote], item.quote))) {
       throw new Error('Incomplete investigation citation check.');
     }
     const corroborates=(ref:Finding['sources'][number],source:Finding['sources'][number])=>

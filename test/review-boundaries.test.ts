@@ -109,6 +109,22 @@ test('verified channel identity scopes review tools and source references across
   const native=await opened.json();
   assert.equal(native.presentation.url,'https://test.invalid/cards/upload');
   assert.equal(native.web_url,'https://pages.teyalaw.com/cards/upload');
+  // A worker can lose the matter ID between a successful upload and a follow-up.
+  // Sealed means intake finished, not that a report has been delivered.
+  await db.pool.query("UPDATE cr_matters SET sealed=true,revision=1 WHERE id=$1",[native.matter_id]);
+  await db.pool.query("INSERT INTO cr_files(id,matter,receipt,digest) VALUES(gen_random_uuid(),$1,'{}','existing')",[native.matter_id]);
+  const wrong=await signed('/tools/review_uploads',{...viaWorker,input:{matter_id:'https://pages.teyalaw.com/approve#expired'}});
+  assert.equal(wrong.status,422);
+  assert.match((await wrong.json()).error,/review_status without matter_id/);
+  const recover=async(input={})=>(await signed('/tools/review_status',{...viaWorker,input})).json();
+  const recovered=await recover();
+  assert.equal(recovered.matter_id,native.matter_id);
+  assert.equal(recovered.files,1);
+  assert.match(recovered.web_url,/^https:\/\/pages\.teyalaw\.com\/cards\/[\w-]{43}$/);
+  assert.equal(recovered.unlock_code,undefined);
+  await assert.rejects(review.tool(owner,'review_status',{}));
+  await assert.rejects(review.tool(owner,'review_status',{}, {channel:{channel:'imessage',isDirect:false}}));
+  await assert.rejects(review.tool(owner,'review_status',{}, {channel:direct.context.channel,preflight:true}));
   const fresh={objective:'First time',request_id:randomUUID()};
   const duplicate=await (await signed('/tools/open_review',{...viaWorker,input:fresh})).json();
   assert.equal(duplicate.status,'confirm_matter');
@@ -120,6 +136,17 @@ test('verified channel identity scopes review tools and source references across
   const fallback=await browser.json();
   assert.equal(fallback.presentation,undefined);
   assert.equal(fallback.web_url,native.web_url);
+  const outside=await db.create('other-owner','Do not reveal','other-review',false);
+  const matches=await recover({owner:'other-owner',phone:'+12025550124'});
+  assert.equal(matches.status,'confirm_matter');
+  assert.equal(matches.web_url,undefined);
+  assert.equal(matches.matter_id,undefined);
+  assert.deepEqual(matches.reviews.map((r:any)=>[r.matter_id,r.files]).sort(),[[native.matter_id,1],[fallback.matter_id,0]].sort());
+  assert.ok(!JSON.stringify(matches).includes(outside.id));
+  assert.doesNotMatch(JSON.stringify(matches),/Do not reveal|Test worker|First time|unlock_code|drive.google/);
+  assert.equal((await recover({matter_id:native.matter_id})).files,1);
+  assert.equal((await signed('/tools/review_status',{...viaWorker,input:{matter_id:outside.id}})).status,422);
+  assert.equal((await db.pool.query('SELECT FROM drive_decisions')).rowCount,0);
   // The same signed request after setup must bypass public-card delivery entirely.
   review.intake=new Intake(db,{INTAKE_DRIVE_ADMINS:'owner@example.org',INTAKE_DRIVE_OAUTH_JSON:JSON.stringify({
     email:'owner@example.org',client_id:'test',client_secret:'test',refresh_token:'test'})});
@@ -258,4 +285,79 @@ test('Maritime executes the same reserved job without a Trigger development key 
   await dispatch.schedule(id,lease);
   assert.deepEqual(calls,[[id,lease]]);
   assert.equal(await dispatch.handle({} as any,{} as any,new URL('https://test.invalid/internal/review')),false);
+});
+
+test('review lookup reaches every owned matter without selecting a one-item final page', {skip:!database}, async t=>{
+  const db=await setup(t);
+  const review=Object.assign(Object.create(Review.prototype) as Review,{db});
+  const lookup=(after?:string):Promise<any>=>review.tool('owner','review_status',{after},{channel:{channel:'imessage',isDirect:true}});
+  assert.equal((await lookup()).status,'no_review');
+  const foreign=await db.create('other','Private','one',false);
+  const ids=[];
+  for(let n=0;n<21;n++)ids.push((await db.create('owner','Review',String(n),false)).id);
+  const first=await lookup();
+  assert.equal(first.reviews.length,20);
+  assert.equal(first.next_after,first.reviews.at(-1).matter_id);
+  const last=await lookup(first.next_after);
+  assert.equal(last.status,'confirm_matter');
+  assert.equal(last.matter_id,undefined);
+  assert.equal(last.next_after,undefined);
+  const found=[...first.reviews,...last.reviews].map(r=>r.matter_id);
+  assert.deepEqual(found,ids.sort());
+  assert.ok(!found.includes(foreign.id));
+  await assert.rejects(lookup('invalid'));
+});
+
+test('failed reader uses passage selection only on a fresh dispatched attempt', {skip:!database}, async t=>{
+  const db=await setup(t);
+  const m=await db.create('owner','Review','one',false);
+  const room=randomUUID(), driveId=randomUUID(), sha256='f'.repeat(64);
+  await db.pool.query("INSERT INTO intake_rooms(id,owner,matter,folder,client_email) VALUES($1,$2,$3,'folder','test@example.com')",[room,m.owner,m.id]);
+  await db.pool.query("INSERT INTO intake_receipts(id,room,name,mime,size,stage,sha256) VALUES($1,$2,'Test.pdf','application/pdf',10,'received',$3)",[driveId,room,sha256]);
+  await db.receipt(m.owner,m.id,{driveId,name:'Test.pdf',size:10,mime:'application/pdf',sha256});
+  await db.finish(m.owner,m.id);
+  const attempts:boolean[]=[];
+  const runner=new Runner(db,{
+    extract:async function*(){yield {path:'Test.pdf',page:1,kind:'pdf',text:'Original'};},
+    review:async({pages,selectPassages})=>{
+      attempts.push(!!selectPassages);
+      if(attempts.length<4) throw Error('Unsupported citation');
+      return pages.map(p=>({pageId:p.id,summary:p.text,quotes:[p.text],issues:[]}));
+    },
+    analyze:async()=>[],verify:async({finding})=>finding,notify:async()=>{throw Error('Updates disabled');},
+  });
+  const dispatcher=new Dispatch(db.pool,runner,env,async(_,init)=>{
+    const {id,lease}=JSON.parse(String(init?.body)).payload;
+    await runner.run(id,lease);
+    await runner.run(id,lease);
+    return Response.json({id:'scheduled'});
+  });
+  await dispatcher.tick();
+  await dispatcher.tick();
+  assert.deepEqual(attempts,[false]);
+  assert.equal((await db.pool.query('SELECT note FROM cr_pages')).rows[0].note,null);
+  for(let n=0;n<2;n++){
+    await db.pool.query("UPDATE cr_jobs SET due=now() WHERE kind='read'");
+    await dispatcher.tick();
+  }
+  assert.deepEqual(attempts,[false,true,true]);
+  const review=Object.assign(Object.create(Review.prototype) as Review,{db,intake:{refresh:async()=>({files:1,added:0})}});
+  const input={matter_id:m.id,resume_blocked_reads:true};
+  const context={channel:{channel:'imessage',isDirect:true}};
+  const resume=async()=>await review.tool(m.owner,'review_uploads',input,context) as {queued_reads:number};
+  await assert.rejects(review.tool('other','review_uploads',input,context));
+  await assert.rejects(review.tool(m.owner,'review_uploads',input));
+  await assert.rejects(review.tool(m.owner,'review_uploads',input,{...context,preflight:true}));
+  await review.tool(m.owner,'review_status',{matter_id:m.id},context);
+  await review.tool(m.owner,'review_uploads',{matter_id:m.id},context);
+  assert.equal((await db.pool.query("SELECT state FROM cr_jobs WHERE kind='read'")).rows[0].state,'blocked');
+  await db.pool.query("UPDATE intake_receipts SET stage='missing'");
+  assert.equal((await resume()).queued_reads,0);
+  await db.pool.query("UPDATE intake_receipts SET stage='received'");
+  const retries=await Promise.all([resume(),resume()]);
+  assert.deepEqual(retries.map(r=>r.queued_reads).sort(),[0,1]);
+  await dispatcher.tick();
+  assert.deepEqual(attempts,[false,true,true,true]);
+  assert.equal((await resume()).queued_reads,0);
+  assert.deepEqual((await db.pool.query('SELECT note FROM cr_pages')).rows[0].note.quotes,['Original']);
 });
