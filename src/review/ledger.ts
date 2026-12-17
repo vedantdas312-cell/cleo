@@ -6,7 +6,7 @@ import { DocumentError } from '../docx.ts';
 export const roles = ['transaction','finance','IP','chronology','contradictions'] as const;
 export type FileReceipt = {driveId:string; name:string; location?:string; size:number; sha256:string; mime:string};
 export type Job = {id:string; matter:string; revision:number; kind:string; ref:string; attempts:number; lease:string};
-export type Matter = {id:string; owner:string; revision:number; objective:string; sealed:boolean; answers:string[]; updates:boolean; history_start?:string;share_epoch?:number;consent_epoch?:number; voice_notes?:boolean; call_once?:boolean; quiet?:Quiet|null};
+export type Matter = {id:string; owner:string; revision:number; objective:string; sealed:boolean; answers:string[]; updates:boolean; history_start?:string;preferences_changed?:Date;share_epoch?:number;consent_epoch?:number; voice_notes?:boolean; call_once?:boolean; quiet?:Quiet|null};
 export const schema = `
 CREATE TABLE IF NOT EXISTS cr_matters (
  id uuid PRIMARY KEY, owner text NOT NULL, request_id text NOT NULL, objective text NOT NULL,
@@ -15,10 +15,13 @@ CREATE TABLE IF NOT EXISTS cr_matters (
 );
 ALTER TABLE cr_matters ADD COLUMN IF NOT EXISTS history_start text;
 ALTER TABLE cr_matters ADD COLUMN IF NOT EXISTS share_epoch integer NOT NULL DEFAULT 0;
+ALTER TABLE cr_matters ADD COLUMN IF NOT EXISTS preferences_changed timestamptz;
 ALTER TABLE cr_matters ADD COLUMN IF NOT EXISTS consent_epoch integer NOT NULL DEFAULT 0;
 ALTER TABLE cr_matters ADD COLUMN IF NOT EXISTS voice_notes boolean NOT NULL DEFAULT false;
 ALTER TABLE cr_matters ADD COLUMN IF NOT EXISTS call_once boolean NOT NULL DEFAULT false;
 ALTER TABLE cr_matters ADD COLUMN IF NOT EXISTS quiet jsonb;
+-- Legacy approval cards did not prove a specific affirmative call text.
+UPDATE cr_matters SET call_once=false WHERE call_once AND preferences_changed IS NULL;
 CREATE TABLE IF NOT EXISTS cr_visual_cards (
  id text PRIMARY KEY, matter uuid NOT NULL REFERENCES cr_matters ON DELETE CASCADE,
  revision integer NOT NULL, ref text NOT NULL, proof text, session text, failures int NOT NULL DEFAULT 0,
@@ -87,7 +90,7 @@ export class Ledger {
     const {rows}=await this.pool.query<Matter>(`INSERT INTO cr_matters(id,owner,request_id,objective,updates,history_start)
       VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(owner,request_id) DO UPDATE SET owner=EXCLUDED.owner RETURNING *`,
       [randomUUID(),owner,requestId,objective,updates,anchor]);
-    if (rows[0].objective!==objective || (!rows[0].consent_epoch&&rows[0].updates!==updates)) throw new DocumentError('Use a new request ID for a different matter.');
+    if (rows[0].objective!==objective) throw new DocumentError('Use a new request ID for a different matter.');
     return rows[0];
   }
   async owned(owner:string,id:string,q:Pool|PoolClient=this.pool,lock:boolean|'notice'=false) {
@@ -107,7 +110,7 @@ export class Ledger {
       const m=await this.owned(owner,id,q,true);
       if(revision!==undefined&&revision!==m.revision)throw new DocumentError('Request a new approval.');
       if(revision!==undefined&&epoch!==m.consent_epoch)throw new DocumentError('Preferences changed. Check current status.');
-      const {rows:[result]}=await q.query(`UPDATE cr_matters SET consent_epoch=consent_epoch+1,updates=$2,voice_notes=$3,call_once=$4,quiet=$5
+      const {rows:[result]}=await q.query(`UPDATE cr_matters SET preferences_changed=clock_timestamp(),consent_epoch=consent_epoch+1,updates=$2,voice_notes=$3,call_once=$4,quiet=$5
         WHERE id=$1 RETURNING updates,voice_notes,call_once`,
         [id,enabled,enabled&&(voiceNotes??m.voice_notes),enabled&&(callOnce??m.call_once),quiet===undefined?m.quiet:quietHours(quiet)]);
       // Do not deliver old reminders after a later opt-in.

@@ -139,7 +139,11 @@ export class Review {
   async tool(owner:string,action:string,i:Record<string,unknown>,context?:Proof){
     const db=this.db;
     if(action==='open_review'){
-      const anchor=await this.history?.latest(owner).then(msg=>digest(msg.id)).catch(()=>undefined);
+      // Only the authenticated channel envelope identifies the request. Provider
+      // history may lag this webhook or already include additional inbound texts.
+      const channel=context?.channel as {channel?:string;isDirect?:boolean;messageId?:unknown}|undefined;
+      const anchor=channel?.channel==='imessage'&&channel.isDirect===true&&typeof channel.messageId==='string'&&channel.messageId.trim()
+        ?digest(channel.messageId):undefined;
       const m=await db.create(owner,field(i.objective),field(i.request_id),true,anchor);
       return {matter_id:m.id,instruction:'Ask which Google account the client will use. Call review_invitation with that email. Never request files in chat.'};
     }
@@ -173,7 +177,7 @@ export class Review {
       return this.status(owner,id);
     }
     if(action==='review_updates'||action==='revoke_handoff'){
-      const channel=context?.channel as {channel?:string;isDirect?:boolean};
+      const channel=context?.channel as {channel?:string;isDirect?:boolean;messageId?:string};
       if(channel?.channel!=='imessage'||!channel.isDirect||context?.preflight||context?.approval)
         throw new DocumentError('Use this private iMessage thread.');
       if(action==='revoke_handoff'){
@@ -184,6 +188,8 @@ export class Review {
       if(i.enabled!==true)throw new DocumentError('Specify whether updates are requested.');
       if(!m.updates||i.call_once===true){
         const msg=await this.history?.latest(owner);
+        if(!msg||msg.id!==channel.messageId||m.preferences_changed&&Date.parse(msg.createdAt)<=m.preferences_changed.getTime())
+          throw new DocumentError('A fresh reply in this thread is required.');
         if(!m.updates&&!/^resume (?:written )?updates[.!]?$/i.test(msg?.text?.trim()||''))
           throw new DocumentError('Updates are stopped. Text “resume updates” here first.');
         if(i.call_once===true){

@@ -8,7 +8,7 @@ const inbox='app@example.org',from='lawyer@example.com';
 test('only authenticated direct private mail',()=>{
   const msg={message_id:'m',thread_id:'t',inbox_id:inbox,from:'J <'+from+'>',to:[inbox],labels:['received'],authentication_results:{dmarc:'pass'}};
   assert.ok(authentic(msg,from,inbox));
-  for(const delta of [{from:'other@example.com'},{cc:[from]},{reply_to:[inbox]},{labels:['spam']},{authentication_results:{dmarc:'fail'}},{headers:{'Auto-Submitted':'auto-replied'}}])
+  for(const delta of [{from:'other@example.com'},{cc:[from]},{reply_to:[inbox]},{labels:['spam']},{labels:['unauthenticated']},{authentication_results:{dmarc:'fail'}},{headers:{'Auto-Submitted':'auto-replied'}}])
     assert.ok(!authentic({...msg,...delta},from,inbox));
 });
 test('private replies explicitly select a single recipient and never blindly retry',async()=>{

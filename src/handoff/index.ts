@@ -45,7 +45,7 @@ CREATE INDEX IF NOT EXISTS cr_handoff_matter ON cr_handoffs(matter);
 CREATE TABLE IF NOT EXISTS cr_received(
   message text PRIMARY KEY, access_id uuid NOT NULL REFERENCES cr_handoffs ON DELETE CASCADE
 );`;
-const active=`p.revoked IS NULL AND p.expires>clock_timestamp() AND p.email='jesse@yourfractionalgc.com'`;
+const active=`p.revoked IS NULL AND NOT p.removed AND p.expires>clock_timestamp() AND p.email='jesse@yourfractionalgc.com'`;
 const match=`FROM cr_handoffs h JOIN drive_grants p ON p.id=h.id JOIN cr_matters m ON m.id=h.matter`;
 
 export class Coordinator {
@@ -114,7 +114,8 @@ export class Coordinator {
       await q.query('UPDATE cr_matters SET share_epoch=share_epoch+1 WHERE id=$1',[matter]);
       await q.query("DELETE FROM drive_decisions WHERE matter=$1 AND kind='intro' AND used IS NULL",[matter]);
       return (await q.query(`UPDATE drive_grants p SET revoked=coalesce(revoked,now()) FROM cr_handoffs h
-        WHERE h.id=p.id AND h.matter=$1 AND NOT p.removed AND p.email=$2 RETURNING p.id`,[matter,card.email])).rows;
+        WHERE h.id=p.id AND h.matter=$1 AND NOT p.removed AND p.email=$2
+        AND (p.expires>clock_timestamp() OR p.revoked IS NOT NULL) RETURNING p.id`,[matter,card.email])).rows;
     });
     let pending=false;
     for(const {id} of ids)try{await this.withdraw(id);}catch{pending=true;}
@@ -139,7 +140,7 @@ export class Coordinator {
   async deliver(id:string,matter:Matter){
     // Generate with no tools or conversation memory, outside grant locks. Recheck before any send.
     const {rows:[input]}=await this.db.pool.query(`SELECT h.brief,h.transcript,l.question `+match+`
-      JOIN cr_letters l ON l.access_id=h.id WHERE l.id=$1 AND h.matter=$2 AND m.owner=$3
+      JOIN cr_letters l ON l.access_id=h.id WHERE l.id=$1 AND h.matter=$2 AND m.owner=$3 AND h.thread IS NOT NULL AND p.permission IS NOT NULL
       AND l.state='queued' AND l.kind='analysis' AND h.transcript IS NOT NULL AND `+active,[id,matter.id,matter.owner]);
     const answer=input?await this.explain(input.brief,input.transcript,input.question):undefined;
     const claim=await this.db.tx(async q=>{
@@ -262,7 +263,7 @@ export class Coordinator {
   private async receive(grant:string,matter:string,owner:string,thread:string,msg:Mail){
     await this.db.tx(async q=>{
       const m=await this.db.owned(owner,matter,q,true);
-      const {rows:[h]}=await q.query(`SELECT h.id `+match+` WHERE h.id=$1 AND h.matter=$2 AND h.thread=$3 AND `+active+` FOR UPDATE OF p`,[grant,matter,thread]);
+      const {rows:[h]}=await q.query(`SELECT h.id `+match+` WHERE h.id=$1 AND h.matter=$2 AND h.thread=$3 AND p.permission IS NOT NULL AND `+active+` FOR UPDATE OF p`,[grant,matter,thread]);
       if(!h||msg.thread_id!==thread||!msg.message_id)return;
       const valid=authentic(msg,card.email,this.mail.inbox)&&msg.in_reply_to;
       const parent=valid&&(await q.query(`SELECT FROM cr_letters WHERE access_id=$1 AND message=$2 AND thread=$3
@@ -281,7 +282,7 @@ export class Coordinator {
     await this.db.pool.query(`UPDATE cr_letters SET state='unknown' WHERE state='sending' AND NOT EXISTS(
       SELECT FROM cr_jobs j WHERE j.kind='handoff' AND j.ref=cr_letters.id::text AND j.state='running' AND j.until_at>now()) AND created<now()-interval '10 minutes'`);
     await this.reconcile().catch(()=>console.warn('Email reconciliation deferred.'));
-    const {rows}=await this.db.pool.query(`WITH pick AS (SELECT h.id,m.owner `+match+` WHERE h.thread IS NOT NULL AND h.transcript IS NOT NULL AND `+active+`
+    const {rows}=await this.db.pool.query(`WITH pick AS (SELECT h.id,m.owner `+match+` WHERE h.thread IS NOT NULL AND p.permission IS NOT NULL AND h.transcript IS NOT NULL AND `+active+`
       AND h.next_poll<=now() ORDER BY h.next_poll LIMIT 3 FOR UPDATE OF h SKIP LOCKED)
       UPDATE cr_handoffs h SET next_poll=now()+interval '90 seconds' FROM pick WHERE h.id=pick.id RETURNING h.*,pick.owner`);
     for(const h of rows){

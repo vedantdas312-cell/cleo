@@ -153,3 +153,38 @@ test('expiry, replacement, opt-out, scope changes, retry cap and stale revisions
     await pool.query("UPDATE cr_matters SET revision=1");
   }
 });
+
+test('Google token verification checks the signature, audience, issuer and age using synthetic keys',async()=>{
+  const {google,clientId}=await import('../src/review/web-approvals.ts');
+  const {SignJWT,generateKeyPair,exportJWK,createLocalJWKSet}=await import('jose');
+  const {privateKey,publicKey}=await generateKeyPair('RS256');
+  const keys=createLocalJWKSet({keys:[await exportJWK(publicKey)]});
+  const issue=(aud=clientId,iss='https://accounts.google.com',age=0)=>new SignJWT({email:'client@example.org',nonce:'request',email_verified:true})
+    .setProtectedHeader({alg:'RS256'}).setSubject('client').setIssuer(iss).setAudience(aud)
+    .setIssuedAt(Math.floor(Date.now()/1000)-age).setExpirationTime('1h').sign(privateKey);
+  const token=await issue();
+  assert.equal((await google(token,keys)).nonce,'request');
+  for(const invalid of [await issue('wrong'),await issue(clientId,'invalid'),await issue(clientId,undefined,960),token.slice(0,-5)+'XXXXX'])
+    await assert.rejects(google(invalid,keys));
+});
+
+test('decision notice resolves only the verified original sender on the pinned agent and line',opts,async t=>{
+  const {web,send,prepare,owner}=await fixture(t);
+  const {KeikiPrivateMessenger}=await import('../src/keiki.mjs');
+  const line='+12025550144',phone='+12025550145';
+  let deliveries=0;
+  const messenger=new KeikiPrivateMessenger({line,apiKey:'synthetic',agentId:'pinned',
+    resolveRecipient:async who=>who===owner?phone:undefined,
+    fetchImpl:async(url,params)=>{
+      assert.equal(String(url),'https://onkeiki.com/api/v1/developer/agents/pinned/notice');
+      const body=JSON.parse(String(params?.body));
+      assert.equal(body.phone,phone);assert.equal(body.line,line);
+      assert.doesNotMatch(body.text,/Check payment|example.com|#private/);
+      deliveries++;
+      return Response.json({ok:true,conversations:1,results:[{phone,outcome:'queued'}]});
+    }});
+  web.notify=async(who,text)=>(await messenger.send({owner:who,text})).status;
+  const {decide}=await (await prepare()).signIn();
+  assert.equal((await send({...decide('decline'),phone:'+12025550146'})).notice,true);
+  assert.equal(deliveries,1);
+});

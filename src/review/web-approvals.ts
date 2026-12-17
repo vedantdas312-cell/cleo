@@ -17,8 +17,8 @@ const random=()=>randomBytes(32).toString('base64url');
 function check(ok:unknown):asserts ok {
   if(!ok)throw new DocumentError('Approval unavailable. Check your Google account and request a fresh link in Messages.');
 }
-async function google(token:string){
-  const {payload}=await jwtVerify(token,googleKeys,{
+export async function google(token:string,keys:import("jose").JWTVerifyGetKey=googleKeys){
+  const {payload}=await jwtVerify(token,keys,{
     algorithms:['RS256'],issuer:['https://accounts.google.com','accounts.google.com'],audience:clientId,
     maxTokenAge:'15m',requiredClaims:['sub','exp','nonce','email']
   });
@@ -39,7 +39,7 @@ export class WebApprovals {
   thread:string;
   execute:(owner:string,id:string,decision:Approved)=>Promise<unknown>;
   notify:(owner:string,text:string)=>Promise<string>;
-  verify=google;
+  verify=(token:string)=>google(token);
   constructor(db:Ledger,secret:string,identity:{agentId:string;line:string},execute:WebApprovals['execute'],notify:WebApprovals['notify']){
     this.db=db;this.secret=secret;this.thread=JSON.stringify([identity.agentId,identity.line]);
     this.execute=execute;this.notify=notify;

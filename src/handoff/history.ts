@@ -54,13 +54,15 @@ export class History {
     const last=messages.findLast(m=>m.direction==='inbound');
     requireHistory(last);
     const age=Date.now()-Date.parse(last.createdAt);
-    requireHistory(last.direction==='inbound'&&age>=-5000&&age<300000&&messages.filter(m=>m.createdAt===last.createdAt).length===1);
+    requireHistory(last.direction==='inbound'&&age>=-5000&&age<300000&&messages.filter(m=>Date.parse(m.createdAt)===Date.parse(last.createdAt)).length===1);
     return last;
   }
   async snapshot(owner:string,anchor:string){
     const rows=await this.messages(owner);
     const first=rows.findIndex(m=>digest(m.id)===anchor);
-    requireHistory(first>=0&&rows[first].direction==='inbound'&&rows[first-1]?.createdAt!==rows[first].createdAt);
+    requireHistory(first>=0&&rows[first].direction==='inbound');
+    for(let n=Math.max(first,1);n<rows.length;n++)
+      requireHistory(Date.parse(rows[n-1].createdAt)<Date.parse(rows[n].createdAt));
     const text=rows.slice(first).map(m=>{
       requireHistory(typeof m.text==='string'&&m.text.trim());
       const safe=m.text.replace(/https?:\/\/[^\s]+/gi,'[link removed]')

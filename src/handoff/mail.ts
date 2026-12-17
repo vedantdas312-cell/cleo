@@ -19,7 +19,7 @@ export function authentic(m:Mail,from:string,inbox:string){
   const domain=from.split('@')[1],a=m.authentication_results;
   return !!domain && m.inbox_id===inbox && mailbox(m.from)===from && m.to?.length===1 && mailbox(m.to[0])===inbox
     && !m.cc?.length && !m.bcc?.length && !m.reply_to?.some(v=>mailbox(v)!==from)
-    && Array.isArray(m.labels) && !m.labels.some(t=>/spam|blocked|bounced|sent|draft|quarantin/i.test(t))
+    && Array.isArray(m.labels) && !m.labels.some(t=>/spam|blocked|bounced|sent|draft|quarantin|unauthenticated/i.test(t))
     && !Object.entries(m.headers??{}).some(([k,v])=>k.toLowerCase()==='auto-submitted' && v!=='no')
     && ((a?.dmarc==='pass' && (!a.dmarc_domain||a.dmarc_domain.toLowerCase()===domain))
        || (!a?.dmarc && a?.dkim==='pass' && a.dkim_domain?.toLowerCase()===domain));

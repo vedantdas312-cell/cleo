@@ -102,6 +102,8 @@ test('expiration blocks queued analysis and revocation waits for actual removal'
   await approve();await drain();inbound('q','What is uncertain?');await check();
   await pool.query("UPDATE drive_grants SET expires=now()-interval '1 second'");
   await drain();assert.equal(sent.length,2);
+  assert.equal((await h.revoke(owner,m.id)).email,'none');
+  await pool.query("UPDATE drive_grants SET expires=now()+interval '1 hour'");
   const remove=t.mock.method(Vault.prototype,'remove',async()=>{throw Error('unavailable')});
   assert.equal((await h.revoke(owner,m.id)).drive,'removal pending');
   await drain();assert.equal(sent.length,2);
