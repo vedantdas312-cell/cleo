@@ -15,16 +15,21 @@ test('public landing serves its built assets without exposing backend files or b
     assert.match(home.headers.get('content-type')!, /text\/html/);
     assert.match(home.headers.get('content-security-policy')!, /frame-ancestors 'none'/);
     const html = await home.text();
-    assert.match(html, /Text Cleo/);
+    assert.match(html, /Text Teya/);
     const sms = new URL(html.match(/href="(sms:[^"]+)"/)![1]);
-    assert.equal(sms.searchParams.get('body'), 'Hi! (K-Q9C4YM)');
+    assert.equal(sms.href, 'sms:+14157188445');
     const assets = [...html.matchAll(/(?:src|href)="(\/landing-assets\/[^"]+)"/g)].map(match => match[1]);
     assert.equal(assets.length, 2);
     for (const path of assets) {
       const asset = await fetch(origin + path);
       assert.equal(asset.status, 200);
       assert.match(asset.headers.get('cache-control')!, /immutable/);
-      assert.ok((await asset.text()).length > 100);
+      const content = await asset.text();
+      assert.ok(content.length > 100);
+      if (path.endsWith('.js')) {
+        assert.ok(content.includes(sms.href));
+        assert.doesNotMatch(content, /sms:\+14157188445\?|K-[A-Z0-9]{6}\)/);
+      }
     }
     const head = await fetch(origin, { method: 'HEAD' });
     assert.equal(head.status, 200); assert.equal(await head.text(), '');
