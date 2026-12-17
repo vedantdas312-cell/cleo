@@ -54,21 +54,41 @@ export async function serve(request, env, load = fetch) {
     headers.set('Origin', server);
     headers.set('Content-Type','application/x-www-form-urlencoded');
   }
-  const upstream = await load(server + pathname, {
-    method:post ? 'POST' : 'GET', headers, body, redirect:'manual', cache:'no-store'
-  });
+  const topic = pathname.match(/^\/cards\/(lawyer|payment|upload)$/)?.[1];
+  // Public profiles and examples are compiled from the same renderer as Vault.
+  // Expiring snapshots and private walkthroughs always require a live origin.
+  let upstream;
+  if (topic) {
+    const asset = await env.PREVIEWS.fetch(new Request(site+'/'+topic+'.json'));
+    if (!asset.ok) return reject(502);
+    const {html,policy} = await asset.json();
+    upstream = new Response(html,{headers:{'Content-Type':'text/html','Content-Security-Policy':policy}});
+  } else {
+    upstream = await load(server + pathname, {
+      method:post ? 'POST' : 'GET', headers, body, redirect:'manual', cache:'no-store'
+    });
+  }
   const policy = upstream.headers.get('Content-Security-Policy');
   if ((!upstream.ok && ![403,410,503].includes(upstream.status)) || !policy || !upstream.headers.get('Content-Type')?.startsWith('text/html')) {
     return reject(upstream.status >= 400 ? upstream.status : 502);
   }
   const out = new Headers({...privacy, 'Content-Type':'text/html; charset=utf-8','Content-Security-Policy':policy});
   const session = upstream.headers.get('Set-Cookie');
-  if (post && session?.startsWith('__Host-teya-')) out.set('Set-Cookie',session);
+  if (post && session && /^__Host-teya-[0-9a-f]{20}=[\w-]{43}; Max-Age=900; Path=\/; HttpOnly; Secure; SameSite=Strict$/.test(session)) {
+    out.set('Set-Cookie',session);
+  }
   // Only public, pre-rendered artwork. Never include a client, PIN, token or finding in metadata.
-  const key = pathname.match(/^\/cards\/(lawyer|payment|upload)$/)?.[1] || 'review';
+  const key = topic || 'review';
   const meta = '<meta property="og:site_name" content="Teya"><meta property="og:title" content="'+titles[key]+
     '"><meta property="og:image" content="'+site+'/'+key+'.png"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630">';
-  const html = request.method === 'HEAD' ? null : (await upstream.text()).replace('<head>', '<head>'+meta);
+  let html = null;
+  if (request.method !== 'HEAD') {
+    const source = await upstream.text();
+    // The renderer owns the HTML. Fail closed if it starts emitting its own preview data.
+    const head = source.match(/<head\b[^>]*>([\s\S]*?)<\/head>/i);
+    if (!head || /<meta\b[^>]*(?:property\s*=|description|twitter:)/i.test(head[1])) return reject(502);
+    html = source.replace(/<head\b[^>]*>/i, tag => tag + meta);
+  }
   return new Response(html, {status:upstream.status,headers:out});
 }
 export default { async fetch(request,env) {

@@ -23,10 +23,10 @@ test('public cards default to a preview link and retain that fallback with Vault
     assert.equal(web.web_url,vault.web_url);
     assert.equal(vault.presentation.url,target.origin+'/cards/'+topic);
     const html=renderGuide(topic);
-    const r=await serve(new Request(web.web_url),{},(url,init)=>{
-      assert.equal(url,vault.presentation.url); assert.equal(init.method,'GET');
-      return page(html,cardPolicy(topic));
-    });
+    const r=await serve(new Request(web.web_url),{PREVIEWS:{fetch(request){
+      assert.equal(request.url,site+'/'+topic+'.json');
+      return Response.json({html,policy:cardPolicy(topic)});
+    }}},()=>assert.fail('Public cards should work with the origin offline'));
     const text=await r.text();
     assert.ok(text.includes('content="'+site+'/'+topic+'.png"'));
     assert.equal(text.replace(/<meta property="og:[^>]+>/g,''),html);
@@ -91,8 +91,17 @@ test('only same-origin private forms and scoped unlock cookies can reach the car
       assert.equal(url,target.origin+walk);assert.equal(init.method,'POST');
       assert.equal(init.headers.get('origin'),target.origin);
       assert.equal(init.headers.get('cookie'),cookie);assert.equal(init.body,body);
-      return page('<head></head>',undefined,{'set-cookie':cookie+'; HttpOnly; Secure; SameSite=Strict; Path=/'});
+      return page('<head></head>',undefined,{'set-cookie':cookie+'; Max-Age=900; Path=/; HttpOnly; Secure; SameSite=Strict'});
     });
     assert.match(out.headers.get('set-cookie'),/HttpOnly; Secure; SameSite=Strict/);
   }
+});
+
+test('unexpected preview data and malformed session cookies fail closed',async()=>{
+  const noisy=await serve(req(walk),{},()=>page('<HEAD><meta property="og:title" content="private"></HEAD>'));
+  assert.equal(noisy.status,502);
+  const form=req(walk,{method:'POST',body:'pin=12345678',headers:{Origin:site,'Content-Type':'application/x-www-form-urlencoded'}});
+  const out=await serve(form,{},()=>page('<HEAD lang="en"></HEAD>',undefined,{'set-cookie':'__Host-teya-secret=value; Path=/'}));
+  assert.equal(out.headers.has('set-cookie'),false);
+  assert.match(await out.text(),/review.png/);
 });

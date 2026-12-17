@@ -6,5 +6,6 @@
   "preview_urls": false,
   "observability": { "enabled": false },
   "routes": [{ "pattern": "pages.teyalaw.com", "custom_domain": true }],
-  "assets": { "directory": "./previews", "binding": "PREVIEWS", "run_worker_first": true }
+  "build": { "command": "cd .. && npm run web:build && node scripts/build-public-cards.mjs" },
+  "assets": { "directory": "../dist/pages", "binding": "PREVIEWS", "run_worker_first": true }
 }
