@@ -113,7 +113,7 @@ test('approval proxy isolates the browser, caps requests and strips credentials'
   assert.match(out.headers.get('content-security-policy'),/frame-ancestors 'none'/);
   assert.match(out.headers.get('cache-control'),/no-store/);
   assert.equal(await out.text(),html);
-  assert.doesNotMatch(html,/founder@example|jesse@|drive.google.com\/drive\/folders\/folder/);
+  assert.doesNotMatch(html,/founder@example|passkey|drive.google.com\/drive\/folders\/folder/);
   const post=(body,origin=site)=>req('/approve',{method:'POST',body,headers:{'Content-Type':'application/json',origin,Cookie:'secret',Authorization:'secret'}});
   const deny=()=>assert.fail('unexpected forwarding');
   assert.equal((await serve(post('{}','https://other.invalid'),{},deny)).status,403);
@@ -125,4 +125,17 @@ test('approval proxy isolates the browser, caps requests and strips credentials'
     return Response.json({ok:true});
   });
   assert.deepEqual(await response.json(),{ok:true});
+});
+
+test('the private card forwards only its own pinned secure device cookie on same-origin POST',async()=>{
+  const token='__Host-teya-device='+'a'.repeat(43);
+  const cookie=token+'; Max-Age=2592000; Path=/; HttpOnly; Secure; SameSite=Strict';
+  const post=()=>req('/approve',{method:'POST',headers:{Origin:site,'Content-Type':'application/json',Cookie:'other=test; '+token},body:'{}'});
+  for(const value of [cookie,'other=unsafe',token+'; Path=/']){
+    const response=await serve(post(),{},(_,init)=>{
+      assert.equal(init.headers.get('Cookie'),token);
+      return Response.json({locked:true},{headers:{'Set-Cookie':value}});
+    });
+    assert.equal(response.headers.get('Set-Cookie'),value===cookie?cookie:null);
+  }
 });

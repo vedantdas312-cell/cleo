@@ -51,8 +51,8 @@ ${checklist.map(t=>`<label class="check"><input type="checkbox"><span>${t}</span
 ${disclosure('Where will my drafts go?', 'Look in 02 Teya Review &amp; Findings for the first pass and 03 Drafts &amp; Revisions for proposed edits. Your originals stay in the first folder.')}
 ${note('When you’re done in Drive, tell me “All uploaded” in Messages.')}`);
 // The portrait travels with the public card, with no third-party image request.
-const portrait=readFileSync(new URL('./jesse-strauss.jpg',import.meta.url)).toString('base64');
-export function lawyerPage(attached=false) {
+export const portrait=readFileSync(new URL('./jesse-strauss.jpg',import.meta.url)).toString('base64');
+function lawyerPage() {
   return screen('Lawyer introduction',`
 <div class="counsel">
 <div class="ticket-space"><div class="ticket-float"><div class="ticket-mount"></div>
@@ -66,10 +66,8 @@ export function lawyerPage(attached=false) {
 <section class="fit"><h2>Why I’d ask Jesse</h2>
 <p>As Common Living’s general counsel, Jesse closed its Series C and D funding rounds.</p>
 <p>I’d ask him <mark>how much equity the investor keeps</mark> if the second payment never arrives.</p></section>
-${disclosure('What would Jesse receive?', 'After you approve, I’ll introduce you both by email. Jesse gets a private brief with the full matter text transcript and my findings, plus 24 hours of viewing access to the entire matter folder, including drafts and new uploads. Downloaded copies can’t be recalled.')}
-${attached?'<form method="post"><button class="primary" type="submit" name="request" value="intro">Introduce me</button></form>':
-  '<details class="preview"><summary class="primary">Introduce me</summary><p>This is a sample profile. Open the card for your review in Messages to request an introduction.</p></details>'}
-<p class="consent">You’ll review both emails and the transcript scope, then verify sharing with a passkey or Vault before anything goes out.</p>
+${disclosure('What would Jesse receive?', 'When you tap Introduce us on your private card, I’ll introduce you both by email. Jesse gets a private brief, the full matter text transcript and viewing access to the entire matter folder, including drafts and new uploads, until you revoke access. Sent copies can’t be recalled.')}
+<p class="consent">This sample profile can’t send anything. Ask Teya for the introduction card for your review.</p>
 ${motion ? `<script>${motion}</script>` : ''}`);
 }
 const lawyer=lawyerPage();

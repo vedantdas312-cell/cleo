@@ -4,6 +4,7 @@ import {setup} from './handoff-fixture.ts';
 import {card} from '../src/handoff/index.ts';
 import {publishReview} from '../src/handoff/reports.ts';
 const opts={skip:!process.env.INTAKE_TEST_DATABASE_URL};
+import {WebApprovals} from '../src/review/web-approvals.ts';
 import {Vault} from '../src/intake/storage.ts';
 import {randomUUID} from 'node:crypto';
 import type {TestContext} from 'node:test';
@@ -14,9 +15,9 @@ async function ready(t:TestContext){
   t.after(f.close);
   const permissions:string[]=[];
   t.mock.method(Vault.prototype,'folder',async()=> 'folder');
-  t.mock.method(Vault.prototype,'share',async (folder:string,email:string,role:string,expires:Date)=>{
+  t.mock.method(Vault.prototype,'share',async (folder:string,email:string,role:string,expires:Date|null)=>{
     assert.equal(folder,'folder');assert.equal(role,'reader');assert.equal(email,card.email);
-    assert.ok(expires.getTime()>Date.now()&&expires.getTime()<=Date.now()+86401000);
+    assert.equal(expires,null);
     permissions.push(email);
     return 'perm';
   });
@@ -25,15 +26,21 @@ async function ready(t:TestContext){
   const proposal=await review.tool(owner,'prepare_handoff',{matter_id:m.id,expected_revision:m.revision}) as any;
   const b=proposal.approval_input;
   const view=()=>h.view(owner,m.id);
-  const approve=()=>review.tool(owner,'approve_review_action',b,proof());
+  const web=new WebApprovals(f.db,f.env.INTAKE_SECRET,{agentId:'test',line:'test'},review['execute'].bind(review),async()=>'queued');
+  const link=await web.offer(m,b,{channel:proof().channel});
+  const token=new URL(link.web_url).hash.slice(1);
+  const unlock:any=await web.submit({token,step:'unlock',code:link.unlock_code});
+  web.verify=async()=>({nonce:unlock.nonce,email_verified:true,email:f.email,sub:'one'});
+  const page:any=await web.submit({token,step:'google',jwt:'test',session:unlock.session});
+  const approve=()=>web.submit({token,step:'introduce',session:page.session});
   return {...f,b,permissions,view,approve};
 }
 
-test('Face ID binds the exact review in direct iMessage, only private authenticated questions receive private replies',opts,async t=>{
+test('A single tap binds the exact review in direct iMessage, only private authenticated questions receive private replies',opts,async t=>{
   const {review,h,owner,m,b,permissions,view,drain,notices,inbound,check,sent,approve}=await ready(t);
   const run=(input:any,context:any)=>review.tool(owner,'approve_review_action',input,context);
-  assert.match(b.details,/24 hours/);
-  assert.deepEqual(await run(b,{...proof(),preflight:true}),{valid:true});
+  assert.match(b.details,/until you revoke/);
+  await assert.rejects(run(b,{...proof(),preflight:true}));
   for(const ctx of [{}, {...proof(),channel:{channel:'sms',isDirect:true}}, {...proof(),approval:{decidedVia:'chat',actionId:'fake'}}]){
     await assert.rejects(run({...b,approved:true},ctx));
   }

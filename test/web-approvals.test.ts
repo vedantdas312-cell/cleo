@@ -9,32 +9,6 @@ import {Supermemory} from '../src/supermemory.ts';
 const opts={skip:!process.env.INTAKE_TEST_DATABASE_URL};
 const direct={channel:{channel:'imessage',isDirect:true}};
 const native=()=>({...direct,approval:{actionId:randomUUID(),decidedVia:'keiki_vault'}});
-const sha=(data:string|Buffer)=>createHash('sha256').update(data).digest();
-const hex=(s:string)=>Buffer.from(s,'hex');
-const origin='https://pages.teyalaw.com';
-
-// Synthetic ES256 authenticator with a CBOR "none" attestation. Exercise the
-// actual signature, user-verification flag, RP, origin and challenge checks.
-function authenticator(){
-  const {publicKey,privateKey}=generateKeyPairSync('ec',{namedCurve:'prime256v1'});
-  const {x,y}=publicKey.export({format:'jwk'});
-  const key=Buffer.concat([hex('a5010203262001215820'),Buffer.from(x!,'base64url'),hex('225820'),Buffer.from(y!,'base64url')]);
-  const raw=randomBytes(32),id=raw.toString('base64url');
-  function response(challenge:string,create=false,uv=true,site=origin){
-    const client=Buffer.from(JSON.stringify({type:create?'webauthn.create':'webauthn.get',challenge,origin:site}));
-    const auth=Buffer.concat([sha('pages.teyalaw.com'),Buffer.of(1+(uv?4:0)+(create?64:0)),Buffer.alloc(4)]);
-    const result={id,rawId:id,type:'public-key',clientExtensionResults:{}};
-    const clientDataJSON=client.toString('base64url');
-    if(create){
-      const data=Buffer.concat([auth,Buffer.alloc(16),hex('0020'),raw,key]);
-      const att=Buffer.concat([hex('a363666d74646e6f6e656761747453746d74a068617574684461746158'),Buffer.of(data.length),data]);
-      return {...result,response:{clientDataJSON,attestationObject:att.toString('base64url')}};
-    }
-    const signature=sign('sha256',Buffer.concat([auth,sha(client)]),privateKey);
-    return {...result,response:{clientDataJSON,signature:signature.toString('base64url'),authenticatorData:auth.toString('base64url')}};
-  }
-  return response;
-}
 async function fixture(t:TestContext){
   const f=await setup();
   t.after(f.close);
@@ -43,12 +17,11 @@ async function fixture(t:TestContext){
   const web=review.web=new WebApprovals(db,env.INTAKE_SECRET,{line:'line',agentId:'agent'},
     review['execute'].bind(review),async(who,text)=>{assert.equal(who,owner);receipts.push(text);return 'queued'});
   review.memory=new Supermemory('synthetic');
-  const response=authenticator();
   const tool=(name:string,input:Record<string,unknown>,context=direct):Promise<any>=>review.tool(owner,name,{matter_id:m.id,...input},context);
   const send=(b:Record<string,unknown>):Promise<any>=>web.submit(b);
   async function prepare(action='prepare_handoff',input:Record<string,unknown>={expected_revision:m.revision}){
     const {approval_input:card}=await tool(action,input);
-    const link=await tool('offer_review_link',card);
+    const link=await web.offer(m,card,direct);
     const token=new URL(link.web_url).hash.slice(1);
     const unlock={token,step:'unlock',code:link.unlock_code};
     const {session,nonce}=await send(unlock);
@@ -59,13 +32,12 @@ async function fixture(t:TestContext){
       const page=await send(login);
       assert.equal(page.details,card.details);
       const base={token,session:page.session};
-      const {choices}=page.register?await send({...base,step:'register',response:response(page.register.challenge,true)}):page;
-      const decide=(step='approve')=>({...base,step,response:response(choices[step].challenge)});
-      return {base,choices,decide};
+      const decide=()=>({...base,step:'introduce'});
+      return {base,decide};
     }
     return {link,card,unlock,login,signIn};
   }
-  return {...f,web,tool,send,prepare,response,receipts};
+  return {...f,web,tool,send,prepare,receipts};
 }
 
 test('verified Google sign-in connects Drive directly, once, and records the result',opts,async t=>{
@@ -105,33 +77,34 @@ test('stale after claim, interrupted notices and completed actions are never rep
   assert.equal((await pool.query('SELECT notice FROM drive_actions')).rows[0].notice,'unknown');
 });
 
-test('missing proof offers only a link, wrong account, forwarded, forged and replayed decisions fail',opts,async t=>{
-  const {prepare,send,tool,db,owner,m,response,receipts,review}=await fixture(t);
-  const {card,link,login,signIn}=await prepare();
-  assert.deepEqual(await tool('approve_review_action',card),link);
-  await assert.rejects(tool('offer_review_link',{...card,details:'changed'}));
-  await assert.rejects(tool('offer_review_link',card,{channel:{channel:'imessage',isDirect:false}}));
-  await assert.rejects(review.tool('other','offer_review_link',card,direct));
-  await assert.rejects(tool('approve_review_action',card,{...native(),approval:{actionId:'fake',decidedVia:'chat'}} as any));
+test('remembered browser opens the private card immediately, forwarded links and assertions cannot send',opts,async t=>{
+  const {prepare,send,tool,m,web,receipts,email,pool,sent}=await fixture(t);
+  const {card,login}=await prepare();
+  await assert.rejects(web.offer(m,{...card,details:'changed'},direct));
+  await assert.rejects(web.offer(m,card,{channel:{channel:'imessage',isDirect:false}}));
+  await assert.rejects(tool('approve_review_action',card,native()));
   await assert.rejects(send({...login,session:'forwarded'}));
   for(const fake of [{email:'wrong@example.org'},{email_verified:false},{nonce:'wrong'}])
     await assert.rejects(send({...login,jwt:JSON.stringify(fake)}));
-  const {base,decide,choices}=await signIn();
+  let device='';
+  const page:any=await web.submit(login,undefined,value=>{device=value;});
+  assert.equal(page.email,email);assert.ok(device);
   await assert.rejects(send(login));
-  await assert.rejects(send({...base,step:'approve',approved:true}));
-  await assert.rejects(send({...decide(),step:'decline'}));
-  for(const fake of [response(choices.approve.challenge,false,false),response(choices.approve.challenge,false,true,'https://other.invalid'),authenticator()(choices.approve.challenge)])
-    await assert.rejects(send({...decide(),response:fake}));
-  assert.equal(receipts.length,0);
-  assert.match((await send(decide('decline'))).message,/Declined/);
-  await assert.rejects(tool('approve_review_action',card,native()));
-  assert.equal((await db.owned(owner,m.id)).voice_notes,false);
   const next=await prepare();
   await assert.rejects(send({...next.login,jwt:JSON.stringify({sub:'different'})}));
-  const fresh=await next.signIn();
-  await assert.rejects(send({...fresh.decide(),response:decide().response}));
-  const race=await Promise.allSettled([send(fresh.decide()),send(fresh.decide()),tool('approve_review_action',next.card,native())]);
+  const open={step:'open',token:next.login.token};
+  assert.deepEqual(await web.submit(open),{locked:true});
+  assert.deepEqual(await web.submit(open,'wrong'),{locked:true});
+  const ready:any=await web.submit(open,device);
+  assert.equal(ready.details,next.card.details);
+  assert.equal(receipts.length,0);assert.equal(sent.length,0);
+  await assert.rejects(send({...open,step:'introduce',approved:true}));
+  await assert.rejects(send({...open,step:'introduce',session:page.session}));
+  const tap=()=>send({...open,step:'introduce',session:ready.session});
+  const race=await Promise.allSettled([tap(),tap()]);
   assert.equal(race.filter(x=>x.status==='fulfilled').length,1);
+  assert.equal((await pool.query('SELECT FROM drive_grants WHERE expires IS NULL')).rowCount,1);
+  assert.equal(receipts.length,1);
 });
 
 test('expiry, replacement, opt-out, scope changes, retry cap and stale revisions fail closed',opts,async t=>{
@@ -185,6 +158,6 @@ test('decision notice resolves only the verified original sender on the pinned a
     }});
   web.notify=async(who,text)=>(await messenger.send({owner:who,text})).status;
   const {decide}=await (await prepare()).signIn();
-  assert.equal((await send({...decide('decline'),phone:'+12025550146'})).notice,true);
+  assert.equal((await send({...decide(),phone:'+12025550146'})).notice,true);
   assert.equal(deliveries,1);
 });

@@ -38,6 +38,8 @@ CREATE TABLE IF NOT EXISTS drive_grants (
   id uuid PRIMARY KEY, room uuid NOT NULL REFERENCES intake_rooms(id), email text NOT NULL,
   expires timestamptz NOT NULL, revoked timestamptz, permission text, removed boolean DEFAULT false
 );
+-- NULL is explicitly revocable access. Keep legacy timed grants unchanged.
+ALTER TABLE drive_grants ALTER COLUMN expires DROP NOT NULL;
 CREATE TABLE IF NOT EXISTS drive_decisions (
   id uuid PRIMARY KEY, owner text NOT NULL, matter text NOT NULL, kind text NOT NULL,
   revision int NOT NULL, payload jsonb NOT NULL, expires timestamptz NOT NULL, used timestamptz
@@ -46,12 +48,12 @@ CREATE TABLE IF NOT EXISTS drive_actions(action text PRIMARY KEY,decision uuid N
 CREATE TABLE IF NOT EXISTS review_web (
   decision uuid PRIMARY KEY REFERENCES drive_decisions ON DELETE CASCADE,
   token_hash text UNIQUE NOT NULL, binding text NOT NULL, failures int NOT NULL DEFAULT 0,
-  session_hash text, subject text, challenge text, pending jsonb
+  session_hash text, subject text, challenge text
 );
 CREATE TABLE IF NOT EXISTS review_accounts(account text PRIMARY KEY,subject text NOT NULL);
-CREATE TABLE IF NOT EXISTS review_keys (
-  account text PRIMARY KEY, subject text NOT NULL, credential text UNIQUE NOT NULL,
-  public_key bytea NOT NULL, counter bigint NOT NULL
+CREATE TABLE IF NOT EXISTS review_devices(
+  token_hash text PRIMARY KEY, account text NOT NULL REFERENCES review_accounts,
+  matter text NOT NULL, expires timestamptz NOT NULL
 );
 ALTER TABLE drive_actions ADD COLUMN IF NOT EXISTS via text DEFAULT 'vault';
 ALTER TABLE drive_actions ADD COLUMN IF NOT EXISTS outcome text;

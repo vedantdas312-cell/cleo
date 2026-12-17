@@ -158,11 +158,11 @@ test('verified channel identity scopes review tools and source references across
   const drive=await proposal('review_invitation','vault');
   assert.equal(drive.status,'google_connection_required');
   const web=await proposal('prepare_handoff');
-  assert.equal(web.status,'web_approval_required');assert.doesNotMatch(JSON.stringify(web),/private text/);
+  assert.equal(web.status,'introduction_card');assert.doesNotMatch(JSON.stringify(web),/private text/);
   const vault=await proposal('prepare_handoff','vault');
-  assert.equal(vault.approval_input.details,'private text');
-  const vaultFallback=await signed('/tools/offer_review_link',{...viaWorker,input:vault.approval_input});
-  assert.equal((await vaultFallback.json()).status,'web_approval_required');
+  assert.equal(vault.status,'introduction_card');
+  assert.equal(vault.approval_input,undefined);
+  assert.equal((await signed('/tools/approve_review_action',viaWorker)).status,404);
   assert.equal(stop.status,200);assert.equal((await db.owned(owner,native.matter_id)).updates,false);
 });
 

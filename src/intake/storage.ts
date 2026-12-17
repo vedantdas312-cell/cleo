@@ -69,11 +69,11 @@ function id(value: string) {
 }
 type Permission={id:string;type:string;emailAddress?:string;role:string;deleted?:boolean;expirationTime?:string};
 type InputFile={id:string;name:string;size:number;mime:string;sha256:string;revision:string;folder:boolean};
-type Scope={client:string; uploads:string;lawyer?:string;until?:Date};
+type Scope={client:string; uploads:string;lawyer?:string;until?:Date|null};
 export async function matterVault(pool:import('pg').Pool|import('pg').PoolClient,env:NodeJS.ProcessEnv,owner:string,matter:string){
   const {rows:[scope]}=await pool.query(`SELECT r.client_email AS client,s.folder AS uploads,g.email AS lawyer,g.expires AS until
     FROM intake_rooms r JOIN intake_sections s ON s.room=r.id AND s.category='client'
-    LEFT JOIN drive_grants g ON g.room=r.id AND g.revoked IS NULL AND g.expires>now()
+    LEFT JOIN drive_grants g ON g.room=r.id AND g.revoked IS NULL AND NOT g.removed AND (g.expires IS NULL OR g.expires>clock_timestamp())
     WHERE r.owner=$1 AND r.matter=$2`,[owner,matter]);
   return new Vault(env,scope);
 }
@@ -139,15 +139,17 @@ export class Vault {
       if(email===this.scope.client){
         configured(p.role==='reader'||(p.role==='writer'&&(writable||file===this.scope.uploads)));
       }else{
-        configured(email===this.scope.lawyer&&p.role==='reader'&&p.expirationTime&&this.scope.until&&
-          Date.parse(p.expirationTime)<=this.scope.until.getTime()+1000);
+        configured(email===this.scope.lawyer&&p.role==='reader'&&
+          (this.scope.until===null?!p.expirationTime:p.expirationTime&&this.scope.until&&
+            Date.parse(p.expirationTime)<=this.scope.until.getTime()+1000));
       }
     }
   }
 
-  async share(file:string,email:string,role:'writer'|'reader',until?:Date){
+  async share(file:string,email:string,role:'writer'|'reader',until?:Date|null){
     configured(email!==this.principal()&&this.scope);
-    if(until)configured(role==='reader'&&email===this.scope.lawyer&&until>new Date()&&until.getTime()===this.scope.until?.getTime());
+    if(until===null)configured(role==='reader'&&email===this.scope.lawyer&&this.scope.until===null);
+    else if(until)configured(role==='reader'&&email===this.scope.lawyer&&until>new Date()&&until.getTime()===this.scope.until?.getTime());
     else configured(email===this.scope.client&&(role==='reader'||file===this.scope.uploads));
     const find=async()=> (await this.permissions(file)).find(p=>p.type==='user'&&!p.deleted&&p.emailAddress?.toLowerCase()===email&&p.role===role);
     const existing=await find();
@@ -160,6 +162,7 @@ export class Vault {
     }
     const grant=existing??await find();
     configured(grant?.id);
+    if(until===null)configured(!grant.expirationTime);
     if(until&&(!grant.expirationTime||Math.abs(Date.parse(grant.expirationTime)-until.getTime())>1000||!Number.isFinite(Date.parse(grant.expirationTime)))){
       if(!existing)await this.remove(file,email);
       throw Error('Drive could not confirm expiring access.');

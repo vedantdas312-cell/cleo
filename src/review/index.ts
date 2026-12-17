@@ -9,7 +9,7 @@ import { matterNamespace, Supermemory } from '../supermemory.ts';
 import { Ledger, schema } from './ledger.ts';
 import { Runner } from './runner.ts';
 import {WebApprovals} from './web-approvals.ts';
-import {consume,propose,type Proof,type Approved} from './approvals.ts';
+import {propose,type Proof,type Approved} from './approvals.ts';
 import {History,digest} from '../handoff/history.ts';
 import {address} from '../handoff/mail.ts';
 import { Coordinator,card } from '../handoff/index.ts';
@@ -46,7 +46,7 @@ export class Review {
       if(address(env.AGENTMAIL_INBOX_ID)!=='teya-review@agentmail.to')throw Error('Use the dedicated review inbox.');
       this.handoff=new Coordinator(db,env,notify);
     }
-    this.cards=new MatterCards(db,env.PUBLIC_URL!,env.INTAKE_SECRET!,this.handoff);
+    this.cards=new MatterCards(db,env.PUBLIC_URL!,env.INTAKE_SECRET!);
     const intake=this.intake=new Intake(db,env);
     const investigator=new Investigator(env);
     if(env.SUPERMEMORY_API_KEY) this.memory=new Supermemory(env.SUPERMEMORY_API_KEY);
@@ -149,16 +149,6 @@ export class Review {
     }
     const id=field(i.matter_id);
     const m=await db.owned(owner,id);
-    if(this.web&&(action==='offer_review_link'||(action==='approve_review_action'&&!context?.preflight&&context?.approval===undefined))){
-      return this.web.offer(m,i,context);
-    }
-    if(action==='approve_review_action'){
-      const decision=await consume(db,m,i,context);
-      if(!decision)return {valid:true};
-      if(this.web)return this.web.finish({id:decision.decisionId,owner,matter:id,kind:decision.kind,revision:decision.revision,
-        payload:{title:field(i.title),details:decision.details,data:decision.data},expires:new Date()});
-      return this.execute(owner,id,decision);
-    }
     if(action==='review_invitation'){
       const links=await this.intake.links(owner,id);
       const email=address(field(i.email));
@@ -215,7 +205,8 @@ export class Review {
     }
     if(action==='show_review_card'){
       if(!['lawyer','explain'].includes(field(i.topic)))throw new DocumentError('Choose a supported card.');
-      const card=await this.cards?.issue(m,context,i.topic==='lawyer'?'lawyer':'explain',field(i.finding_id)||undefined);
+      if(i.topic==='lawyer')return this.introduction(m);
+      const card=await this.cards?.issue(m,context,'explain',field(i.finding_id)||undefined);
       return card??{status:'unavailable',instruction:'No eligible card. Explain in plain text and flag anything that is unverified. Do not send an email.'};
     }
     if(action==='review_findings'){
@@ -234,15 +225,17 @@ export class Review {
     if(action==='prepare_handoff'){
       if(i.expected_revision!==m.revision)
         throw new DocumentError('This review has changed. Request a fresh introduction card.');
-      const {rows}=await db.pool.query(`SELECT receipt->>'name' AS name,digest FROM cr_files WHERE matter=$1 ORDER BY created`,[id]);
+      return this.introduction(m);
+    }
+    throw new DocumentError('Unknown review operation.');
+  }
+  private async introduction(m:import('./ledger.ts').Matter){
+      const db=this.db,{owner,id}=m;
       if(!this.history||!m.history_start||(await db.pool.query('SELECT FROM cr_matters WHERE owner=$1 AND id<>$2 LIMIT 1',[owner,id])).rowCount)
         throw new DocumentError('Cannot isolate this matter’s conversation. Nothing shared.');
       const transcript=await this.history.snapshot(owner,m.history_start);
       const preview=await this.handoff?.preview(owner,id,db.pool,undefined,transcript);
-      const status=await this.status(owner,id);
-      if(!preview)return {files:rows,status,instruction:'No new introduction is available. Check review and sharing status.'};
-      return {card,files:rows,review:status,...await propose(db,m,'intro','Introduce Jesse and share for 24 hours',preview.details,{grant:preview.grant,transcript,epoch:m.share_epoch})};
-    }
-    throw new DocumentError('Unknown review operation.');
+      if(!preview)throw new DocumentError('No new introduction is available. Check review and sharing status.');
+      return propose(db,m,'intro','Introduce us',preview.details,{grant:preview.grant,transcript,epoch:m.share_epoch});
   }
 }
