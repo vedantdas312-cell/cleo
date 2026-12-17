@@ -65,6 +65,10 @@ test('deployment ZIP includes only tracked app inputs and the requested revision
   assert.ok((await zip.file('Dockerfile').async('string')).endsWith(`ENV CLEO_BUILD_SHA=${head}\n`));
   if(zip.file('src/meeting-latency.ts'))assert.ok(zip.file('scripts/meeting-latency.ts'));
   assert.ok(zip.file('web/index.html'));
+  const webManifest = JSON.parse(await zip.file('web/package.json').async('string'));
+  assert.equal(webManifest.name, '@teya/web');
+  assert.ok(!zip.folder(/^desktop\//).length);
+  assert.ok(zip.file('src/speech/realtime.ts'));
   assert.ok(zip.file('web/vite.config.ts'));
   await assert.rejects(sourceArchive('main'));
 });
