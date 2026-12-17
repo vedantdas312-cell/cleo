@@ -96,6 +96,19 @@ try {
     headers: { 'Content-Type': 'application/json', 'X-Orchid-Api-Key': environment.KEIKI_WEBHOOK_KEY },
   });
   assert.equal(denied.status, 422, 'Phone mismatches must be refused, even in an authenticated webhook.');
+  assert.equal((await request('/speech/introduction.m4a')).headers.get('content-type'),'audio/mp4');
+  const noteBody=JSON.parse(body);
+  noteBody.input={spoken:'The draft changes the payment date. Please check it before you sign.'};
+  const note=await fetch(base+'/tools/render_voice_note',{method:'POST',body:JSON.stringify(noteBody),
+    headers:{'Content-Type':'application/json','X-Orchid-Api-Key':environment.KEIKI_WEBHOOK_KEY},
+    signal:AbortSignal.timeout(90000)});
+  assert.equal(note.status,200);
+  const clip=new URL((await note.json()).download_url);
+  assert.match(clip.pathname,/^\/speech\/[a-zA-Z0-9_-]{32}\.m4a$/);
+  const play=await request(clip.pathname);
+  assert.equal(play.headers.get('cache-control'),'no-store');
+  assert.equal(Buffer.from(await play.arrayBuffer()).toString('ascii',4,8),'ftyp');
+  assert.equal((await request('/speech/unknown.m4a')).status,404);
   const first = await draft();
   const second = await draft('+15555550101');
   const firstUrl=new URL(first.download_url),secondUrl=new URL(second.download_url);
