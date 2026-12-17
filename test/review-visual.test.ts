@@ -167,6 +167,16 @@ test('draw a calendar only for explicit, valid dates and distinguish verified ma
   assert.match(markup,/<mark>shall<\/mark>/);assert.match(markup,/<mark>may<\/mark>/);
 });
 
+test('an inserted or removed phrase is highlighted on the side where it exists',()=>{
+  const base='The founder must assign inventions created during the engagement.';
+  const expanded=base.replace('during','before or during');
+  for(const pair of [[base,expanded],[expanded,base]]){
+    const html=renderLesson(build(pair)!);
+    assert.match(html,/<mark>before or<\/mark>/);
+    assert.doesNotMatch(html,/<mark>must<\/mark>/);
+  }
+});
+
 test('opted-in completion prompts a private walkthrough without another client message',options,async t=>{
   const {db,pool,owner,m,review}=await ready(t);
   let visual:any,notice='';

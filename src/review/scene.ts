@@ -51,10 +51,12 @@ function emphasizeChange([a,b]:Citation[]) {
   while(prefix<Math.min(x.length,y.length)&&x[prefix]===y[prefix])prefix++;
   while(prefix+suffix<Math.min(x.length,y.length)&&x.at(-suffix-1)===y.at(-suffix-1))suffix++;
   const delta=(tokens:string[])=>tokens.slice(prefix,tokens.length-suffix).join(' ');
-  if(prefix+suffix<3||!delta(x)||!delta(y)||Math.max(delta(x).length,delta(y).length)>60)return;
-  if(a.quote.split(delta(x)).length===2&&b.quote.split(delta(y)).length===2){
-    a.focus=delta(x);b.focus=delta(y);
-  }
+  if(prefix+suffix<3||Math.max(delta(x).length,delta(y).length)>60)return;
+  // An insertion or removal has no opposite phrase to mark. Never emphasize
+  // an unchanged modal on both sides when the actual edit is elsewhere.
+  a.focus='';b.focus='';
+  if(delta(x)&&a.quote.split(delta(x)).length===2)a.focus=delta(x);
+  if(delta(y)&&b.quote.split(delta(y)).length===2)b.focus=delta(y);
 }
 
 // A citation list is not a timeline. Require one unambiguous ISO date per
