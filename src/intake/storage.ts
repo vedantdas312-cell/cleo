@@ -13,6 +13,14 @@ export type Upload = { id: string; name: string; size: number; mime: string };
 export type Stored = { matterFolder?: string; sharedDrive: string; driveId: string; sha256: string; revision: string; folder: string; size: number };
 export type ReadBlock = (offset: number) => Promise<Buffer>;
 export class Rejected extends Error {}
+export class DriveNotReady extends Error {}
+function checkDriveResponse(response:Response) {
+  // A just-created shared drive or folder can still be invisible to a subsequent
+  // request. Invalid metadata, 403s and ACL failures must still fail closed.
+  if ([404,408,429,500,502,503,504].includes(response.status))
+    throw new DriveNotReady('Drive setup temporarily unavailable.');
+  configured(response.ok);
+}
 
 function configured(value: unknown): asserts value {
   if (!value) throw new Error('Intake storage unavailable');
@@ -125,7 +133,7 @@ export class Vault {
 
   private async permissions(file:string):Promise<Permission[]>{
     const response=await this.request(api+'/'+id(file)+'/permissions?supportsAllDrives=true&pageSize=100&fields=nextPageToken,permissions(id,type,emailAddress,deleted,role,expirationTime)');
-    configured(response.ok);
+    checkDriveResponse(response);
     const list=await response.json();
     configured(!list.nextPageToken&&Array.isArray(list.permissions));
     return list.permissions;
@@ -269,7 +277,7 @@ export class Vault {
   private async inspect(sharedDrive: string, file: string, missingOk = false,writable=false) {
     const response = await this.request(api + '/' + id(file) + '?supportsAllDrives=true&fields=' + fields);
     if (missingOk && response.status === 404) return null;
-    configured(response.ok);
+    checkDriveResponse(response);
     const info = await response.json();
     configured(info.id === file && info.trashed === false && info.driveId === id(sharedDrive));
     await this.privateAccess(file,false,writable);
@@ -286,7 +294,10 @@ export class Vault {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ id:id(folder),name,mimeType:folderMime,parents:[parent] }),
       });
-      configured(result.status === 409 || (result.ok && (await result.json()).id === folder));
+      if (result.status !== 409) {
+        checkDriveResponse(result);
+        configured((await result.json()).id === folder);
+      }
     }
     const info = await this.inspect(sharedDrive,folder);
     configured(info.parents?.length === 1 && info.parents[0] === parent && info.mimeType === folderMime);

@@ -62,7 +62,10 @@ test('verified Google setup, automatic Drive layout, nested uploads, scan, versi
     }
     if(!key&&init.method==='POST'){
       const data=JSON.parse(String(init.body));
+      folderPosts++;
+      if(folders.has(data.id))return new Response(null,{status:409});
       folders.set(data.id,{...data,driveId:'drive',trashed:false});
+      if(transient){transient=false;return new Response(null,{status:503});}
       return Response.json({id:data.id});
     }
     if(!key){
@@ -78,7 +81,7 @@ test('verified Google setup, automatic Drive layout, nested uploads, scan, versi
     }
     return Response.json(key==='terms'?terms():key==='nested'?nested:folders.get(key));
   });
-  let count=0;
+  let count=0,transient=true,folderPosts=0;
   const call=(action:string,data:Record<string,unknown>,context?:any):Promise<any>=>review.tool(owner,action,data,context);
   const {matter_id}=await call('open_review',{objective:'Review all signed agreements',request_id:'drive-setup'});
   const invite=()=>call('review_invitation',{matter_id,email});
@@ -88,6 +91,12 @@ test('verified Google setup, automatic Drive layout, nested uploads, scan, versi
   await assert.rejects(call('approve_review_action',{...first,approval:proof().approval},{channel}));
   await assert.rejects(call('approve_review_action',first,proof()));
   await assert.rejects(intake.connect(owner,matter_id,email,0));
+  // Transient setup retried on the same IDs. The writer permission rejection
+  // was not retried, and the original reader grant was rolled back.
+  assert.equal(folderPosts,5);
+  assert.equal(folders.size,4);
+  assert.equal(count,4);
+  assert.equal(writes.length,1);
   assert.equal((await intake.links(owner,matter_id)).connected,false);
   await assert.rejects(intake.refresh(owner,matter_id,true));
   assert.equal((await intake.links(owner,matter_id)).connected,false);
