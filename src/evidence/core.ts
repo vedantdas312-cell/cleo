@@ -66,6 +66,8 @@ export async function command(dir: string, tool: string, args: string[], seconds
       child.once('close', resolve);
     });
     check(!stopped, tool + ' exceeded the time or output limit.');
+    if (tool === 'bwrap' && status !== 0 && /^bwrap: .*?(namespace|operation not permitted|permission denied)/im.test(error))
+      throw new Blocked('Word sandbox setup denied or unavailable.');
     if (status !== 0 && /password|encrypted/i.test(error)) throw new Blocked('Encrypted or password-protected file.');
     check(status === 0, tool + ' failed or is unavailable. Review the original file.');
     return { stdout: Buffer.concat(chunks).toString('utf8'), warnings: error.trim() !== '' };
@@ -73,9 +75,9 @@ export async function command(dir: string, tool: string, args: string[], seconds
 }
 
 // Split without discarding any characters or bisecting a surrogate pair.
-export function* chunksOf(text: string) {
+export function* chunksOf(text: string, limit = 32000) {
   for (let start = 0; start < text.length;) {
-    let end = Math.min(start + 32000, text.length);
+    let end = Math.min(start + limit, text.length);
     if (end < text.length && /[\ud800-\udbff]/.test(text[end - 1])) end--;
     yield text.slice(start, end);
     start = end;

@@ -8,7 +8,7 @@ const origin = 'https://cleo.invalid';
 const env = { PUBLIC_URL: origin, INTAKE_SECRET: 's'.repeat(48), INTAKE_SCAN_URL: 'https://scanner.invalid/check', INTAKE_SCAN_TOKEN: 'synthetic' };
 
 test('reject unsafe names, unexpected types, oversized files', () => {
-  for (const name of ['../foo.pdf','a\\a.pdf','file\n.pdf','a\u202edoc.pdf','file.html','file.priv','<b>.pdf','.pdf','pdf','file.ctor','a\ud800.pdf']) {
+  for (const name of ['../foo.pdf','a\\a.pdf','file\n.pdf','a\u202edoc.pdf','file.js','file.priv','<b>.pdf','.pdf','pdf','file.ctor','a\ud800.pdf']) {
     assert.throws(() => metadata(name,9),name);
   }
   for (const size of [0,-1,'1',NaN,1.1,512*chunkSize+1]) assert.throws(() => metadata('a.pdf',size));

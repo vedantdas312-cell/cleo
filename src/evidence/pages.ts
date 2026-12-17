@@ -89,6 +89,8 @@ export async function* wordPages(source: Source): AsyncGenerator<Row> {
   const args = ['--unshare-all', '--die-with-parent', '--new-session', '--cap-drop', 'ALL',
     '--ro-bind', '/usr', '/usr', '--symlink', 'usr/bin', '/bin', '--symlink', 'usr/lib', '/lib',
     '--symlink', 'usr/lib64', '/lib64', '--ro-bind', '/etc/fonts', '/etc/fonts',
+    // Debian packages can symlink the application configuration outside /usr.
+    '--ro-bind-try', '/etc/libreoffice', '/etc/libreoffice',
     '--ro-bind-try', '/etc/ld.so.cache', '/etc/ld.so.cache', '--dev', '/dev', '--proc', '/proc',
     '--bind', workspace, '/work', '--ro-bind', source.file, '/input.docx', '--chdir', '/work', '--setenv', 'HOME', '/work',
     '--setenv', 'TMPDIR', '/work', '--dir', '/tmp', '/usr/bin/libreoffice',
@@ -96,6 +98,6 @@ export async function* wordPages(source: Source): AsyncGenerator<Row> {
     '--nolockcheck', '--nofirststartwizard', '--convert-to', 'pdf:writer_pdf_Export', '--outdir', '/work', '/input.docx'];
   await command(source.dir, 'bwrap', args, 100);
   const result = join(workspace, 'input.pdf');
-  check((await lstat(result)).isFile(), 'Word conversion did not produce a regular file.');
+  check((await lstat(result).catch(() => undefined))?.isFile(), 'Word conversion did not produce a regular file.');
   yield* pdf(source, result, 'docx');
 }

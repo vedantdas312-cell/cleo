@@ -48,7 +48,7 @@ test('rejects mismatches, missing content, unsupported formats and late invalid 
   }
   assert.ok((await read('empty.txt', ''))[0].blocked);
   const rows = await read('late.txt', Buffer.concat([Buffer.alloc(64000, 65), Buffer.from([255])]));
-  assert.equal(rows[0].text.length, 32000);
+  assert.equal(rows.slice(0, -1).map(r => r.text).join(''), 'A'.repeat(64000));
   assert.match(rows.at(-1)!.blocked!, /UTF-8/);
 });
 
@@ -126,12 +126,13 @@ test('spreadsheet includes shared strings, hidden sheets, formulas, raw values, 
 test('Word comments and tracked changes are indexed even if pagination is unavailable', async () => {
   const word = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
   const parts = {
-    '[Content_Types].xml': '<Types><Override ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>',
+    '_rels/.rels': '<Relationships><Relationship Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>',
+    '[Content_Types].xml': '<Types><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>',
     'word/document.xml': '<w:document ' + word + '><w:body><w:p><w:del w:author="Alice"><w:r><w:delText>old</w:delText></w:r></w:del><w:ins><w:r><w:t>new</w:t></w:r></w:ins></w:p></w:body></w:document>',
     'word/comments.xml': '<w:comments ' + word + '><w:comment w:id="1"><w:p><w:r><w:t>Check cost</w:t></w:r></w:p></w:comment></w:comments>',
   };
   const rows = await read('draft.docx', await zip(parts));
-  const annotations = rows.filter(r => r.kind === 'docx-changes').map(r => r.text).join('');
+  const annotations = rows.filter(r => r.kind === 'word-changes').map(r => r.text).join('');
   assert.match(annotations, /Alice.*old/);
   assert.match(annotations, /new/);
   assert.match(annotations, /Check cost/);
@@ -221,4 +222,69 @@ test('walkthrough uses actual extracted PDF passages and drops a citation absent
   assert.match(renderLesson(lesson),/Comparison.pdf · p. 2/);
   finding.sources[1].quote='Payment is $50,000.';
   assert.equal(planLesson(finding,pages),undefined);
+});
+
+test('Word text stays reviewable with no renderer, directly and inside ZIP, with separately identified gaps', async t => {
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+  Object.defineProperty(process, 'platform', { value: 'darwin' });
+  t.after(() => Object.defineProperty(process, 'platform', platform));
+  const w = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
+  const para = (text: string) => '<w:p><w:r><w:t>' + text + '</w:t></w:r></w:p>';
+  const terms = 'x'.repeat(4999) + '🪐 Payment '.repeat(650) + 'END';
+  const body = para(terms) + '<w:tbl><w:tr><w:tc>' + para('Exact payment') + '</w:tc></w:tr></w:tbl>' +
+    '<w:p><w:del><w:r><w:delText>revoked</w:delText></w:r></w:del><w:ins><w:r><w:t>current</w:t></w:r></w:ins></w:p>';
+  const parts = {
+    '_rels/.rels': '<Relationships><Relationship Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>',
+    '[Content_Types].xml': '<Types><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>',
+    'word/_rels/document.xml.rels': '<Relationships><Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer1.xml"/></Relationships>',
+    'word/header1.xml': '<w:hdr ' + w + '>' + para('Header A') + '</w:hdr>',
+    'word/footer1.xml': '<w:ftr ' + w + '>' + para('Footer B') + '<w:p><w:r><w:instrText> PAGE </w:instrText><w:instrText> NUMPAGES \\* MERGEFORMAT </w:instrText></w:r></w:p></w:ftr>',
+    'word/footnotes.xml': '<w:footnotes ' + w + '><w:footnote w:id="1">' + para('Note C') + '</w:footnote></w:footnotes>',
+    'word/endnotes.xml': '<w:endnotes ' + w + '><w:endnote w:id="1">' + para('Note D') + '</w:endnote></w:endnotes>',
+  };
+  const doc = (content: string) => zip({ ...parts, 'word/document.xml': '<w:document ' + w + '><w:body>' + content + '</w:body></w:document>' });
+  const bytes = await doc(body + '<w:sectPr><w:footerReference xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:id="rId3"/></w:sectPr>');
+  const digest = createHash('sha256').update(bytes).digest('hex');
+  for (const [path, rows] of [
+    ['Terms.DOCX', await read('Terms.DOCX', bytes)],
+    ['set.zip!/a/Terms.docx', await read('set.zip', await zip({ 'a/Terms.docx': bytes }))],
+  ] as const) {
+    assert.ok(rows.every(r => !r.blocked && r.sha256 === digest && r.text.trim() && r.text.length <= 5000 && r.text.isWellFormed()));
+    const main = rows.filter(r => r.path === path);
+    const {planLesson}=await import('../src/review/scene.ts');
+    const {renderLesson}=await import('../src/review/scene-view.ts');
+    const last=main.at(-1)!;
+    const lesson=planLesson({verified:true,priority:'high',title:'Check payment',action:'Check the signed copy.',
+      consequence:'The terms may differ.',counterpoint:'The signature date matters.',
+      sources:[{pageId:'abc',quote:'Exact payment'}]},
+      [{id:'abc',path,kind:last.kind,page:last.page,content:last.text,digest}]);
+    assert.ok(lesson);
+    assert.ok(renderLesson(lesson).includes(path+' · unit '+last.page));
+    assert.ok(main.length >= 3 && main.every((r,i) => r.kind === 'word-text' && r.page === i+1));
+    assert.equal(main.map(r => r.text).join(''), terms + '\nExact payment\n\t\ncurrent\n');
+    assert.ok(rows.some(r => r.kind === 'word-changes' && r.text.includes('revoked')));
+    for (const label of ['Header A','Footer B','Note C','Note D']) assert.ok(rows.some(r => r.text.includes(label)));
+  }
+  const mixed = await read('mixed.docx', await doc(para('Verified') + '<w:drawing/><w:altChunk/>'));
+  assert.ok(mixed.some(r => r.text.includes('Verified') && !r.blocked));
+  assert.ok(mixed.some(r => r.blocked?.includes('visual')));
+  for (const content of ['<w:p/>', para('Text') + '<w:r><w:instrText>INCLUDETEXT "remote"</w:instrText></w:r>', para('Text') + '<w:footnoteReference w:id="7"/>', '<w:p><w:t><w:t>bad</w:t></w:t></w:p>'])
+    assert.ok((await read('bad.docx', await doc(content))).some(r => r.blocked));
+});
+
+test('static HTML preserves case, entities, table boundaries and the tail without fetching or executing resources', async t => {
+  const network = t.mock.method(globalThis, 'fetch', () => { throw Error('unexpected network call'); });
+  const text = 'Term '.repeat(6000);
+  const html = '<!doctype html><html><head><style>body{display:none}</style></head><body><h1>Fee &amp; Costs</h1>' +
+    '<script src="https://invalid.test">fetch("bad")</script><table><tr><td>ONE</td><td>€5</td></tr></table>' +
+    '<p>' + text + 'End.</p></body></html>';
+  const rows = await read('Terms.HTML', html);
+  assert.ok(rows.every((r,i) => !r.blocked && r.kind === 'html' && r.page === i+1 && r.text.length <= 5000));
+  assert.equal(rows.map(r => r.text).join(''), 'Fee & Costs\nONE\t€5\t\n' + text + 'End.\n');
+  const media = await read('media.htm','<p>Text</p><img src="https://invalid.test" alt="Signature">');
+  assert.match(media[0].text,/Signature/);
+  assert.ok(media.at(-1)?.blocked);
+  assert.equal(network.mock.callCount(),0);
+  for (const invalid of ['<script>bad</script>', '<div>'.repeat(300)+'deep', '\x00hidden', Buffer.from([255])])
+    assert.ok((await read('bad.html',invalid))[0].blocked);
 });

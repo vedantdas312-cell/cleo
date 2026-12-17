@@ -107,7 +107,10 @@ export class Intake {
           if(!readable)unsupported++;else total+=file.size;
           const {rows:[receipt]}=await q.query(`INSERT INTO intake_receipts(id,room,name,mime,size,position,stage,drive_id,revision,sha256,source_id,path_ids)
             VALUES($1,$2,$3,$4,$5,$5,$6,$7,$8,$9,$10,$11)
-            ON CONFLICT(room,source_id,revision) DO UPDATE SET path_ids=EXCLUDED.path_ids,stage=EXCLUDED.stage
+            ON CONFLICT(room,source_id,revision) DO UPDATE SET path_ids=EXCLUDED.path_ids,stage=EXCLUDED.stage,
+              name=CASE WHEN intake_receipts.size=0 THEN EXCLUDED.name ELSE intake_receipts.name END,
+              mime=CASE WHEN intake_receipts.size=0 THEN EXCLUDED.mime ELSE intake_receipts.mime END,
+              size=CASE WHEN intake_receipts.size=0 THEN EXCLUDED.size ELSE intake_receipts.size END
             RETURNING id`,[randomUUID(),room.id,name,meta?.mime||file.mime,meta?.size||0,readable?'received':'unsupported',key,revision,file.sha256,file.id,JSON.stringify(parents)]);
           if(!readable||!meta)continue;
           if(await this.db.receipt(owner,matter,{driveId:receipt.id,name:meta.name,location:name,mime:meta.mime,size:meta.size,sha256:file.sha256},q))added++;

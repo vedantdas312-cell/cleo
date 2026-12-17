@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {setup} from './handoff-fixture.ts';
+import {extractEvidence} from '../src/evidence/index.ts';
 import {hash} from '../src/intake/access.ts';
 import {matterVault} from '../src/intake/storage.ts';
 import {card} from '../src/handoff/index.ts';
@@ -17,10 +18,10 @@ test('verified Google setup, automatic Drive layout, nested uploads, scan, versi
   const folders=new Map<string,any>(),permissions=new Map<string,any[]>();
   const writes:string[]=[];
   let failWriter=true,wrongExpiry=true,unsafe=false,scans=0,downloads=0,revision='r1';
-  const binary=()=>Buffer.from('Signed terms '+revision);
+  const binary=()=>Buffer.from(revision==='r2'?'<p>Signed &amp; revised</p>':'Signed terms '+revision);
   const item=(id:string,parent:string,name:string,mimeType:string)=>({id,parents:[parent],driveId:'drive',trashed:false,name,mimeType});
   const nested=item('nested','f2','Signed','application/vnd.google-apps.folder');
-  const terms=()=>({...item('terms','nested','Terms.txt','text/plain'),size:String(binary().length),sha256Checksum:hash(binary()),headRevisionId:revision});
+  const terms=()=>({...item('terms','nested',revision==='r2'?'Terms.html':'Terms.txt','text/plain'),size:String(binary().length),sha256Checksum:hash(binary()),headRevisionId:revision});
   const acl=(key:string):any[]=>{
     const parent=folders.get(key)?.parents[0];
     const inherited=parent?acl(parent):[{emailAddress:admin,id:'admin',type:'user',role:'organizer'}];
@@ -33,7 +34,7 @@ test('verified Google setup, automatic Drive layout, nested uploads, scan, versi
     if(url.host==='scanner.invalid'){
       scans++;
       const bytes=Buffer.from(await new Response(init.body).arrayBuffer());
-      return Response.json({sha256:hash(bytes),clean:true,encrypted:false,safeStructure:true,mime:'text/plain'});
+      return Response.json({sha256:hash(bytes),clean:true,encrypted:false,safeStructure:true,mime:revision==='r2'?'text/html':'text/plain'});
     }
     assert.equal(url.origin,'https://www.googleapis.com');
     if(url.pathname.endsWith('/about'))return Response.json({user:{emailAddress:admin}});
@@ -114,8 +115,20 @@ test('verified Google setup, automatic Drive layout, nested uploads, scan, versi
   assert.equal(await new Response(stream).text(),binary().toString());
   assert.equal(scans,1);assert.equal(downloads,1);
   revision='r2';
+  // A pre-upgrade unsupported Drive entry has no validated size. It must
+  // become downloadable under the same revision when support is added.
+  await pool.query(`INSERT INTO intake_receipts(id,room,name,mime,size,stage,drive_id,revision,sha256,source_id)
+    SELECT gen_random_uuid(),id,'Signed / Terms.html','text/plain',0,'unsupported','terms:r2','r2',$2,'terms'
+    FROM intake_rooms WHERE matter=$1`,[matter_id,hash(binary())]);
   assert.equal((await intake.refresh(owner,matter_id)).added,1);
   assert.equal((await db.owned(owner,matter_id)).sealed,false);
+  const {rows:[updated]}=await pool.query('SELECT receipt FROM cr_files WHERE matter=$1 AND digest=$2',[matter_id,hash(binary())]);
+  const html=await intake.download(owner,matter_id,updated.receipt.driveId);
+  const rows=[];
+  for await(const row of extractEvidence(html,updated.receipt.name))rows.push(row);
+  assert.equal(rows[0].text.trim(),'Signed & revised');
+  assert.equal(rows[0].sha256,hash(binary()));
+  assert.equal(scans,2);
   const until=new Date(Date.now()+86400000);
   await pool.query('INSERT INTO drive_grants(id,room,email,expires) SELECT gen_random_uuid(),id,$2,$3 FROM intake_rooms WHERE matter=$1',[matter_id,card.email,until]);
   const vault=await matterVault(pool,env,owner,matter_id);

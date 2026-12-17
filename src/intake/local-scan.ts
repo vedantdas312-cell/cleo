@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { extname, join } from 'node:path';
 import { promisify } from 'node:util';
 import { Blocked, MiB, spool, type Budget } from '../evidence/core.ts';
+import { textFormats, utf8 } from '../evidence/text.ts';
 import { directory, officeParts, unpack } from '../evidence/zip.ts';
 import { chunkSize, formats, Rejected, type ReadBlock, type Upload } from './storage.ts';
 
@@ -51,11 +52,17 @@ async function inspect(dir: string, path: string, name: string, budget: Budget, 
   const mime = formats[ext as keyof typeof formats];
   const detected = (await run('file', ['-b', '--mime-type', '--', path], dir)).trim();
   const variants: Record<string, string[]> = {
-    csv: ['text/plain'], txt: ['text/csv'], wav: ['audio/x-wav'],
+    csv: ['text/plain'], txt: ['text/csv'], tsv: ['text/plain', 'text/csv'],
+    html: ['text/plain'], htm: ['text/plain'], md: ['text/plain', 'text/x-markdown'],
+    markdown: ['text/plain', 'text/x-markdown'], json: ['text/plain'], jsonl: ['text/plain', 'application/json'],
+    srt: ['text/plain'], vtt: ['text/plain'], wav: ['audio/x-wav'],
     m4a: ['audio/x-m4a'], docx: ['application/zip'], xlsx: ['application/zip'],
   };
   requireFile(detected === mime || variants[ext]?.includes(detected));
-  if (ext === 'pdf') {
+  if (Object.hasOwn(textFormats, ext)) {
+    // file(1) may only inspect a prefix. Validate the whole stream, including ZIP members.
+    for await (const _chunk of utf8(path)) { /* validation only */ }
+  } else if (ext === 'pdf') {
     const info = await run('pdfinfo', [path], dir);
     requireFile(/^Encrypted:\s+no\s*$/m.test(info) && /^Pages:\s+[1-9]\d*\s*$/m.test(info));
   } else if (ext === 'docx' || ext === 'xlsx') {
