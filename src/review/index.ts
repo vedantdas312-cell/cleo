@@ -205,7 +205,11 @@ export class Review {
     }
     if(action==='show_review_card'){
       if(!['lawyer','explain'].includes(field(i.topic)))throw new DocumentError('Choose a supported card.');
-      if(i.topic==='lawyer')return this.introduction(m);
+      if(i.topic==='lawyer'){
+        if(i.expected_revision!==m.revision)
+          throw new DocumentError('This review has changed. Request a fresh introduction card.');
+        return this.introduction(m);
+      }
       const card=await this.cards?.issue(m,context,'explain',field(i.finding_id)||undefined);
       return card??{status:'unavailable',instruction:'No eligible card. Explain in plain text and flag anything that is unverified. Do not send an email.'};
     }
@@ -221,11 +225,6 @@ export class Review {
       const visual=!offset&&rows.length?await this.cards?.issue(m,context,'auto').catch(()=>undefined):undefined;
       return {revision:m.revision,preliminary:true,findings:rows,next_offset:rows.length===8?offset+8:null,
         instruction:'Flag unverified findings as unresolved. Use original sources. Escalate legal judgments to independent counsel.',...visual};
-    }
-    if(action==='prepare_handoff'){
-      if(i.expected_revision!==m.revision)
-        throw new DocumentError('This review has changed. Request a fresh introduction card.');
-      return this.introduction(m);
     }
     throw new DocumentError('Unknown review operation.');
   }

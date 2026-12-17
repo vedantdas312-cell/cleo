@@ -2,10 +2,10 @@ import { paymentGuide } from './payment-guide.ts';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 
-// Only the public lawyer profile uses JS. Pin the exact local bundle and
+// Both Jesse cards use the exact same local bundle. Pin it on public cards and
 // leave the server-rendered, floating ticket intact in script-free viewers.
 const bundle = new URL('../../dist/landing/ticket.js', import.meta.url);
-const motion = existsSync(bundle) ? readFileSync(bundle, 'utf8').replace(/<\/script/gi,'<\\/script') : '';
+export const motion = existsSync(bundle) ? readFileSync(bundle, 'utf8').replace(/<\/script/gi,'<\\/script') : '';
 const motionHash = createHash('sha256').update(motion).digest('base64');
 export function cardPolicy(path: string) {
   const base = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none';";
@@ -31,7 +31,7 @@ export function screen(label:string,content:string,extraStyle=""){
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Teya · ${label}</title><style>${css}${extraStyle}</style></head>
   <body><header><span class="logo">teya</span>${label}</header><main>${content}</main></body></html>`;
 }
-const disclosure=(title:string,body:string)=>`<details><summary>${title}${icon('plus')}</summary><p>${body}</p></details>`;
+const disclosure=(title:string,body:string,extra="")=>`<details><summary>${title}${icon('plus')}</summary><p>${body}</p>${extra}</details>`;
 const note=(body:string)=>`<div class="hint">${icon('chat')}<span>${body}</span></div>`;
 const folder=`<svg class="folder" viewBox="0 0 100 86" fill="none" aria-hidden="true">
 <defs><pattern id="grid" width="4" height="4" patternUnits="userSpaceOnUse"><path d="M0 0H2V2H0Z" fill="#468cff"/></pattern></defs>
@@ -51,9 +51,9 @@ ${checklist.map(t=>`<label class="check"><input type="checkbox"><span>${t}</span
 ${disclosure('Where will my drafts go?', 'Look in 02 Teya Review &amp; Findings for the first pass and 03 Drafts &amp; Revisions for proposed edits. Your originals stay in the first folder.')}
 ${note('When you’re done in Drive, tell me “All uploaded” in Messages.')}`);
 // The portrait travels with the public card, with no third-party image request.
-export const portrait=readFileSync(new URL('./jesse-strauss.jpg',import.meta.url)).toString('base64');
-function lawyerPage() {
-  return screen('Lawyer introduction',`
+const portrait=readFileSync(new URL('./jesse-strauss.jpg',import.meta.url)).toString('base64');
+export function lawyerCard(attached:boolean) {
+  return `
 <div class="counsel">
 <div class="ticket-space"><div class="ticket-float"><div class="ticket-mount"></div>
 <div class="pass">
@@ -66,11 +66,14 @@ function lawyerPage() {
 <section class="fit"><h2>Why I’d ask Jesse</h2>
 <p>As Common Living’s general counsel, Jesse closed its Series C and D funding rounds.</p>
 <p>I’d ask him <mark>how much equity the investor keeps</mark> if the second payment never arrives.</p></section>
-${disclosure('What would Jesse receive?', 'When you tap Introduce us on your private card, I’ll introduce you both by email. Jesse gets a private brief, the full matter text transcript and viewing access to the entire matter folder, including drafts and new uploads, until you revoke access. Sent copies can’t be recalled.')}
-<p class="consent">This sample profile can’t send anything. Ask Teya for the introduction card for your review.</p>
-${motion ? `<script>${motion}</script>` : ''}`);
+${disclosure('What would Jesse receive?', 'When you tap Introduce us on your private card, I’ll introduce you both by email and copy you. Jesse gets my private brief, the full matter text transcript and viewing access to the entire matter folder, including drafts and new uploads. He can view the folder and ask me questions until you revoke access in Messages. Sent and downloaded copies can’t be recalled.',attached?`
+<details><summary>Read both emails${icon('plus')}</summary><div class="private" id="emails"></div></details>
+<details><summary>Read the transcript${icon('plus')}</summary><div class="private" id="transcript"></div></details>`:'')}
+${attached?'<button class="primary" type="button" id="introduce">Introduce us</button>':
+  '<details class="preview"><summary class="primary">Introduce us</summary><p>This is a sample profile. Open the card for your review in Messages to request an introduction.</p></details>'}
+<p class="consent">One tap on your private card sends both emails, including the transcript to Jesse, and shares the folder until you revoke access.</p>`;
 }
-const lawyer=lawyerPage();
+const lawyer=screen('Lawyer introduction',lawyerCard(false)+(motion ? `<script>${motion}</script>` : ''));
 const payment=screen('Clause walkthrough',paymentGuide());
 const guides=new Map([['upload',upload],['lawyer',lawyer],['payment',payment]]);
 export const renderGuide=(name:string)=>guides.get(name);

@@ -74,7 +74,7 @@ async function ready(t:TestContext){
   const address=server.address();assert.ok(address&&typeof address!=='string');
   const get=(url:string,body?:string,cookie='',origin=f.env.PUBLIC_URL)=>fetch('http://127.0.0.1:'+address.port+new URL(url).pathname,
     {method:body?'POST':'GET',body,headers:{cookie,origin,'content-type':'application/x-www-form-urlencoded'}});
-  const show=async(topic:string)=>review.tool(owner,'show_review_card',{matter_id:m.id,topic},direct) as Promise<any>;
+  const show=async(topic:string)=>review.tool(owner,'show_review_card',{matter_id:m.id,topic,expected_revision:m.revision},direct) as Promise<any>;
   return {...f,job,get,show};
 }
 test('the first review creates a private walkthrough, forwarding, reuse and newer revisions cannot expose it',options,async t=>{
@@ -125,8 +125,8 @@ test('the Jesse card previews one introduction without sending or waking the age
   const proposal=await show('lawyer');
   assert.match(proposal.approval_input.details,/until you revoke/);
   assert.equal(notices.length,0);assert.equal(sent.length,0);
-  await assert.rejects(review.tool(owner,'prepare_handoff',{matter_id:m.id},direct));
-  await assert.rejects(review.tool(owner,'prepare_handoff',{matter_id:m.id,expected_revision:2},direct));
+  await assert.rejects(review.tool(owner,'show_review_card',{matter_id:m.id,topic:'lawyer'},direct));
+  await assert.rejects(review.tool(owner,'show_review_card',{matter_id:m.id,topic:'lawyer',expected_revision:2},direct));
 });
 
 test('draw a calendar only for explicit, valid dates and distinguish verified math from prose',()=>{

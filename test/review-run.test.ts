@@ -105,10 +105,6 @@ test('private review, replay, worker recovery, late amendment, verification and 
   for(let i=0;i<40 && await advance();i++){}
   const final=await status();
   assert.equal(memory.size,14);
-  await assert.rejects(db.rebuildMemory('other',m.id));
-  assert.equal(await db.rebuildMemory(owner,m.id),14);
-  for(let i=0;i<20 && await advance();i++){}
-  assert.equal(memory.size,14,'Stable IDs must be reused on rebuild');
   assert.equal(final.revision,3);
   assert.equal(final.reviewed,42);
   assert.equal(coverage.size,42);

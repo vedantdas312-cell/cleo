@@ -85,7 +85,7 @@ export async function serve(request, env, load = fetch) {
       if (size > 100) { await reader.cancel(); return reject(413); }
       body += decoder.decode(value);
     }
-    if (!/^(request=intro|pin=\d{8})$/.test(body)) return reject(400);
+    if (!/^pin=\d{8}$/.test(body)) return reject(400);
     // Keep the backend's same-origin form rule after verifying the browser's real Origin above.
     headers.set('Origin', server);
     headers.set('Content-Type','application/x-www-form-urlencoded');

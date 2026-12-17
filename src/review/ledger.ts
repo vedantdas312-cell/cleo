@@ -25,9 +25,8 @@ UPDATE cr_matters SET call_once=false WHERE call_once AND preferences_changed IS
 CREATE TABLE IF NOT EXISTS cr_visual_cards (
  id text PRIMARY KEY, matter uuid NOT NULL REFERENCES cr_matters ON DELETE CASCADE,
  revision integer NOT NULL, ref text NOT NULL, proof text, session text, failures int NOT NULL DEFAULT 0,
- request_state text, used boolean NOT NULL DEFAULT false, expires timestamptz NOT NULL, UNIQUE(matter,revision,ref)
+ used boolean NOT NULL DEFAULT false, expires timestamptz NOT NULL, UNIQUE(matter,revision,ref)
 );
-ALTER TABLE cr_visual_cards ADD COLUMN IF NOT EXISTS request_state text;
 CREATE INDEX IF NOT EXISTS cr_card_expiry ON cr_visual_cards(expires);
 CREATE TABLE IF NOT EXISTS cr_files (
  id uuid PRIMARY KEY, matter uuid NOT NULL REFERENCES cr_matters ON DELETE CASCADE,
@@ -117,22 +116,6 @@ export class Ledger {
       if (!enabled) await q.query(`UPDATE cr_jobs SET state='superseded' WHERE matter=$1 AND kind='notice'
         AND state IN ('pending','running','budget')`,[id]);
       return result;
-    });
-  }
-  async rebuildMemory(owner:string,id:string,revision?:number) {
-    return this.tx(async q=>{
-      const m=await this.owned(owner,id,q,true);
-      if(revision!==undefined&&revision!==m.revision)throw new DocumentError('Request a new approval.');
-      // Reconstruct from the exact successful read groups, even if indexing had been disabled.
-      await q.query(`INSERT INTO cr_jobs(id,matter,revision,kind,ref)
-        SELECT gen_random_uuid(),matter,0,'memory',ref FROM cr_jobs
-        WHERE matter=$1 AND kind='read' AND state='done' ON CONFLICT DO NOTHING`,[m.id]);
-      for(let i=0;i<m.answers.length;i++) await this.enqueue(q,{...m,revision:0},'memory','client/'+i);
-      await this.enqueue(q,{...m,revision:0},'memory','objective');
-      await q.query(`UPDATE cr_jobs SET state='pending',attempts=0,due=now(),result=NULL,lease=NULL,until_at=NULL
-        WHERE matter=$1 AND kind='memory' AND state IN ('done','blocked')`,[id]);
-      return (await q.query(`SELECT count(*)::int AS n FROM cr_jobs WHERE matter=$1 AND kind='memory'
-        AND state IN ('pending','running')`,[id])).rows[0].n as number;
     });
   }
   async advance(q:PoolClient,m:Matter) {

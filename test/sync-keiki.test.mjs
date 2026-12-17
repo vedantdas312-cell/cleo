@@ -85,7 +85,7 @@ test('configuration comes from the exact requested revision including rollback',
 test('the private introduction card replaces the old approval tools',async()=>{
   const {readFileSync}=await import('node:fs');
   const current=revisionConfig(commit,path=>readFileSync(path,'utf8'));
-  assert.ok(!current.tools.some(t=>['approve_review_action','offer_review_link'].includes(t.name)));
+  assert.ok(!current.tools.some(t=>['approve_review_action','offer_review_link','prepare_handoff'].includes(t.name)));
   assert.match(current.prompt,/Introduce us.*until the client revokes/);
   assert.doesNotMatch(current.prompt,/Face ID|passkey|24 hours/i);
 });

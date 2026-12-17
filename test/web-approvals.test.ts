@@ -19,7 +19,7 @@ async function fixture(t:TestContext){
   review.memory=new Supermemory('synthetic');
   const tool=(name:string,input:Record<string,unknown>,context=direct):Promise<any>=>review.tool(owner,name,{matter_id:m.id,...input},context);
   const send=(b:Record<string,unknown>):Promise<any>=>web.submit(b);
-  async function prepare(action='prepare_handoff',input:Record<string,unknown>={expected_revision:m.revision}){
+  async function prepare(action='show_review_card',input:Record<string,unknown>={topic:'lawyer',expected_revision:m.revision}){
     const {approval_input:card}=await tool(action,input);
     const link=await web.offer(m,card,direct);
     const token=new URL(link.web_url).hash.slice(1);
@@ -120,7 +120,7 @@ test('expiry, replacement, opt-out, scope changes, retry cap and stale revisions
   for(const sql of ["UPDATE drive_decisions SET expires=now()-interval '1 second'",
     "UPDATE drive_decisions SET payload=jsonb_set(payload,'{data,voice_notes}','true')",
     'UPDATE cr_matters SET revision=revision+1',"UPDATE intake_rooms SET client_email='changed@example.org'"]){
-    const {decide}=await (await prepare('prepare_handoff',{expected_revision:(await pool.query('SELECT revision FROM cr_matters')).rows[0].revision})).signIn();
+    const {decide}=await (await prepare('show_review_card',{topic:'lawyer',expected_revision:(await pool.query('SELECT revision FROM cr_matters')).rows[0].revision})).signIn();
     await pool.query(sql);
     await assert.rejects(send(decide()));
     await pool.query("UPDATE cr_matters SET revision=1");

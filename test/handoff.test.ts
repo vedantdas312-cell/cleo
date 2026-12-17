@@ -23,7 +23,7 @@ async function ready(t:TestContext){
   });
   t.mock.method(Vault.prototype,'remove',async()=>permissions.pop());
   const {review,owner,m,h}=f;
-  const proposal=await review.tool(owner,'prepare_handoff',{matter_id:m.id,expected_revision:m.revision}) as any;
+  const proposal=await review.tool(owner,'show_review_card',{matter_id:m.id,topic:'lawyer',expected_revision:m.revision}) as any;
   const b=proposal.approval_input;
   const view=()=>h.view(owner,m.id);
   const web=new WebApprovals(f.db,f.env.INTAKE_SECRET,{agentId:'test',line:'test'},review['execute'].bind(review),async()=>'queued');

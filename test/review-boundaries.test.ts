@@ -128,7 +128,7 @@ test('verified channel identity scopes review tools and source references across
   };
   assert.equal((await request(ownerPhone,'review_status',first.id,identity.line,'wrong')).status,401);
   assert.equal((await request(ownerPhone,'review_status',first.id,'wrong')).status,422);
-  for(const action of ['review_evidence','review_status','review_findings','review_answer','review_invitation','review_updates','prepare_handoff']){
+  for(const action of ['review_evidence','review_status','review_findings','review_answer','review_invitation','review_updates','show_review_card']){
     const denied=await request('+12025550124',action,first.id);
     assert.equal(denied.status,422,action);
     assert.doesNotMatch(await denied.text(),/Distinctive passage|First offer/);
@@ -149,20 +149,20 @@ test('verified channel identity scopes review tools and source references across
   await db.pool.query("INSERT INTO intake_rooms(id,owner,matter,folder,client_email,sync_due) VALUES(gen_random_uuid(),$1,$2,'test','example@example.org',now())",[owner,first.id]);
   const original=review.tool.bind(review);
   review.tool=async(who,action,input,ctx)=>{
-    if(action==='prepare_handoff'||action==='review_invitation'){
-      return propose(db,await db.owned(who,first.id),action==='prepare_handoff'?'intro':'drive','Check','private text',{email:'example@example.org'});
+    if(action==='show_review_card'||action==='review_invitation'){
+      return propose(db,await db.owned(who,first.id),action==='show_review_card'?'intro':'drive','Check','private text',{email:'example@example.org'});
     }
     return original(who,action,input,ctx);
   };
   const proposal=async(action:string,delivery?:string)=>(await signed('/tools/'+action,{...viaWorker,input:{matter_id:first.id,delivery}})).json();
   const drive=await proposal('review_invitation','vault');
   assert.equal(drive.status,'google_connection_required');
-  const web=await proposal('prepare_handoff');
+  const web=await proposal('show_review_card');
   assert.equal(web.status,'introduction_card');assert.doesNotMatch(JSON.stringify(web),/private text/);
-  const vault=await proposal('prepare_handoff','vault');
+  const vault=await proposal('show_review_card','vault');
   assert.equal(vault.status,'introduction_card');
   assert.equal(vault.approval_input,undefined);
-  assert.equal((await signed('/tools/approve_review_action',viaWorker)).status,404);
+  for(const name of ['prepare_handoff','approve_review_action','offer_review_link'])assert.equal((await signed('/tools/'+name,viaWorker)).status,404);
   assert.equal(stop.status,200);assert.equal((await db.owned(owner,native.matter_id)).updates,false);
 });
 

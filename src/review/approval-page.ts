@@ -1,6 +1,6 @@
 import {readFileSync} from 'node:fs';
 import {randomBytes} from 'node:crypto';
-import {screen,portrait} from './card-layout.ts';
+import {screen,lawyerCard,motion} from './card-layout.ts';
 
 const client=readFileSync(new URL('./approval-client.js',import.meta.url),'utf8');
 export function approvalPage(){
@@ -16,15 +16,18 @@ export function approvalPage(){
       <button class="primary">Continue</button></form>
       <p class="small">Next, check what you’re signing in for and choose your Google account.</p>
     </section>
-    <template id="profile"><div class="person"><img width="72" height="72" alt="" src="data:image/jpeg;base64,${portrait}"><div><strong>Jesse Strauss</strong><br>Your Fractional General Counsel</div></div></template>
+    <template id="profile">${lawyerCard(true)}</template>
+    <script nonce="${nonce}">function mountTicket(){
+${motion}
+}</script>
     <p id="status" role="status" aria-live="polite"></p>
     <script nonce="${nonce}">${client}</script>`,`
-      h1{margin-top:14px;font-size:clamp(30px,9vw,40px)}
+      #title{margin-top:14px;font-size:clamp(30px,9vw,40px)}
       input{display:block;width:100%;margin-top:9px;padding:14px;background:var(--rail);border:1px solid #555;color:white;font:22px var(--code);letter-spacing:.18em}
-      .kicker,#status{color:#82afff}
-      .person{display:flex;align-items:center;gap:14px}.person img{object-fit:cover;border-radius:50%}
-      .person strong{font-size:19px}#panel details{margin:12px 0}.private{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.55}
-      button:disabled{opacity:.5;pointer-events:none}button.primary:after{content:"→"}
+      #stage,#status{color:#82afff}
+      #status:empty{display:none}
+      .private{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.55}
+      button:disabled{opacity:.5;pointer-events:none}form button.primary:after{content:"→"}
       :focus-visible{outline:2px solid white;outline-offset:3px}`);
   return {html,policy};
 }

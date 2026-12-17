@@ -86,7 +86,9 @@ test('only same-origin private forms and scoped unlock cookies can reach the car
   assert.equal((await serve(req('/cards/lawyer',form('request=intro')),{},deny)).status,403);
   assert.equal((await serve(req(walk,form('request=approve')),{},deny)).status,400);
   assert.equal((await serve(req(walk,form('x'.repeat(102))),{},deny)).status,413);
-  for(const body of ['pin=12345678','request=intro']){
+  assert.equal((await serve(req(walk,form('request=intro')),{},deny)).status,400);
+  {
+    const body='pin=12345678';
     const out=await serve(req(walk,form(body)),{},(url,init)=>{
       assert.equal(url,target.origin+walk);assert.equal(init.method,'POST');
       assert.equal(init.headers.get('origin'),target.origin);

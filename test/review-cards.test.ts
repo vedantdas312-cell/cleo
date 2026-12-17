@@ -1,6 +1,7 @@
 import {readFileSync} from 'node:fs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {approvalPage} from '../src/review/approval-page.ts';
 import {ReviewCards} from '../src/review/cards.ts';
 
 const dm={channel:'imessage',isDirect:true},owner='private-owner',now=10_000;
@@ -63,4 +64,17 @@ test('payment walkthrough is an interactive example and cannot authorize a hando
   }
   assert.match(html,/\$25,000.*\$50,000/);
   assert.doesNotMatch(html,/<script|<form|https?:|<img|mailto:/);
+});
+
+test('private introductions reuse the original ticket, animation and explanation with one final button',()=>{
+  const sample=setup().get('lawyer')!;
+  const {html}=approvalPage();
+  const ticket=sample.match(/<div class="counsel">[\s\S]*?<\/section>/)?.[0];
+  assert.ok(ticket&&html.includes(ticket));
+  const animation=sample.match(/<script>([\s\S]*?)<\/script>/)?.[1];
+  if(animation)assert.ok(html.includes(animation));
+  assert.match(html,/<button class="primary" type="button" id="introduce">Introduce us<\/button>/);
+  assert.match(html,/Read both emails[\s\S]*Read the transcript/);
+  assert.doesNotMatch(html,/passkey|Face ID|24 hours|request=intro/i);
+  assert.doesNotMatch(sample,/id="introduce"/);
 });

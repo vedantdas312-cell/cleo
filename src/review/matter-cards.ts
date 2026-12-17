@@ -36,7 +36,7 @@ export class MatterCards {
       if(!plan)return;
       const ref=plan.id;
       await q.query("DELETE FROM cr_visual_cards WHERE expires<=now()");
-      const prior=await q.query(`SELECT used,request_state FROM cr_visual_cards WHERE matter=$1 AND revision=$2 AND ref=$3 FOR UPDATE`,[m.id,m.revision,ref]);
+      const prior=await q.query(`SELECT 1 FROM cr_visual_cards WHERE matter=$1 AND revision=$2 AND ref=$3 FOR UPDATE`,[m.id,m.revision,ref]);
       if(mode==='auto'&&prior.rowCount)return;
       const token=random(),id=digest(token);
       const pin=String(randomInt(10000000,100000000));
@@ -44,7 +44,7 @@ export class MatterCards {
       await q.query(`INSERT INTO cr_visual_cards(id,matter,revision,ref,proof,expires)
         VALUES($1,$2,$3,$4,$5,now()+interval '15 minutes')
         ON CONFLICT(matter,revision,ref) DO UPDATE SET id=EXCLUDED.id,proof=EXCLUDED.proof,
-          expires=EXCLUDED.expires,used=false,failures=0,session=NULL,request_state=NULL`,[id,m.id,m.revision,ref,proof]);
+          expires=EXCLUDED.expires,used=false,failures=0,session=NULL`,[id,m.id,m.revision,ref,proof]);
       return {presentation:{type:'app',live:true,id,url:this.origin+'/walk/'+token,
           caption:'A closer look at your documents',
           subcaption:'Private walkthrough · expires in 15 minutes'},

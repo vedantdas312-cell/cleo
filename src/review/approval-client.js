@@ -4,8 +4,15 @@
   addEventListener("hashchange",()=>{if(location.hash)location.reload()});
   const el=id=>document.getElementById(id);
   const panel=el('panel'),status=el('status');
+  const header=document.querySelector('header').lastChild;
+  const intro=el('profile').content;
+  const controls=[el('stage'),el('title'),el('caption'),panel];
   let session,busy=false;
   function show(stage,title,caption){
+    if(el('introduce')){
+      header.textContent='Private review';
+      status.parentNode.replaceChildren(...controls,status);
+    }
     el('stage').textContent=stage;
     el('title').textContent=title;
     el('caption').textContent=caption;
@@ -28,33 +35,22 @@
     if(busy)return;
     busy=true;
     status.textContent='Checking…';
-    panel.querySelectorAll('button').forEach(b=>b.disabled=true);
+    document.querySelectorAll('main button').forEach(b=>b.disabled=true);
     try{await fn();status.textContent=''}
     catch(error){
       status.textContent=
         'Couldn’t verify this step. Check the code and Google account, or reopen the latest link. If you already decided, check the result in Messages.';
     }finally{
       busy=false;
-      panel.querySelectorAll('button').forEach(b=>b.disabled=false);
+      document.querySelectorAll('main button').forEach(b=>b.disabled=false);
     }
-  }
-  function button(label,action,style=''){
-    const b=document.createElement('button');
-    b.className='primary '+style;b.textContent=label;b.onclick=()=>run(action);
-    panel.append(b);
   }
   function introduction(data){
-    show('Private introduction','Meet Jesse',data.email+' · This card expires at '+new Date(data.expires).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}));
-    panel.append(el('profile').content.cloneNode(true));
-    const description=document.createElement('p');
-    description.textContent='I’ll email Jesse at jesse@yourfractionalgc.com and copy you. He’ll get my brief and the full matter text transcript privately. He can view your entire matter folder, including drafts and new uploads, and ask me questions until you revoke access in Messages. Sent and downloaded copies can’t be recalled.';
-    panel.append(description);
-    for(const [label,text] of [['Read both emails',data.details],['Read the transcript',data.transcript]]){
-      const section=document.createElement('details'),summary=document.createElement('summary'),body=document.createElement('div');
-      summary.textContent=label;body.className='private';body.textContent=text;
-      section.append(summary,body);panel.append(section);
-    }
-    button('Introduce us',async()=>{
+    header.textContent='Lawyer introduction';
+    status.parentNode.replaceChildren(intro,status);
+    el('emails').textContent=data.details;
+    el('transcript').textContent=data.transcript;
+    el('introduce').onclick=()=>run(async()=>{
       try{
         const result=await send('introduce');
         show('Private introduction',result.queued?'Introduction queued':'Check Messages',result.message);
@@ -62,6 +58,8 @@
         show('Private introduction','Check Messages','I couldn’t confirm the request. Ask Teya for the current status before trying again.');
       }
     });
+    window.scrollTo(0,0);
+    window.mountTicket();
   }
   async function review(jwt){
     const data=await send('google',{jwt});

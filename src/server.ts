@@ -27,11 +27,11 @@ async function readJson(request: IncomingMessage): Promise<{body: ToolRequest; r
 export function createApp(workflow: Workflow, skills = new LegalSkillLibrary(), review?: Review, identitySecret?:string, voice?: VoiceNotes) {
   const identity=identitySecret&&workflow.config.keikiIdentity?{...workflow.config.keikiIdentity,secret:identitySecret}:undefined;
   // Keiki signs the body and timestamp, independent of the route. Consume a
-  // signed delivery once across all tools on this process. Vault actions are
+  // signed delivery once across all tools on this process. Private decisions are
   // also consumed durably in PostgreSQL, including across restarts.
   const cards = new ReviewCards(workflow.config.publicUrl,workflow.config.downloadSecret);
   const deliveries = new Map<string,number>();
-  const reviewTools = new Set(['/tools/open_review', '/tools/review_invitation', '/tools/revoke_handoff', '/tools/review_uploads', '/tools/review_status', '/tools/review_findings', '/tools/show_review_card', '/tools/review_evidence', '/tools/review_answer', '/tools/review_updates', '/tools/prepare_handoff']);
+  const reviewTools = new Set(['/tools/open_review', '/tools/review_invitation', '/tools/revoke_handoff', '/tools/review_uploads', '/tools/review_status', '/tools/review_findings', '/tools/show_review_card', '/tools/review_evidence', '/tools/review_answer', '/tools/review_updates']);
   const server = createServer(async (request, response) => {
     response.setHeader('Cache-Control', 'no-store');
     response.setHeader('X-Content-Type-Options', 'nosniff');
