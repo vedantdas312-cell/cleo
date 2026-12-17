@@ -102,6 +102,8 @@ test('role is allowlisted and only exact note excerpts can support a specialist 
     assert.deepEqual(await investigator.analyze({ ...analysis, role }), []);
     const prompt=calls.at(-1)!.instructions;
     assert.ok(prompt.includes('You are the ' + role + ' reviewer.'));
+    assert.match(prompt,/Silent no-ai-slop pass/);
+    assert.match(prompt,/Keep sources and calculations exact/);
     if(role==='chronology')assert.match(prompt,/Corporate approval and execution checks/);
     if(role==='finance')assert.match(prompt,/Financing terms and closing documents/);
   }

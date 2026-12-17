@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import type { ShareIssue } from '../investigation/calculations.ts';
 import type { Finding } from '../investigation/index.ts';
 import type { PoolClient } from 'pg';
 import type { Matter } from './ledger.ts';
@@ -12,7 +13,7 @@ type Topic = 'payments'|'ownership'|'timing'|'obligations'|'comparison';
 export type Scene =
   | {kind:'passages'; sources:Citation[]}
   | {kind:'dates'; dates:{date:string; source:Citation}[]}
-  | {kind:'calculation'; condition:string; steps:string[]}
+  | {kind:'calculation'; condition:string; steps:string[]; issue?:ShareIssue}
   | {kind:'bars'; values:[number,number]; unit:string}
   | {kind:'effect'; text:string; caveat:string}
   | {kind:'question'; question?:string; action:string};
@@ -109,7 +110,7 @@ export function planLesson(f:Finding,pages:Evidence[]):Lesson|undefined{
   if(f.checkedScenarios?.length){
     if(!readable(f.checkedEffect)||!textEffect.startsWith(f.checkedEffect))return;
     textEffect=f.checkedEffect;
-    for(const {condition,steps} of f.checkedScenarios)scenes.push({kind:'calculation',condition,steps});
+    for(const {condition,steps,issue} of f.checkedScenarios)scenes.push({kind:'calculation',condition,steps,issue});
   }
   if(/^\s*#\d+\s/m.test(textEffect))return;
   scenes.push({kind:'effect',text:textEffect,caveat:f.counterpoint},

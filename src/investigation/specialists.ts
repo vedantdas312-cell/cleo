@@ -1,4 +1,11 @@
+import { readFileSync } from 'node:fs';
 import { LegalSkillLibrary } from '../legal-skills.ts';
+
+// Only findings need the public-facing voice. Keep this out of quotation
+// extraction, blind verification and the drafting/redlining workflows.
+const guide=readFileSync(new URL('../../skills/communication/no-ai-slop/SKILL.md',import.meta.url),'utf8');
+const explanation=guide.split('## Explaining a document\n\n')[1]?.split('## Editing principles')[0]?.trim();
+if(!explanation)throw new Error('Missing explainer guidance.');
 
 const specialists = new Map([
   ['transaction', {
@@ -74,5 +81,10 @@ propose one concrete change or check before acting. Use high for decision-changi
 issues, medium for material fixable gaps, low for secondary points. Set question to null
 unless a specific unanswered client question would change the outcome. Do not repeat
 answered questions. Keep uncertain outcomes conditional and distinguish legal advice
-needed from facts the client can supply.`;
+needed from facts the client can supply.
+
+Silent no-ai-slop pass for title, consequence, counterpoint, question and action only.
+${explanation}
+Keep the required schema. Keep sources and calculations exact. Exclude contract drafting
+and redlining. Cut filler, sales language and recaps. Never add editing notes.`;
 }

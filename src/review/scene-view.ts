@@ -1,13 +1,10 @@
 import type { Lesson, Scene, Citation } from './scene.ts';
 import { screen } from './card-layout.ts';
 
-function safe(text:string) {
-  return text.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;')
-    .replaceAll('"','&quot;').replaceAll("'",'&#39;');
-}
-const styles=`
+import { safe, amounts, shares, wording, calendarArt, artStyles } from './teaching.ts';
+const styles=artStyles+`
 .reader h1{font-size:clamp(29px,9vw,40px);line-height:1.07;margin-top:12px}
-.reader .stage{margin:22px 0}
+.reader .stage{margin:18px 0}.reader .impact{font-size:16px;line-height:1.4;padding-top:12px;border-top:1px solid var(--line)}.reader .impact small{display:block;color:#ffcb78;font-size:14px;line-height:1.45;margin-top:8px}.reader .assumption{font-size:15px;margin-bottom:12px}.reader .stage details{margin-top:8px}.reader .stage .sheet small:before{background:#62edba}.reader .stage .sheet.focus small:before{background:#ffd363}.reader .stage .sheet.focus mark{background:#ffd36330;border-color:#ffd363}
 .reader .sheet p{white-space:pre-line;font-size:16px}
 .reader .sheet blockquote{font-size:clamp(20px,5.65vw,24px);white-space:pre-wrap}
 .reader .sheet small{display:flex;align-items:center;gap:8px;font-size:12px;line-height:1.35;letter-spacing:0;text-transform:none}
@@ -15,8 +12,6 @@ const styles=`
 .reader .sheet mark{border-bottom:2px solid var(--blue);animation:highlight .48s ease both}
 @keyframes highlight{from{background:transparent;border-color:transparent}}
 .reader .sheet b{display:block;margin:10.36px 0 0;font-size:23px;letter-spacing:-.02em}
-.reader .barline{margin:14px 0 4px;background:repeating-linear-gradient(120deg,#313131 0 1px,#111 1px 5px)}
-.reader .barline i{display:block;height:18px;background:var(--blue);animation:stretch .48s var(--ease) both;transform-origin:left}
 @keyframes stretch{from{transform:scaleX(0)}}
 .reader .difference{font-size:18px;margin:12px 0 0}.reader .difference:before{content:"↔"}
 .reader .terms{display:flex;align-items:center;gap:10px;font-size:11px}
@@ -58,22 +53,30 @@ function calculationLine(line:string) {
   const body=parts.length===2?'<strong>'+safe(parts[0])+'</strong>'+safe(parts[1]):safe(line);
   return '<div class="ledger-line">'+body+'</div>';
 }
-function draw(s:Scene,refs:Citation[]) {
+function draw(s:Scene,refs:Citation[],index:number) {
   switch(s.kind){
     case 'passages': return s.sources.map((v,i)=>
       (i?'<div class="callout">Compare this wording</div>':'')+
       `<article class="sheet${i?' focus':''}"><small>${location(v)}</small><blockquote>${quote(v)}</blockquote></article>`).join('');
-    case 'bars':return s.values.map((n,i)=>`<article class="sheet"><small>${location(refs[i])}</small>
-      <b>${safe(refs[i].focus)}</b><div class="barline"><i style="width:${n/Math.max(...s.values)*100}%"></i></div></article>`).join('')+
+    case 'bars':return amounts(s,refs,comparison(s))+
       '<div class="callout difference">'+safe(comparison(s))+'</div>';
-    case 'dates':return '<article class="sheet"><div class="timeline">'+s.dates.map(({date,source})=>
+    case 'dates':return calendarArt(s)+'<article class="sheet"><div class="timeline">'+s.dates.map(({date,source})=>
       `<div class="stop"><b>${safe(date)}</b><small>${location(source)}</small><p>${safe(source.quote)}</p></div>`).join('')+
-      '</div></article><div class="callout">Dates mentioned, in calendar order</div>';
-    case 'calculation':return '<article class="sheet"><small>Checked calculation</small><b>'+safe(s.condition)+'</b>'+
-      s.steps.map(calculationLine).join('')+'</article>';
-    case 'effect':return `<article class="sheet"><small>Preliminary reading</small><p>${safe(s.text)}</p></article>
+      '</div></article>';
+    case 'calculation': {
+      const diagram=s.issue?shares(s.issue,index):'';
+      const steps=s.steps.map(calculationLine).join('');
+      return '<p class="assumption">'+safe(s.condition)+'</p>'+(diagram?
+        diagram+'<details><summary>Check the calculation <span>＋</span></summary>'+steps+'</details>':
+        '<article class="sheet"><small>Checked calculation</small>'+steps+'</article>');
+    }
+    case 'effect': {
+      const art=wording(refs);
+      if(art)return art+'<div class="impact">'+safe(s.text)+'<small>'+safe(s.caveat)+'</small></div>';
+      return `<article class="sheet"><small>Preliminary reading</small><p>${safe(s.text)}</p></article>
       <div class="callout">What could change that?</div>
       <article class="sheet focus"><p>${safe(s.caveat)}</p></article>`;
+    }
     case 'question':return (s.question?`<article class="sheet"><small>Open question</small><blockquote>${safe(s.question)}</blockquote></article>`:'')+
       `<article class="sheet focus"><small>Next step</small><p>${safe(s.action)}</p></article>`;
   }
@@ -87,7 +90,7 @@ export function renderLesson(lesson:Lesson) {
     ${scenes.map((s,i)=>`<input class="step" type="radio" name="beat" id="beat${i}" aria-label="${i+1}. ${names[s.kind]}" ${i?'':'checked'}>`).join('')}
     ${scenes.map((s,i)=>{
       const next=(i+1)%scenes.length;
-      return `<section class="scene beat${i}"><div class="stage">${draw(s,refs)}</div>
+      return `<section class="scene beat${i}"><div class="stage">${draw(s,refs,i)}</div>
         <div class="nav">${i?`<label for="beat${i-1}">Back</label>`:'<span></span>'}
         <span class="index">${i+1} / ${scenes.length}</span>
         <label for="beat${next}">${next?names[scenes[next].kind]:'Start again'} →</label></div>

@@ -195,3 +195,17 @@ test('opted-in completion prompts a private walkthrough without another client m
   assert.equal(visual.presentation.type,'app');
   assert.match(visual.unlock_code,/^\d{8}$/);
 });
+
+test('walkthrough illustrations follow the checked terms and do not assume the reverse of a condition',()=>{
+  const units=renderLesson(build(['Notice requires 18 days.','Notice requires 6 days.'])!);
+  assert.match(units,/Difference of 12 days/);
+  assert.equal(units.match(/class="appear"/g)?.length,24);
+  assert.match(renderLesson(build(['Payment on 2028-03-01.','Payment on 2028-02-28.'])!),/2 calendar days apart/);
+  const choice=renderLesson(build(['Each buyer shall fund the second payment.','Each buyer may fund the second payment.'])!);
+  assert.match(choice,/another path/);
+  const barred=renderLesson(build(['Each buyer shall not fund the second payment.','Each buyer may not fund the second payment.'])!);
+  assert.doesNotMatch(barred,/another path/);
+  const condition=renderLesson(build(['If <approval> is issued, the buyer shall pay $8,000.'])!);
+  assert.match(condition,/triggerB/);assert.match(condition,/exception or a backup plan/);
+  assert.doesNotMatch(condition,/<approval>|<script|<form|<img|https?:/);
+});

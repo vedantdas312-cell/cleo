@@ -1,4 +1,4 @@
-import { calculationInstructions, calculations, workings } from './calculations.ts';
+import { calculationInstructions, calculations, workings, shareIssue, type ShareIssue } from './calculations.ts';
 import { specialistInstructions } from './specialists.ts';
 import { choice, list, optionalText, record, request, sentence } from './structured.ts';
 
@@ -8,7 +8,7 @@ export type Finding = {
   title: string; consequence: string; counterpoint: string; action: string; question?: string;
   calculationPlan?: ReturnType<typeof calculations.parse>;
   checkedEffect?: string;
-  checkedScenarios?: {condition:string; steps:string[]}[];
+  checkedScenarios?: {condition:string; steps:string[]; issue?:ShareIssue}[];
   priority: 'high' | 'medium' | 'low'; sources: { pageId: string; quote: string }[]; verified?: boolean;
 };
 
@@ -199,7 +199,8 @@ export class Investigator {
         const block=workings(plan,quotes);
         if(candidate.consequence.endsWith(block) && plan.every(s=>
           !/[\r\n]/.test(s.condition) && s.steps.every(step=>!/[\r\n]/.test(step.label+step.unit)))) {
-          const checkedScenarios=plan.map(s=>({condition:s.condition,steps:workings([s],quotes).split('\n').slice(2)}));
+          const checkedScenarios=plan.map(s=>({condition:s.condition,steps:workings([s],quotes).split('\n').slice(2),
+            issue:shareIssue(s.steps,quotes)}));
           return {...candidate,verified,checkedScenarios,checkedEffect:candidate.consequence.slice(0,-block.length)};
         }
       }
