@@ -6,7 +6,7 @@ import {hash} from '../src/intake/access.ts';
 import {matterVault} from '../src/intake/storage.ts';
 import {card} from '../src/handoff/index.ts';
 
-test('direct iMessage approval, automatic Drive layout, nested uploads, scan, version changes and timed counsel access',
+test('verified Google setup, automatic Drive layout, nested uploads, scan, version changes and timed counsel access',
   {skip:!process.env.INTAKE_TEST_DATABASE_URL},async t=>{
   const {review,intake,pool,close,env,owner,db}=await setup();
   t.after(close);
@@ -82,16 +82,17 @@ test('direct iMessage approval, automatic Drive layout, nested uploads, scan, ve
   const {matter_id}=await call('open_review',{objective:'Review all signed agreements',request_id:'drive-setup'});
   const invite=()=>call('review_invitation',{matter_id,email});
   const first=(await invite()).approval_input;
-  await call('approve_review_action',first,{channel,preflight:true});
+  await assert.rejects(call('approve_review_action',first,{channel,preflight:true}));
   assert.equal(folders.size,0);
   await assert.rejects(call('approve_review_action',{...first,approval:proof().approval},{channel}));
   await assert.rejects(call('approve_review_action',first,proof()));
+  await assert.rejects(intake.connect(owner,matter_id,email,0));
   assert.equal((await intake.links(owner,matter_id)).connected,false);
   await assert.rejects(intake.refresh(owner,matter_id,true));
   assert.equal((await intake.links(owner,matter_id)).connected,false);
   assert.ok(!acl('f1').some(p=>p.emailAddress===email));
   failWriter=false;
-  const result=await call('approve_review_action',(await invite()).approval_input,proof());
+  const result=await intake.connect(owner,matter_id,email,0);
   assert.equal(result.upload,'https://drive.google.com/drive/folders/f2');
   assert.equal(result.folder,'https://drive.google.com/drive/folders/f1');
   assert.equal((await invite()).folder,result.folder);

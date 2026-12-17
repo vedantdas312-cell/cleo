@@ -66,10 +66,10 @@ export function lawyerPage(attached=false) {
 <section class="fit"><h2>Why I’d ask Jesse</h2>
 <p>As Common Living’s general counsel, Jesse closed its Series C and D funding rounds.</p>
 <p>I’d ask him <mark>how much equity the investor keeps</mark> if the second payment never arrives.</p></section>
-${disclosure('What would Jesse receive?', 'After you approve with Face ID, I’ll introduce you both by email. Jesse gets a separate brief with your questions and my findings, plus 24 hours of viewing access to the entire matter folder, including drafts and new uploads. Downloaded copies can’t be recalled.')}
+${disclosure('What would Jesse receive?', 'After you approve, I’ll introduce you both by email. Jesse gets a private brief with the full matter text transcript and my findings, plus 24 hours of viewing access to the entire matter folder, including drafts and new uploads. Downloaded copies can’t be recalled.')}
 ${attached?'<form method="post"><button class="primary" type="submit" name="request" value="intro">Introduce me</button></form>':
   '<details class="preview"><summary class="primary">Introduce me</summary><p>This is a sample profile. Open the card for your review in Messages to request an introduction.</p></details>'}
-<p class="consent">You’ll review the email and approve sharing with Face ID in Messages before anything goes out.</p>
+<p class="consent">You’ll review both emails and the transcript scope, then verify sharing with a passkey or Vault before anything goes out.</p>
 ${motion ? `<script>${motion}</script>` : ''}`);
 }
 const lawyer=lawyerPage();

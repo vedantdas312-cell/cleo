@@ -101,6 +101,8 @@ test('private outreach enforces opt-in, revision, caps, safe clarifications and 
     const rev=await start();
     await run(rev,'preliminary');
     if(i===0){
+      assert.equal((await db.owned(owner,m.id)).call_once,false);
+      await db.setUpdates(owner,m.id,true,true,true);
       outcome='unavailable';
       assert.equal((await run(rev,'reviewed')).state,'pending');
       outcome='queued';

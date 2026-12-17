@@ -69,7 +69,8 @@ async function reserve(ledger:Ledger,job:Job,m:Matter,svc:Outreach):Promise<Medi
     // A previous attempt that provably did not deliver can reuse its original slot.
     const existing=rows.find(r=>r.job===job.id);
     if(existing)return existing.medium;
-    const candidate=notice.question && job.ref==='reminder' && mediumAllowed(current,'call',svc) ? 'call':'voice';
+    if(job.ref==='reminder'&&(!notice.question||!mediumAllowed(current,'call',svc)))return 'text';
+    const candidate=job.ref==='reminder'?'call':'voice';
     const slot=(candidate==='call'?[1]:[1,2,3,4]).find(i=>!rows.some(r=>r.medium===candidate&&r.slot===i));
     if (!mediumAllowed(current,candidate,svc)||!slot) return 'text';
     await q.query('INSERT INTO cr_contact_slots(job,matter,medium,slot) VALUES($1,$2,$3,$4)',[job.id,m.id,candidate,slot]);

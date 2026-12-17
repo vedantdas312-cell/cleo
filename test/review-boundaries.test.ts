@@ -7,6 +7,8 @@ import { Pool } from 'pg';
 import { Dispatch } from '../src/review/dispatch.ts';
 import { Ledger, schema } from '../src/review/ledger.ts';
 import { Runner } from '../src/review/runner.ts';
+import {WebApprovals} from '../src/review/web-approvals.ts';
+import {propose} from '../src/review/approvals.ts';
 import { Review } from '../src/review/index.ts';
 import { createApp } from '../src/server.ts';
 import { type Store } from '../src/store.ts';
@@ -139,19 +141,29 @@ test('verified channel identity scopes review tools and source references across
   const correct=await request(ownerPhone,'review_evidence',first.id);
   assert.equal(correct.status,200);
   assert.match(await correct.text(),/Distinctive passage/);
-  const proposed=await (await request(ownerPhone,'review_updates',first.id)).json();
-  const proof={actionId:randomUUID(),decidedVia:'keiki_vault'};
-  const approve=(extra:Record<string,unknown>)=>fetch(base+'/tools/approve_review_action',{method:'POST',
-    headers:{'x-orchid-api-key':key,'content-type':'application/json'},
-    body:JSON.stringify({input:{...proposed.approval_input,approval:proof},context:{agentId:identity.agentId,
-      phone:ownerPhone,channel:{provider:'photon',channel:'imessage',isDirect:true,userId:ownerPhone,teamId:identity.line},...extra}})});
-  assert.equal((await approve({})).status,422);
-  assert.equal((await approve({channel:worker})).status,422);
-  assert.equal((await approve({channel:worker,preflight:true})).status,200);
+  assert.equal((await request(ownerPhone,'review_updates',first.id)).status,422);
   assert.equal((await db.owned(owner,first.id)).updates,false);
-  assert.equal((await approve({channel:worker,approval:proof})).status,200);
-  assert.equal((await db.owned(owner,first.id)).updates,true);
-  assert.equal((await approve({approval:proof})).status,422);
+  assert.equal((await db.owned(owner,native.matter_id)).updates,true);
+  const stop=await signed('/tools/review_updates',{...viaWorker,input:{matter_id:native.matter_id,enabled:false}});
+  review.web=new WebApprovals(db,randomUUID(),identity,async()=>assert.fail('side effect'),async()=>assert.fail('notice'));
+  await db.pool.query("INSERT INTO intake_rooms(id,owner,matter,folder,client_email,sync_due) VALUES(gen_random_uuid(),$1,$2,'test','example@example.org',now())",[owner,first.id]);
+  const original=review.tool.bind(review);
+  review.tool=async(who,action,input,ctx)=>{
+    if(action==='prepare_handoff'||action==='review_invitation'){
+      return propose(db,await db.owned(who,first.id),action==='prepare_handoff'?'intro':'drive','Check','private text',{email:'example@example.org'});
+    }
+    return original(who,action,input,ctx);
+  };
+  const proposal=async(action:string,delivery?:string)=>(await signed('/tools/'+action,{...viaWorker,input:{matter_id:first.id,delivery}})).json();
+  const drive=await proposal('review_invitation','vault');
+  assert.equal(drive.status,'google_connection_required');
+  const web=await proposal('prepare_handoff');
+  assert.equal(web.status,'web_approval_required');assert.doesNotMatch(JSON.stringify(web),/private text/);
+  const vault=await proposal('prepare_handoff','vault');
+  assert.equal(vault.approval_input.details,'private text');
+  const vaultFallback=await signed('/tools/offer_review_link',{...viaWorker,input:vault.approval_input});
+  assert.equal((await vaultFallback.json()).status,'web_approval_required');
+  assert.equal(stop.status,200);assert.equal((await db.owned(owner,native.matter_id)).updates,false);
 });
 
 test('replayed and superseded callbacks cannot publish obsolete findings, unreadable sources stay visible', {skip:!database}, async t=>{

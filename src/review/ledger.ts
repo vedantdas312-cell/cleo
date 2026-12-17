@@ -6,16 +6,22 @@ import { DocumentError } from '../docx.ts';
 export const roles = ['transaction','finance','IP','chronology','contradictions'] as const;
 export type FileReceipt = {driveId:string; name:string; location?:string; size:number; sha256:string; mime:string};
 export type Job = {id:string; matter:string; revision:number; kind:string; ref:string; attempts:number; lease:string};
-export type Matter = {id:string; owner:string; revision:number; objective:string; sealed:boolean; answers:string[]; updates:boolean; voice_notes?:boolean; call_once?:boolean; quiet?:Quiet|null};
+export type Matter = {id:string; owner:string; revision:number; objective:string; sealed:boolean; answers:string[]; updates:boolean; history_start?:string;preferences_changed?:Date;share_epoch?:number;consent_epoch?:number; voice_notes?:boolean; call_once?:boolean; quiet?:Quiet|null};
 export const schema = `
 CREATE TABLE IF NOT EXISTS cr_matters (
  id uuid PRIMARY KEY, owner text NOT NULL, request_id text NOT NULL, objective text NOT NULL,
  revision integer NOT NULL DEFAULT 0, sealed boolean NOT NULL DEFAULT false, updates boolean NOT NULL DEFAULT false,
  answers jsonb NOT NULL DEFAULT '[]', changed timestamptz NOT NULL DEFAULT now(), UNIQUE(owner,request_id)
 );
+ALTER TABLE cr_matters ADD COLUMN IF NOT EXISTS history_start text;
+ALTER TABLE cr_matters ADD COLUMN IF NOT EXISTS share_epoch integer NOT NULL DEFAULT 0;
+ALTER TABLE cr_matters ADD COLUMN IF NOT EXISTS preferences_changed timestamptz;
+ALTER TABLE cr_matters ADD COLUMN IF NOT EXISTS consent_epoch integer NOT NULL DEFAULT 0;
 ALTER TABLE cr_matters ADD COLUMN IF NOT EXISTS voice_notes boolean NOT NULL DEFAULT false;
 ALTER TABLE cr_matters ADD COLUMN IF NOT EXISTS call_once boolean NOT NULL DEFAULT false;
 ALTER TABLE cr_matters ADD COLUMN IF NOT EXISTS quiet jsonb;
+-- Legacy approval cards did not prove a specific affirmative call text.
+UPDATE cr_matters SET call_once=false WHERE call_once AND preferences_changed IS NULL;
 CREATE TABLE IF NOT EXISTS cr_visual_cards (
  id text PRIMARY KEY, matter uuid NOT NULL REFERENCES cr_matters ON DELETE CASCADE,
  revision integer NOT NULL, ref text NOT NULL, proof text, session text, failures int NOT NULL DEFAULT 0,
@@ -78,13 +84,13 @@ export class Ledger {
     catch (e) { await q.query('ROLLBACK'); throw e; }
     finally { q.release(); }
   }
-  async create(owner:string, objective:string, requestId:string, updates:boolean) {
+  async create(owner:string, objective:string, requestId:string, updates:boolean, anchor?:string) {
     if (!objective.trim() || objective.length>3000 || !requestId || requestId.length>200)
       throw new DocumentError('Supply a short objective and a unique request ID.');
-    const {rows}=await this.pool.query<Matter>(`INSERT INTO cr_matters(id,owner,request_id,objective,updates)
-      VALUES($1,$2,$3,$4,$5) ON CONFLICT(owner,request_id) DO UPDATE SET owner=EXCLUDED.owner RETURNING *`,
-      [randomUUID(),owner,requestId,objective,updates]);
-    if (rows[0].objective!==objective || rows[0].updates!==updates) throw new DocumentError('Use a new request ID for a different matter.');
+    const {rows}=await this.pool.query<Matter>(`INSERT INTO cr_matters(id,owner,request_id,objective,updates,history_start)
+      VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(owner,request_id) DO UPDATE SET owner=EXCLUDED.owner RETURNING *`,
+      [randomUUID(),owner,requestId,objective,updates,anchor]);
+    if (rows[0].objective!==objective) throw new DocumentError('Use a new request ID for a different matter.');
     return rows[0];
   }
   async owned(owner:string,id:string,q:Pool|PoolClient=this.pool,lock:boolean|'notice'=false) {
@@ -97,12 +103,14 @@ export class Ledger {
     await q.query('INSERT INTO cr_jobs(id,matter,revision,kind,ref) VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING',
       [randomUUID(),m.id,m.revision,kind,ref]);
   }
-  async setUpdates(owner:string,id:string,enabled:unknown,voiceNotes?:unknown,callOnce?:unknown,quiet?:unknown) {
+  async setUpdates(owner:string,id:string,enabled:unknown,voiceNotes?:unknown,callOnce?:unknown,quiet?:unknown,revision?:number,epoch?:unknown) {
     if(typeof enabled!=='boolean'||(voiceNotes!==undefined&&typeof voiceNotes!=='boolean')||
       (callOnce!==undefined&&typeof callOnce!=='boolean')) throw new DocumentError('Specify communication preferences.');
     return this.tx(async q=>{
       const m=await this.owned(owner,id,q,true);
-      const {rows:[result]}=await q.query(`UPDATE cr_matters SET updates=$2,voice_notes=$3,call_once=$4,quiet=$5
+      if(revision!==undefined&&revision!==m.revision)throw new DocumentError('Request a new approval.');
+      if(revision!==undefined&&epoch!==m.consent_epoch)throw new DocumentError('Preferences changed. Check current status.');
+      const {rows:[result]}=await q.query(`UPDATE cr_matters SET preferences_changed=clock_timestamp(),consent_epoch=consent_epoch+1,updates=$2,voice_notes=$3,call_once=$4,quiet=$5
         WHERE id=$1 RETURNING updates,voice_notes,call_once`,
         [id,enabled,enabled&&(voiceNotes??m.voice_notes),enabled&&(callOnce??m.call_once),quiet===undefined?m.quiet:quietHours(quiet)]);
       // Do not deliver old reminders after a later opt-in.
@@ -111,9 +119,10 @@ export class Ledger {
       return result;
     });
   }
-  async rebuildMemory(owner:string,id:string) {
+  async rebuildMemory(owner:string,id:string,revision?:number) {
     return this.tx(async q=>{
       const m=await this.owned(owner,id,q,true);
+      if(revision!==undefined&&revision!==m.revision)throw new DocumentError('Request a new approval.');
       // Reconstruct from the exact successful read groups, even if indexing had been disabled.
       await q.query(`INSERT INTO cr_jobs(id,matter,revision,kind,ref)
         SELECT gen_random_uuid(),matter,0,'memory',ref FROM cr_jobs
@@ -128,7 +137,7 @@ export class Ledger {
   }
   async advance(q:PoolClient,m:Matter) {
     // Lock the matter row before advancing. A late draft invalidates synthesis, never earlier source coverage.
-    await q.query(`UPDATE cr_matters SET revision=$2,changed=now(),sealed=$3,answers=$4 WHERE id=$1`,
+    await q.query(`UPDATE cr_matters SET revision=$2,call_once=false,changed=now(),sealed=$3,answers=$4 WHERE id=$1`,
       [m.id,++m.revision,m.sealed,JSON.stringify(m.answers)]);
     await q.query(`UPDATE cr_jobs SET state='superseded' WHERE matter=$1 AND revision>0 AND revision<$2 AND state IN ('pending','running','blocked','budget')`,[m.id,m.revision]);
   }

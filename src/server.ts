@@ -31,7 +31,7 @@ export function createApp(workflow: Workflow, skills = new LegalSkillLibrary(), 
   // also consumed durably in PostgreSQL, including across restarts.
   const cards = new ReviewCards(workflow.config.publicUrl,workflow.config.downloadSecret);
   const deliveries = new Map<string,number>();
-  const reviewTools = new Set(['/tools/open_review', '/tools/review_invitation', '/tools/approve_review_action', '/tools/revoke_handoff', '/tools/review_uploads', '/tools/review_status', '/tools/review_findings', '/tools/show_review_card', '/tools/review_evidence', '/tools/review_answer', '/tools/review_updates', '/tools/prepare_handoff', '/tools/rebuild_review_memory', '/tools/lawyer_questions', '/tools/draft_lawyer_reply']);
+  const reviewTools = new Set(['/tools/open_review', '/tools/review_invitation', '/tools/approve_review_action', '/tools/offer_review_link', '/tools/revoke_handoff', '/tools/review_uploads', '/tools/review_status', '/tools/review_findings', '/tools/show_review_card', '/tools/review_evidence', '/tools/review_answer', '/tools/review_updates', '/tools/prepare_handoff']);
   const server = createServer(async (request, response) => {
     response.setHeader('Cache-Control', 'no-store');
     response.setHeader('X-Content-Type-Options', 'nosniff');
@@ -40,7 +40,7 @@ export function createApp(workflow: Workflow, skills = new LegalSkillLibrary(), 
     };
     try {
       const url = new URL(request.url ?? '/', workflow.config.publicUrl);
-      if (request.method === 'GET' && url.pathname === '/health') return json(200, { ok: true, service: 'cleo-redlines', revision: process.env.CLEO_BUILD_SHA ?? 'development', ...(voice && identity ? { realtimeVoice: true } : {}) });
+      if (request.method === 'GET' && url.pathname === '/health') return json(200, { ok: true, service: 'cleo-redlines', revision: process.env.CLEO_BUILD_SHA ?? 'development', ...(review?.handoff ? {historyReadable:review.historyReadable} : {}), ...(voice && identity ? { realtimeVoice: true } : {}) });
       if (identity&&request.method==='POST'&&['/keiki/identity','/meeting/identity'].includes(url.pathname)){
         const {raw}=await readJson(request);
         let verified;
@@ -153,7 +153,12 @@ export function createApp(workflow: Workflow, skills = new LegalSkillLibrary(), 
         if (!review) return json(200,{status:'not_configured',instruction:'Private review is unavailable. Do not request confidential uploads in chat.'});
         if (!body.input || typeof body.input!=='object' || Array.isArray(body.input)) return json(400,{error:'Expected review input.'});
         const owner=workflow.owner(body),action=url.pathname.slice(7);
+        if(review.web&&!identity)return json(403,{error:'Direct identity required.'});
         const result=await review.tool(owner,action,body.input,context);
+        if(review.web&&result&&'approval_input' in result&&(action==='review_invitation'||body.input.delivery!=='vault')){
+          const input=result.approval_input;
+          return json(200,await review.web.offer(await review.db.owned(owner,input.matter_id),input,context));
+        }
         const visual=cards.attach(action,result,context?.channel,owner);
         return json(200,routeVisual(visual,workflow.config.publicUrl,body.input.delivery,context?.channel));
       }

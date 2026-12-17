@@ -50,7 +50,7 @@ test('counsel profile carries the supplied portrait, direct email and scope of a
   assert.match(text,/mailto:Jesse@yourfractionalgc\.com/);
   assert.match(text,/Series C and D/);
   assert.match(text,/how much equity the investor keeps/);
-  assert.match(text,/Face ID.*24 hours.*entire matter folder/);
+  assert.match(text,/approve.*transcript.*24 hours.*entire matter folder/);
   assert.doesNotMatch(text,/admit one|\bYC\b|y combinator|<script|<form|https?:|<img/i);
 });
 

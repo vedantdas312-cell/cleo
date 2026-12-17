@@ -10,7 +10,7 @@ import { lessonFor } from './scene.ts';
 const digest=(token:string)=>createHash('sha256').update(token).digest('hex');
 const random=()=>randomBytes(32).toString('base64url');
 const expired=()=>screen('Private review','<h1>Request a fresh card</h1><p>This one is unavailable. Ask Teya in your private conversation.</p>');
-const pending=()=>screen('Introduction','<h1>Check Messages</h1><p>Review the introduction and folder access in Messages. Nothing goes to Jesse until you approve with Face ID.</p>');
+const pending=()=>screen('Introduction','<h1>Check Messages</h1><p>Review the introduction and folder access in Messages. Nothing goes to Jesse until you approve with a passkey or Vault.</p>');
 const failed=()=>screen('Introduction','<h1>Check with Teya</h1><p>I couldn’t confirm the request. Check Messages for a pending approval before asking again.</p>');
 
 // A forwarded Keiki bubble includes its recipient token. A URL alone can only
@@ -56,7 +56,7 @@ export class MatterCards {
           caption:profile?'Jesse Strauss':'A closer look at your documents',
           subcaption:profile?'Your Fractional General Counsel':'Private walkthrough · expires in 15 minutes'},
         ...(profile?{}:{unlock_code:pin,finding_id:plan!.id}),
-        instruction:profile?'The Introduce me button requests a separate Face ID approval. Never announce a send from a tap.':
+        instruction:profile?'The Introduce me button requests a separate verified approval. Never announce a send from a tap.':
           'Send unlock_code as a separate private text in this same iMessage thread. Never put it in the card, URL, voice or mail. This explains one checked finding. Continue reviewing the others.'};
     });
   }
@@ -118,7 +118,7 @@ export class MatterCards {
       // Drive access, choose a recipient, authorize or send a letter.
       const {owner,matter,revision}=action.request;
       const result=await this.handoff!.notify(owner,'The Introduce me button was tapped. In this direct thread call prepare_handoff for matter '+matter+
-        ' with expected_revision '+revision+'. Show its exact approval_input via approve_review_action. Nothing is approved or sent yet. Do not ask for another text confirmation.').catch(()=>'unknown');
+        ' with expected_revision '+revision+'. Follow its web approval instructions unless Vault is confirmed working. Nothing is approved or sent yet. Do not ask for another text confirmation.').catch(()=>'unknown');
       const accepted=['queued','accepted_for_agent'].includes(result);
       const state=accepted?'pending':['unavailable','not_configured'].includes(result)?'failed':'uncertain';
       await this.db.pool.query("UPDATE cr_visual_cards SET request_state=$2 WHERE id=$1",[id,state]);

@@ -23,7 +23,8 @@ test('private review, replay, worker recovery, late amendment, verification and 
   const owner='founder', objective='Understand the offer';
   const m=await db.create(owner,objective,'start',true);
   assert.equal((await db.create(owner,objective,'start',true)).id,m.id);
-  await assert.rejects(db.create(owner,objective,'start',false));
+  assert.equal((await db.create(owner,objective,'start',false)).updates,true);
+  await assert.rejects(db.create(owner,'different','start',false));
   await assert.rejects(db.owned('other',m.id));
   const file={driveId:'01',name:'Deal.pdf',size:128,mime:'application/pdf',sha256:'a'.repeat(64)};
   await Promise.all([db.receipt(owner,m.id,file),db.receipt(owner,m.id,file)]);

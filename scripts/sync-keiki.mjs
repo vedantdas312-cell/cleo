@@ -23,7 +23,7 @@ export function revisionConfig(commit, read = (path) => execFileSync('git', ['sh
     assert.ok(tool.description && tool.input_schema?.type === 'object', 'Invalid tool definition.');
     if(tool.name==='approve_review_action'){
       assert.ok(tool.policy?.approval==='ask' && tool.policy.approvalProof==='verified' &&
-        tool.policy.approvalFallback==='refuse' && tool.policy.preflight===true &&
+        tool.policy.approvalFallback===(server.includes("'/tools/offer_review_link'")?'tool':'refuse') && tool.policy.preflight===true &&
         tool.policy.card?.blocks?.[1]?.fields?.[0]?.value==='$.details','Missing verified review approval policy.');
     }
     names.add(tool.name); paths.add(tool.path);

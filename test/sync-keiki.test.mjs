@@ -86,7 +86,7 @@ test('sync repairs missing Vault policy and refuses an unverified write',async()
   const {readFileSync}=await import('node:fs');
   const tool=revisionConfig(commit,path=>readFileSync(path,'utf8')).tools.find(t=>t.name==='approve_review_action');
   assert.equal(tool.policy.approvalProof,'verified');
-  assert.equal(tool.policy.approvalFallback,'refuse');
+  assert.equal(tool.policy.approvalFallback,'tool');
   const plan={...desired,tools:[tool]};
   const h=harness({current:true,missing:true});
   await syncKeiki({...h.args,desired:plan});

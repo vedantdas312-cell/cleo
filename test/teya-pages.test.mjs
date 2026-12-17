@@ -105,3 +105,24 @@ test('unexpected preview data and malformed session cookies fail closed',async()
   assert.equal(out.headers.has('set-cookie'),false);
   assert.match(await out.text(),/review.png/);
 });
+
+test('approval proxy isolates the browser, caps requests and strips credentials',async()=>{
+  const {approvalPage}=await import('../src/review/approval-page.ts');
+  const {html,policy}=approvalPage();
+  const out=await serve(req('/approve'),{},()=>page(html,policy));
+  assert.match(out.headers.get('content-security-policy'),/frame-ancestors 'none'/);
+  assert.match(out.headers.get('cache-control'),/no-store/);
+  assert.equal(await out.text(),html);
+  assert.doesNotMatch(html,/founder@example|jesse@|drive.google.com\/drive\/folders\/folder/);
+  const post=(body,origin=site)=>req('/approve',{method:'POST',body,headers:{'Content-Type':'application/json',origin,Cookie:'secret',Authorization:'secret'}});
+  const deny=()=>assert.fail('unexpected forwarding');
+  assert.equal((await serve(post('{}','https://other.invalid'),{},deny)).status,403);
+  assert.equal((await serve(post('z'.repeat(32769)),{},deny)).status,413);
+  assert.equal((await serve(req('/approve?token=bad'),{},deny)).status,404);
+  const response=await serve(post('{}'),{},(url,init)=>{
+    assert.equal(url,target.origin+'/approve');
+    assert.deepEqual(Object.fromEntries(init.headers),{'content-type':'application/json',origin:site});
+    return Response.json({ok:true});
+  });
+  assert.deepEqual(await response.json(),{ok:true});
+});

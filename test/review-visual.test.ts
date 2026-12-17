@@ -140,7 +140,7 @@ test('two taps request one approval. Only an approved original introduction trig
   assert.equal(notices.length,1);assert.equal(sent.length,0);
   await drain();await drain();
   assert.equal(sent.length,2);assert.equal(notices.length,2);
-  assert.match(notices[1],/sent the email to Jesse and copied you/);
+  assert.match(notices[1],/transcript.*accepted/);
 });
 
 test('a provider outage cannot turn a failed request into a pending approval on reload',options,async t=>{

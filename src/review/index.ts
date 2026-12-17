@@ -8,8 +8,9 @@ import { KeikiPrivateMessenger } from '../keiki.mjs';
 import { matterNamespace, Supermemory } from '../supermemory.ts';
 import { Ledger, schema } from './ledger.ts';
 import { Runner } from './runner.ts';
-import {consume,propose,type Proof} from './approvals.ts';
-import {quietHours} from './quiet.ts';
+import {WebApprovals} from './web-approvals.ts';
+import {consume,propose,type Proof,type Approved} from './approvals.ts';
+import {History,digest} from '../handoff/history.ts';
 import {address} from '../handoff/mail.ts';
 import { Coordinator,card } from '../handoff/index.ts';
 import { publishReview,reportSchema } from '../handoff/reports.ts';
@@ -24,6 +25,9 @@ export class Review {
   memory?:Supermemory;
   handoff?:Coordinator;
   cards?:MatterCards;
+  web?:WebApprovals;
+  history?:History;
+  historyReadable=false;
   voice=false;
   call=false;
   constructor(store:PostgresStore, identity:{agentId:string;line:string},env:NodeJS.ProcessEnv) {
@@ -33,9 +37,13 @@ export class Review {
     const messenger=new KeikiPrivateMessenger({apiKey:env.KEIKI_NOTICE_API_KEY||'',...identity,
       resolveRecipient:owner=>store.getSender(owner,identity.agentId,identity.line)});
     const notify=async(owner:string,text:string)=>(await messenger.send({owner,text})).status;
+    this.history=new History(env.KEIKI_NOTICE_API_KEY||'',identity.line,owner=>store.getSender(owner,identity.agentId,identity.line));
+    this.web=new WebApprovals(db,env.INTAKE_SECRET!,identity,
+      (owner,id,decision)=>this.execute(owner,id,decision),notify);
     this.voice=env.CLEO_KEIKI_VOICE_NOTES==='true';
     this.call=env.CLEO_KEIKI_OUTBOUND_CALLS==='true';
     if(env.CLEO_HANDOFF_ENABLED==='true'){
+      if(address(env.AGENTMAIL_INBOX_ID)!=='teya-review@agentmail.to')throw Error('Use the dedicated review inbox.');
       this.handoff=new Coordinator(db,env,notify);
     }
     this.cards=new MatterCards(db,env.PUBLIC_URL!,env.INTAKE_SECRET!,this.handoff);
@@ -61,6 +69,8 @@ export class Review {
   async start(){
     await this.db.pool.query(schema);
     await this.intake.migrate();
+    if(this.handoff)void this.history?.connection().then(()=>{this.historyReadable=true;}).catch(()=>console.warn('History access unavailable.'));
+    setInterval(()=>void this.web?.recover().catch(()=>console.warn('Decision recovery deferred.')),60000).unref();
     let polling=false;
     setInterval(async()=>{
       if(polling)return;
@@ -81,6 +91,7 @@ export class Review {
     this.dispatch.start();
   }
   async handle(req:IncomingMessage,res:ServerResponse,url:URL){
+    if(this.web&&await this.web.handle(req,res,url))return true;
     if(this.cards&&await this.cards.handle(req,res,url))return true;
     if(this.handoff&&url.pathname==='/internal/agentmail')return this.handoff.handle(req,res);
     return this.dispatch.handle(req,res,url);
@@ -118,25 +129,35 @@ export class Review {
         pendingUploads,ready:state==='preliminary review ready',issues,questions:questions.map(q=>q.question)};
     });
   }
+  private async execute(owner:string,id:string,decision:Approved){
+    const {kind,data,details,revision,decisionId}=decision;
+    if(kind==='drive')return this.intake.connect(owner,id,field(data.email),revision,decisionId);
+    if(kind==='intro'&&this.handoff&&typeof data.transcript==='string')
+      return this.handoff.authorize(owner,id,details,field(data.grant),revision,data.transcript,data.epoch,decisionId);
+    throw new DocumentError('Action unavailable. No action taken.');
+  }
   async tool(owner:string,action:string,i:Record<string,unknown>,context?:Proof){
     const db=this.db;
     if(action==='open_review'){
-      const m=await db.create(owner,field(i.objective),field(i.request_id),false);
+      // Only the authenticated channel envelope identifies the request. Provider
+      // history may lag this webhook or already include additional inbound texts.
+      const channel=context?.channel as {channel?:string;isDirect?:boolean;messageId?:unknown}|undefined;
+      const anchor=channel?.channel==='imessage'&&channel.isDirect===true&&typeof channel.messageId==='string'&&channel.messageId.trim()
+        ?digest(channel.messageId):undefined;
+      const m=await db.create(owner,field(i.objective),field(i.request_id),true,anchor);
       return {matter_id:m.id,instruction:'Ask which Google account the client will use. Call review_invitation with that email. Never request files in chat.'};
     }
     const id=field(i.matter_id);
     const m=await db.owned(owner,id);
+    if(this.web&&(action==='offer_review_link'||(action==='approve_review_action'&&!context?.preflight&&context?.approval===undefined))){
+      return this.web.offer(m,i,context);
+    }
     if(action==='approve_review_action'){
       const decision=await consume(db,m,i,context);
       if(!decision)return {valid:true};
-      const {kind,data,details}=decision;
-      if(kind==='drive')return this.intake.connect(owner,id,field(data.email));
-      if(kind==='preferences')return db.setUpdates(owner,id,true,this.voice&&data.voice_notes===true,this.call&&data.call_once===true,data.quiet);
-      if(kind==='intro'&&this.handoff)return this.handoff.authorize(owner,id,details);
-      if(kind==='reply'&&this.handoff)return this.handoff.answer(owner,id,{...data,approved:true,recipient:card.email},true);
-      if(kind==='revoke'&&this.handoff)return this.handoff.revoke(owner,id,field(data.grant));
-      if(kind==='reindex'&&this.memory)return {scheduled:await db.rebuildMemory(owner,id)};
-      throw new DocumentError('Action unavailable. No action taken.');
+      if(this.web)return this.web.finish({id:decision.decisionId,owner,matter:id,kind:decision.kind,revision:decision.revision,
+        payload:{title:field(i.title),details:decision.details,data:decision.data},expires:new Date()});
+      return this.execute(owner,id,decision);
     }
     if(action==='review_invitation'){
       const links=await this.intake.links(owner,id);
@@ -144,7 +165,7 @@ export class Review {
       if(links.connected&&(!email||email===links.email))return links;
       if(!email||email===card.email||email===this.handoff?.mail.inbox||links.connected)
         throw new DocumentError('Use the client’s Google sign-in address. Existing Drive access cannot be reassigned.');
-      return propose(db,m,'drive','Share this matter in Google Drive',
+      return propose(db,m,'drive','Connect your Google account',
         'Google account: '+email+'\nMatter: '+id.slice(0,8)+'\nAllow uploads and editing in Client Documents, plus viewing reports and drafts. Sign in to Google to access these folders.',{email});
     }
     if(action==='review_uploads'){
@@ -155,31 +176,29 @@ export class Review {
       await db.finish(owner,id,field(i.answer),field(i.request_id));
       return this.status(owner,id);
     }
-    if(action==='review_updates'){
+    if(action==='review_updates'||action==='revoke_handoff'){
+      const channel=context?.channel as {channel?:string;isDirect?:boolean;messageId?:string};
+      if(channel?.channel!=='imessage'||!channel.isDirect||context?.preflight||context?.approval)
+        throw new DocumentError('Use this private iMessage thread.');
+      if(action==='revoke_handoff'){
+        if(!this.handoff)throw new DocumentError('Check sharing status.');
+        return this.handoff.revoke(owner,id);
+      }
       if(i.enabled===false)return db.setUpdates(owner,id,false);
       if(i.enabled!==true)throw new DocumentError('Specify whether updates are requested.');
-      const quiet=i.quiet===undefined?m.quiet??null:quietHours(i.quiet);
-      const voice=this.voice&&i.voice_notes===true,phone=this.call&&i.call_once===true;
-      return propose(db,m,'preferences','Allow proactive iMessage updates',
-        'Matter '+id.slice(0,8)+' · progress and questions from counsel.\nVoice notes: '+(voice?'up to four':'off')+
-        '\nCalls: '+(phone?'one attempt':'off')+'\nQuiet hours: '+(quiet?quiet.from+':00 to '+quiet.until+':00 '+quiet.zone:'off'),
-        {voice_notes:voice,call_once:phone,quiet});
-    }
-    if(action==='rebuild_review_memory'&&this.memory)return propose(db,m,'reindex','Rebuild this matter’s search index',
-      'Resubmit stored evidence and client statements for matter '+id.slice(0,8)+' to Supermemory. This may use additional quota.');
-    if(action==='lawyer_questions'&&this.handoff)return {questions:await this.handoff.questions(owner,id)};
-    if(action==='draft_lawyer_reply'&&this.handoff){
-      const draft=await this.handoff.answer(owner,id,i);
-      const question=(await this.handoff.questions(owner,id)).find(x=>x.id===i.question_id);
-      if(!question||!draft.answer)throw new DocumentError('Question unavailable.');
-      return propose(db,m,'reply','Send a private email to Jesse Strauss',
-        'To: '+card.email+'\nMatter '+id.slice(0,8)+'\nQuestion: '+question.question+'\n\nYour exact reply:\n'+draft.answer,
-        {question_id:i.question_id,answer:draft.answer});
-    }
-    if(action==='revoke_handoff'&&this.handoff){
-      const {current}=await this.handoff.view(owner,id);
-      if(!current)throw new DocumentError('No active lawyer access.');
-      return propose(db,m,'revoke','Revoke Jesse’s access','Stop sharing matter '+id.slice(0,8)+' and stop future follow-ups. This cannot recall downloaded files or sent email.',{grant:current.id});
+      if(!m.updates||i.call_once===true){
+        const msg=await this.history?.latest(owner);
+        if(!msg||msg.id!==channel.messageId||m.preferences_changed&&Date.parse(msg.createdAt)<=m.preferences_changed.getTime())
+          throw new DocumentError('A fresh reply in this thread is required.');
+        if(!m.updates&&!/^resume (?:written )?updates[.!]?$/i.test(msg?.text?.trim()||''))
+          throw new DocumentError('Updates are stopped. Text “resume updates” here first.');
+        if(i.call_once===true){
+          const expected='yes, call me once about review '+id.slice(0,8)+' v'+m.revision;
+          if(!this.call||!m.updates||msg?.text?.trim().toLowerCase()!==expected)
+            throw new DocumentError(this.call?'Ask for this exact text first: '+expected:'Calling is unavailable.');
+        }
+      }
+      return db.setUpdates(owner,id,true,this.voice?i.voice_notes:false,this.call?i.call_once:false,i.quiet,m.revision,m.consent_epoch);
     }
     if(action==='review_status')return {...await this.status(owner,id),...this.handoff?{handoff:await this.handoff.view(owner,id)}:{}};
     const offset=Number.isSafeInteger(i.offset)&&Number(i.offset)>0?Math.min(Number(i.offset),1000000):0;
@@ -216,10 +235,13 @@ export class Review {
       if(i.expected_revision!==m.revision)
         throw new DocumentError('This review has changed. Request a fresh introduction card.');
       const {rows}=await db.pool.query(`SELECT receipt->>'name' AS name,digest FROM cr_files WHERE matter=$1 ORDER BY created`,[id]);
-      const preview=await this.handoff?.preview(owner,id);
+      if(!this.history||!m.history_start||(await db.pool.query('SELECT FROM cr_matters WHERE owner=$1 AND id<>$2 LIMIT 1',[owner,id])).rowCount)
+        throw new DocumentError('Cannot isolate this matter’s conversation. Nothing shared.');
+      const transcript=await this.history.snapshot(owner,m.history_start);
+      const preview=await this.handoff?.preview(owner,id,db.pool,undefined,transcript);
       const status=await this.status(owner,id);
       if(!preview)return {files:rows,status,instruction:'No new introduction is available. Check review and sharing status.'};
-      return {card,files:rows,review:status,...await propose(db,m,'intro','Introduce Jesse and share for 24 hours',preview.details)};
+      return {card,files:rows,review:status,...await propose(db,m,'intro','Introduce Jesse and share for 24 hours',preview.details,{grant:preview.grant,transcript,epoch:m.share_epoch})};
     }
     throw new DocumentError('Unknown review operation.');
   }

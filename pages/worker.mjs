@@ -1,4 +1,4 @@
-// Expose only Teya card views. No tool, file, voice, or approval routes.
+// Allow only Teya cards, walkthroughs and the isolated approval endpoint.
 const site = 'https://pages.teyalaw.com';
 const server = 'https://b259077e-1eff-426b-8f36-2289b6f445e2.mtm.sh';
 const titles = {
@@ -23,6 +23,37 @@ export async function serve(request, env, load = fetch) {
   if (!post && !['GET','HEAD'].includes(request.method)) return reject(405);
   if (!post && /^\/(lawyer|payment|upload|review)\.png$/.test(pathname)) {
     return env.PREVIEWS.fetch(new Request(url, {method:request.method}));
+  }
+  if (pathname === '/approve') {
+    const headers = new Headers();
+    let body;
+    if (post) {
+      if (request.headers.get('Origin') !== site || request.headers.get('Content-Type') !== 'application/json') return reject(403);
+      const reader = request.body?.getReader();
+      if (!reader) return reject(400);
+      const bytes = new Uint8Array(32768);
+      let offset = 0;
+      for (;;) {
+        const {done,value} = await reader.read();
+        if (done) break;
+        if (offset+value.length > bytes.length) { await reader.cancel(); return reject(413); }
+        bytes.set(value,offset); offset += value.length;
+      }
+      body = bytes.slice(0,offset);
+      headers.set('Origin',site);
+      headers.set('Content-Type','application/json');
+    }
+    const result = await load(server+pathname,{method:post?'POST':'GET',headers,body,redirect:'manual',cache:'no-store'});
+    const type = post?'application/json':'text/html';
+    if (!result.ok || !result.headers.get('Content-Type')?.startsWith(type)) return reject(result.status===403?403:502);
+    const out = new Headers({...privacy,'Content-Type':type+'; charset=utf-8','Cross-Origin-Opener-Policy':'same-origin-allow-popups'});
+    if (!post) {
+      const policy = result.headers.get('Content-Security-Policy');
+      if (!policy?.includes("frame-ancestors 'none'")) return reject(502);
+      out.set('Content-Security-Policy',policy);
+      out.set('Referrer-Policy','strict-origin');
+    }
+    return new Response(request.method==='HEAD'?null:result.body,{headers:out});
   }
   const walk = /^\/walk\/[A-Za-z0-9_-]{43}$/.test(pathname);
   if (!walk && !/^\/cards\/(lawyer|payment|upload|[A-Za-z0-9_-]{43})$/.test(pathname)) return reject();
