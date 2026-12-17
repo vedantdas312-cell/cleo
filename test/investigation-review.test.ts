@@ -179,3 +179,56 @@ test('no credentials, refusals, malformed, incomplete or failed requests never r
     });
   }
 });
+
+test('reading, analysis and both verification passes preserve literal source spacing', async () => {
+  const original = 'Buyer\r\n   shall\tpay\u00a0$600 on acceptance.';
+  const input = [{...pages[0], text:'📃 Terms\n' + original + '\nEnd.'}, pages[1]];
+  const { investigator, calls } = fixture({notes}, {findings:[report]}, blind, supported);
+  const reviewed = await investigator.review({objective,pages:input});
+  assert.deepEqual(reviewed[0].quotes, [original]);
+  const [candidate] = await investigator.analyze({...analysis,notes:reviewed});
+  assert.equal(candidate.sources[0].quote, original);
+  const result = await investigator.verify({objective,pages:input,finding:candidate});
+  assert.equal(result.verified,true);
+  assert.equal(result.sources[0].quote,original);
+  assert.equal(JSON.parse(calls[3].input).observations[0].sources[0].quote, original);
+  assert.equal(calls.length,4);
+});
+
+test('spacing recovery rejects ambiguous originals, invented terms, partial amounts and omitted conditions', async () => {
+  const page = {...pages[0],text:'Buyer\nshall pay $600 on acceptance.'};
+  for (const quote of ['Buyer shall pay $60 ', 'Buyer shall pay $601 on acceptance.',
+    'Buyer shall pay $600 on acceptance!', 'buyer shall pay $600 on acceptance.',
+    'Buyer shall pay $600 acceptance.', 'Buyer shall pay$600 on acceptance.']) {
+    await assert.rejects(fixture({notes:[{...notes[0],quotes:[quote]}]}).investigator.review({objective,pages:[page]}), /citation/);
+  }
+  for (const amount of ['$600','$60.50','$60,000']) {
+    const changed = {...page,text:'Buyer shall pay '+amount};
+    const reader = fixture({notes:[{...notes[0],quotes:['Buyer shall pay $60']}]});
+    await assert.rejects(reader.investigator.review({objective,pages:[changed]}), /citation/);
+  }
+  const both = {...page, text:page.text + '\n' + page.text.replace('\n','\t')};
+  await assert.rejects(fixture({notes:[notes[0]]}).investigator.review({objective,pages:[both]}), /citation/);
+  const partial = {...report,sources:[{...sources[0],quote:'Buyer  shall pay $600'}]};
+  const [unconfirmed] = await fixture({findings:[partial]}).investigator.analyze(analysis);
+  assert.deepEqual(unconfirmed.sources,[]);
+  const altered = {...supported,citations:supported.citations.map(c=>({...c,quote:c.quote.replace('600','6000')}))};
+  await assert.rejects(fixture(blind,altered).investigator.verify({objective,finding,pages}),/citation/);
+});
+
+test('a budgeted retry selects exact passages in original order and rejects unknown or cross-page identifiers', async () => {
+  const paragraph = 'Original text. '.repeat(7).trim();
+  const input = [{...pages[0],text:paragraph+'\n\n'+pages[0].text},pages[1]];
+  const selections = notes.map(({quotes,...n},i)=>({...n,passageIds:['p'+i+'-0']}));
+  const {investigator,calls} = fixture({notes:[{...selections[0],passageIds:['p0-1','p0-0']},selections[1]]});
+  const result = await investigator.review({objective,pages:input,selectPassages:true});
+  assert.equal(calls.length,1);
+  assert.equal(calls[0].text.format.name,'page_selection');
+  assert.equal(JSON.parse(calls[0].input).pages[0].passages.map((p:{text:string})=>p.text).join(''),input[0].text);
+  assert.deepEqual(result[0].quotes,[paragraph,pages[0].text]);
+  assert.deepEqual(result[1],notes[1]);
+  for (const passageIds of [[],['p1-0'],['p0-0','unknown'],['p0-0','p0-2']]) {
+    const bad = fixture({notes:[{...selections[0],passageIds},selections[1]]});
+    await assert.rejects(bad.investigator.review({objective,pages:input,selectPassages:true}), /citation/);
+  }
+});

@@ -307,3 +307,33 @@ test('review lookup reaches every owned matter without selecting a one-item fina
   assert.ok(!found.includes(foreign.id));
   await assert.rejects(lookup('invalid'));
 });
+
+test('failed reader uses passage selection only on a fresh dispatched attempt', {skip:!database}, async t=>{
+  const db=await setup(t);
+  const m=await db.create('owner','Review','one',false);
+  await db.receipt(m.owner,m.id,{driveId:'A',name:'Test.pdf',size:10,mime:'application/pdf',sha256:'f'.repeat(64)});
+  const attempts:boolean[]=[];
+  const runner=new Runner(db,{
+    extract:async function*(){yield {path:'Test.pdf',page:1,kind:'pdf',text:'Original'};},
+    review:async({pages,selectPassages})=>{
+      attempts.push(!!selectPassages);
+      if(!selectPassages) throw Error('Unsupported citation');
+      return pages.map(p=>({pageId:p.id,summary:p.text,quotes:[p.text],issues:[]}));
+    },
+    analyze:async()=>[],verify:async({finding})=>finding,notify:async()=>{throw Error('Updates disabled');},
+  });
+  const dispatcher=new Dispatch(db.pool,runner,env,async(_,init)=>{
+    const {id,lease}=JSON.parse(String(init?.body)).payload;
+    await runner.run(id,lease);
+    await runner.run(id,lease);
+    return Response.json({id:'scheduled'});
+  });
+  await dispatcher.tick();
+  await dispatcher.tick();
+  assert.deepEqual(attempts,[false]);
+  assert.equal((await db.pool.query('SELECT note FROM cr_pages')).rows[0].note,null);
+  await db.pool.query("UPDATE cr_jobs SET due=now() WHERE kind='read'");
+  await dispatcher.tick();
+  assert.deepEqual(attempts,[false,true]);
+  assert.deepEqual((await db.pool.query('SELECT note FROM cr_pages')).rows[0].note.quotes,['Original']);
+});
