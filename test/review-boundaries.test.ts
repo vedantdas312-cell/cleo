@@ -311,13 +311,17 @@ test('review lookup reaches every owned matter without selecting a one-item fina
 test('failed reader uses passage selection only on a fresh dispatched attempt', {skip:!database}, async t=>{
   const db=await setup(t);
   const m=await db.create('owner','Review','one',false);
-  await db.receipt(m.owner,m.id,{driveId:'A',name:'Test.pdf',size:10,mime:'application/pdf',sha256:'f'.repeat(64)});
+  const room=randomUUID(), driveId=randomUUID(), sha256='f'.repeat(64);
+  await db.pool.query("INSERT INTO intake_rooms(id,owner,matter,folder,client_email) VALUES($1,$2,$3,'folder','test@example.com')",[room,m.owner,m.id]);
+  await db.pool.query("INSERT INTO intake_receipts(id,room,name,mime,size,stage,sha256) VALUES($1,$2,'Test.pdf','application/pdf',10,'received',$3)",[driveId,room,sha256]);
+  await db.receipt(m.owner,m.id,{driveId,name:'Test.pdf',size:10,mime:'application/pdf',sha256});
+  await db.finish(m.owner,m.id);
   const attempts:boolean[]=[];
   const runner=new Runner(db,{
     extract:async function*(){yield {path:'Test.pdf',page:1,kind:'pdf',text:'Original'};},
     review:async({pages,selectPassages})=>{
       attempts.push(!!selectPassages);
-      if(!selectPassages) throw Error('Unsupported citation');
+      if(attempts.length<4) throw Error('Unsupported citation');
       return pages.map(p=>({pageId:p.id,summary:p.text,quotes:[p.text],issues:[]}));
     },
     analyze:async()=>[],verify:async({finding})=>finding,notify:async()=>{throw Error('Updates disabled');},
@@ -332,8 +336,28 @@ test('failed reader uses passage selection only on a fresh dispatched attempt', 
   await dispatcher.tick();
   assert.deepEqual(attempts,[false]);
   assert.equal((await db.pool.query('SELECT note FROM cr_pages')).rows[0].note,null);
-  await db.pool.query("UPDATE cr_jobs SET due=now() WHERE kind='read'");
+  for(let n=0;n<2;n++){
+    await db.pool.query("UPDATE cr_jobs SET due=now() WHERE kind='read'");
+    await dispatcher.tick();
+  }
+  assert.deepEqual(attempts,[false,true,true]);
+  const review=Object.assign(Object.create(Review.prototype) as Review,{db,intake:{refresh:async()=>({files:1,added:0})}});
+  const input={matter_id:m.id,resume_blocked_reads:true};
+  const context={channel:{channel:'imessage',isDirect:true}};
+  const resume=async()=>await review.tool(m.owner,'review_uploads',input,context) as {queued_reads:number};
+  await assert.rejects(review.tool('other','review_uploads',input,context));
+  await assert.rejects(review.tool(m.owner,'review_uploads',input));
+  await assert.rejects(review.tool(m.owner,'review_uploads',input,{...context,preflight:true}));
+  await review.tool(m.owner,'review_status',{matter_id:m.id},context);
+  await review.tool(m.owner,'review_uploads',{matter_id:m.id},context);
+  assert.equal((await db.pool.query("SELECT state FROM cr_jobs WHERE kind='read'")).rows[0].state,'blocked');
+  await db.pool.query("UPDATE intake_receipts SET stage='missing'");
+  assert.equal((await resume()).queued_reads,0);
+  await db.pool.query("UPDATE intake_receipts SET stage='received'");
+  const retries=await Promise.all([resume(),resume()]);
+  assert.deepEqual(retries.map(r=>r.queued_reads).sort(),[0,1]);
   await dispatcher.tick();
-  assert.deepEqual(attempts,[false,true]);
+  assert.deepEqual(attempts,[false,true,true,true]);
+  assert.equal((await resume()).queued_reads,0);
   assert.deepEqual((await db.pool.query('SELECT note FROM cr_pages')).rows[0].note.quotes,['Original']);
 });

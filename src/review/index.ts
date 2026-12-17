@@ -170,10 +170,14 @@ export class Review {
       if(prior.rowCount)return driveInvitation(db,this.intake,m);
       return {matter_id:m.id,instruction:'Public checklist only. No uploads, sign-in or code on this card. Ask which Google account the client will use. Call review_invitation with this matter_id and that email. Never request files in chat.'};
     }
-    if(action==='review_status'&&i.matter_id===undefined){
+    const resume=action==='review_uploads'&&i.resume_blocked_reads===true;
+    const lookup=action==='review_status'&&i.matter_id===undefined;
+    if(lookup||resume){
       const channel=context?.channel as {channel?:string;isDirect?:boolean}|undefined;
       if(channel?.channel!=='imessage'||channel.isDirect!==true||context?.preflight||context?.approval!==undefined)
         throw new DocumentError('Use this private iMessage thread.');
+    }
+    if(lookup){
       // A delegated worker may have only the public checklist or an expired link.
       // Resolve against the verified sender, never a URL, phone or guessed prefix.
       const after=i.after===undefined?null:uuid(i.after);
@@ -201,7 +205,8 @@ export class Review {
     if(action==='review_uploads'){
       const sync=await this.intake.refresh(owner,id,true);
       const retried=sync.files&&!sync.added?await db.retryWordBatch(owner,id):0;
-      return {matter_id:id,...sync,retried,progress:await this.status(owner,id)};
+      const queued_reads=resume&&sync.files&&!retried?await db.retryBlockedReads(owner,id):0;
+      return {matter_id:id,...sync,retried,queued_reads,progress:await this.status(owner,id)};
     }
     if(action==='review_answer'){
       await db.finish(owner,id,field(i.answer),field(i.request_id));
