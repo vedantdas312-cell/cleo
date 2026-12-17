@@ -236,14 +236,21 @@ test('Word text stays reviewable with no renderer, directly and inside ZIP, with
   const parts = {
     '_rels/.rels': '<Relationships><Relationship Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>',
     '[Content_Types].xml': '<Types><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>',
-    'word/_rels/document.xml.rels': '<Relationships><Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer1.xml"/></Relationships>',
+    'word/_rels/document.xml.rels': '<Relationships>' + ['footnotes','endnotes','footer','header'].map((type,i) =>
+      '<Relationship Id="rId'+(i+1)+'" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/'+type+'" Target="'+type+(i>=2?'1':'')+'.xml"/>').join('') + '</Relationships>',
     'word/header1.xml': '<w:hdr ' + w + '>' + para('Header A') + '</w:hdr>',
     'word/footer1.xml': '<w:ftr ' + w + '>' + para('Footer B') + '<w:p><w:r><w:instrText> PAGE </w:instrText><w:instrText> NUMPAGES \\* MERGEFORMAT </w:instrText></w:r></w:p></w:ftr>',
     'word/footnotes.xml': '<w:footnotes ' + w + '><w:footnote w:id="1">' + para('Note C') + '</w:footnote></w:footnotes>',
     'word/endnotes.xml': '<w:endnotes ' + w + '><w:endnote w:id="1">' + para('Note D') + '</w:endnote></w:endnotes>',
   };
   const doc = (content: string) => zip({ ...parts, 'word/document.xml': '<w:document ' + w + '><w:body>' + content + '</w:body></w:document>' });
-  const bytes = await doc(body + '<w:sectPr><w:footerReference xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:id="rId3"/></w:sectPr>');
+  const bytes = await doc(body + '<w:p><w:r><w:footnoteReference w:id="1"/><w:endnoteReference w:id="1"/></w:r></w:p>' +
+    '<w:sectPr xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:headerReference r:id="rId4"/><w:footerReference r:id="rId3"/></w:sectPr>');
+  const stale = await read('stale.docx', await doc(para('Active') + '<w:del><w:footnoteReference w:id="1"/></w:del><w:endnoteReference w:id="1"/>'));
+  assert.ok(stale.some(r => r.text.includes('Note D') && !r.blocked));
+  assert.ok(stale.some(r => r.blocked?.includes('Unreferenced Word note')));
+  assert.ok(stale.some(r => r.blocked?.includes('Unreferenced Word header')));
+  assert.ok(!stale.some(r => /Header A|Footer B|Note C/.test(r.text)));
   const digest = createHash('sha256').update(bytes).digest('hex');
   for (const [path, rows] of [
     ['Terms.DOCX', await read('Terms.DOCX', bytes)],
@@ -261,7 +268,7 @@ test('Word text stays reviewable with no renderer, directly and inside ZIP, with
     assert.ok(lesson);
     assert.ok(renderLesson(lesson).includes(path+' · unit '+last.page));
     assert.ok(main.length >= 3 && main.every((r,i) => r.kind === 'word-text' && r.page === i+1));
-    assert.equal(main.map(r => r.text).join(''), terms + '\nExact payment\n\t\ncurrent\n');
+    assert.equal(main.map(r => r.text).join(''), terms + '\nExact payment\n\t\ncurrent\n\n');
     assert.ok(rows.some(r => r.kind === 'word-changes' && r.text.includes('revoked')));
     for (const label of ['Header A','Footer B','Note C','Note D']) assert.ok(rows.some(r => r.text.includes(label)));
   }

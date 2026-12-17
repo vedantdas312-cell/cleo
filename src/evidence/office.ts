@@ -103,8 +103,40 @@ async function* word(source: Source, parts: Parts): AsyncGenerator<Row> {
   let supplemental = 0;
   const annotations = { ...source, path: source.path + '::changes' };
   const gaps = new Set<string>();
+  // A package can retain stories from an earlier revision. Only active body
+  // references through the matching internal relationship establish current text.
+  const relNS = ns.startsWith('http://purl.') ? 'http://purl.oclc.org/ooxml/officeDocument/relationships'
+    : 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+  const relsKey = 'word/_rels/document.xml.rels';
+  const rels = new Map<string,{type:string,key:string}>();
+  if (parts.has(relsKey)) {
+    for (const rel of elements(parse(parts, relsKey), 'Relationship')) {
+      const id = rel.getAttribute('Id'), target = rel.getAttribute('Target'), type = rel.getAttribute('Type');
+      if (!id || !target || !type?.startsWith(relNS + '/') || rel.getAttribute('TargetMode') === 'External') continue;
+      check(!rels.has(id), 'Duplicate Word relationship.');
+      rels.set(id, {type:type.slice(relNS.length + 1),key:posix.resolve('/word', target).slice(1)});
+    }
+  }
   const stories = new Map<string,string>();
-  const noteIds = new Set<string>();
+  const notes = new Set<string>();
+  for (const ref of ['header','footer','footnote','endnote','comment']) {
+    const targets = [...rels.values()].filter(r => r.type === ref + 's');
+    for (const node of Array.from(bodies[0].getElementsByTagNameNS(ns, ref + 'Reference'))) {
+      let parent = node.parentNode as Element | null;
+      while (parent && parent !== bodies[0] && !(parent.namespaceURI === ns &&
+        /^(del|moveFrom|sectPrChange)$/.test(parent.localName ?? ''))) parent = parent.parentNode as Element | null;
+      if (parent !== bodies[0]) continue;
+      if (ref === 'header' || ref === 'footer') {
+        const rel = rels.get(node.getAttributeNS(relNS,'id') ?? '');
+        if (rel?.type === ref) stories.set(rel.key, ref === 'header' ? 'hdr' : 'ftr');
+        else gaps.add('A referenced Word header or footer is missing.');
+      } else {
+        const id = node.getAttributeNS(ns,'id');
+        if (targets.length === 1 && id) notes.add(targets[0].key + ':' + ref + ':' + id);
+        else gaps.add('A referenced Word note or comment is missing.');
+      }
+    }
+  }
   for (const key of parts.keys()) {
     if (!key.startsWith('word/') || !key.endsWith('.xml')) continue;
     const current = key === 'word/document.xml' ? doc : parse(parts, key);
@@ -113,41 +145,31 @@ async function* word(source: Source, parts: Parts): AsyncGenerator<Row> {
     }
     const story = current.documentElement;
     if (story?.namespaceURI !== ns || !/^(hdr|ftr|footnotes|endnotes|comments)$/.test(story.localName ?? '')) continue;
-    stories.set(key, story.localName!);
-    if (story.localName?.endsWith('s')) {
-      const item = story.localName.slice(0, -1);
+    const active: Element[] = [];
+    if (story.localName === 'hdr' || story.localName === 'ftr') {
+      if (stories.get(key) === story.localName) {
+        active.push(story);
+        stories.delete(key);
+      } else gaps.add('Unreferenced Word header or footer excluded. Inspect the original.');
+    } else {
+      const item = story.localName!.slice(0, -1);
       for (const note of Array.from(story.getElementsByTagNameNS(ns, item))) {
-        const id = note.getAttributeNS(ns, 'id');
-        if (id) noteIds.add(item + ':' + id);
+        if (note.parentNode !== story) continue;
+        if (notes.delete(key + ':' + item + ':' + note.getAttributeNS(ns, 'id'))) {
+          if (item !== 'comment') active.push(note); // Comments are revision evidence above.
+        } else if (item !== 'comment' && !/^(separator|continuationSeparator|continuationNotice)$/.test(note.getAttributeNS(ns,'type') ?? ''))
+          gaps.add('Unreferenced Word note excluded. Inspect the original.');
       }
     }
-    if (story.localName === 'comments') continue; // Already preserved with authors and IDs above.
     const extra = { ...source, path: source.path + '::' + key };
     let unit = 0;
-    for (const text of chunksOf(Array.from(wordText(story, ns, gaps)).join(''), 5000))
-      if (text.trim()) yield row(extra, ++unit, 'word-text', text);
-  }
-  for (const ref of ['footnote','endnote','comment']) {
-    for (const node of Array.from(doc.getElementsByTagNameNS(ns, ref + 'Reference')))
-      if (!noteIds.has(ref + ':' + node.getAttributeNS(ns, 'id')))
-        gaps.add('A referenced Word note or comment is missing.');
-  }
-  const relsKey = 'word/_rels/document.xml.rels';
-  const rels = new Map<string,string>();
-  if (parts.has(relsKey)) {
-    for (const rel of elements(parse(parts, relsKey), 'Relationship')) {
-      const id = rel.getAttribute('Id'), target = rel.getAttribute('Target');
-      if (id && target && rel.getAttribute('TargetMode') !== 'External')
-        rels.set(id, posix.resolve('/word', target).slice(1));
+    for (const part of active) {
+      for (const text of chunksOf(Array.from(wordText(part, ns, gaps)).join(''), 5000))
+        if (text.trim()) yield row(extra, ++unit, 'word-text', text);
     }
   }
-  for (const [ref, story] of [['header','hdr'], ['footer','ftr']]) {
-    for (const node of Array.from(doc.getElementsByTagNameNS(ns, ref + 'Reference'))) {
-      const id = Array.from(node.attributes).find(a => a.localName === 'id')?.value;
-      if (!id || stories.get(rels.get(id) ?? '') !== story)
-        gaps.add('A referenced Word header or footer is missing.');
-    }
-  }
+  if (notes.size) gaps.add('A referenced Word note or comment is missing.');
+  if (stories.size) gaps.add('A referenced Word header or footer is missing.');
 
   let pages = 0, incomplete = false;
   try {

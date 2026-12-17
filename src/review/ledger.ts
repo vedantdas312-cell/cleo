@@ -151,7 +151,7 @@ export class Ledger {
       const {rows:[batch]}=await q.query(`SELECT
         EXISTS(SELECT FROM cr_pages p JOIN cr_files f ON f.id=p.file_id WHERE f.matter=$1
           AND p.kind='docx-xml' AND p.blocked LIKE 'Word pagination incomplete.%') AS legacy,
-        EXISTS(SELECT FROM cr_jobs WHERE matter=$1 AND
+        EXISTS(SELECT FROM cr_jobs WHERE matter=$1 AND kind<>'notice' AND
           (kind<>'extract' OR state NOT IN ('done','blocked') OR revision<>0)) AS started,
         EXISTS(SELECT FROM cr_pages p JOIN cr_files f ON f.id=p.file_id WHERE f.matter=$1
           AND (p.note IS NOT NULL OR p.blocked IS NULL OR p.blocked NOT LIKE 'Word pagination incomplete.%'
