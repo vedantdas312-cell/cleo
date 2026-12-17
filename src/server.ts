@@ -33,7 +33,7 @@ export function createApp(workflow: Workflow, skills = new LegalSkillLibrary(), 
   const voice = new VoiceNotes();
   const cards = new ReviewCards(workflow.config.publicUrl,workflow.config.downloadSecret);
   const deliveries = new Map<string,number>();
-  const reviewTools = new Set(['/tools/open_review', '/tools/review_invitation', '/tools/approve_review_action', '/tools/revoke_handoff', '/tools/review_uploads', '/tools/review_status', '/tools/review_findings', '/tools/review_evidence', '/tools/review_answer', '/tools/review_updates', '/tools/prepare_handoff', '/tools/rebuild_review_memory', '/tools/lawyer_questions', '/tools/draft_lawyer_reply']);
+  const reviewTools = new Set(['/tools/open_review', '/tools/review_invitation', '/tools/approve_review_action', '/tools/revoke_handoff', '/tools/review_uploads', '/tools/review_status', '/tools/review_findings', '/tools/show_review_card', '/tools/review_evidence', '/tools/review_answer', '/tools/review_updates', '/tools/prepare_handoff', '/tools/rebuild_review_memory', '/tools/lawyer_questions', '/tools/draft_lawyer_reply']);
   const server = createServer(async (request, response) => {
     response.setHeader('Cache-Control', 'no-store');
     response.setHeader('X-Content-Type-Options', 'nosniff');

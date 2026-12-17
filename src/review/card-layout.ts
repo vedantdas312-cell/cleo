@@ -70,8 +70,11 @@ blockquote{font-family:Georgia,serif;font-size:clamp(21px,5.9vw,25px);letter-spa
 .pass:after{content:"";position:absolute;inset:0 auto 0 61%;width:1px;background:repeating-linear-gradient(#50271099 0 5px,transparent 5px 10px)}
 .paper{position:relative;display:flex;flex-direction:column;justify-content:space-between;align-items:flex-start;gap:4cqw;min-height:57.35cqw;padding:6cqw 2cqw 6cqw 5.8cqw;text-transform:uppercase}
 .ink{position:absolute;inset:0;width:100%;height:100%;mix-blend-mode:soft-light;opacity:.65;pointer-events:none}
-.paper h1{font:550 9.65cqw/.94 "Helvetica Neue",Arial,sans-serif;letter-spacing:-.05em;max-width:48cqw}
-.paper span{font:550 max(10px,3cqw)/1.28 ui-monospace,Menlo,monospace;letter-spacing:.025em}
+.paper h1{font-size:8.75cqw;line-height:1;font-weight:500;letter-spacing:-.01em;max-width:48cqw}
+.paper span{font-size:max(11px,3cqw);font-weight:400;line-height:1.35;letter-spacing:.016em}
+.primary{display:block;width:100%;margin:16px 0 0;padding:14px 18px;font:inherit;font-weight:600;letter-spacing:-.02em;color:white;background:#2056da;border:0;border-radius:26px;text-align:center;cursor:pointer;min-height:50px}
+.primary:active{transform:scale(.98)}.consent{font-size:13px;text-align:center;margin:10px auto 0}
+details.preview{border:0}.preview summary{display:block}.preview summary+p{margin:12px 0}
 .pass img{height:100%;min-height:0;object-fit:cover;object-position:44% center;position:absolute;left:61%;width:39%}
 .contact{display:flex;align-items:center;gap:10px;padding:17px 0;color:var(--blue);font-size:clamp(14px,4.7cqw,17px);font-weight:550;text-decoration:none;border-bottom:1px solid var(--line)}
 .contact svg:last-child{margin-left:auto;transform:rotate(-45deg)}
@@ -147,8 +150,8 @@ body:has(.lesson) header{height:52px;margin-bottom:17px}.lesson h1{font-size:cla
 @media(prefers-color-scheme:dark){.lesson .stage{background:radial-gradient(circle,#719ded5e .8px,transparent 1px) 2px 2px/14px 14px,linear-gradient(145deg,#18335b,#111e3a 75%);border-color:#314a70}.lesson .sheet{--sheet:#182540;--bold:#f5f8ff;--faint:#b9c9eb;color:var(--bold)}.sheet blockquote{color:#f3f6ff}.sheet mark{background:#234c91;color:white}.focus{border-color:#6ea3ff}.lesson .fork{--sheet:#182540;--bold:#f5f8ff;--faint:#b9c9eb;--line2:#364760}.stroke path{stroke:#76a9ff}}
 @media(prefers-reduced-motion:reduce){*,*::after{animation:none!important;transition:none!important}}
 `;
-function screen(label:string,content:string){
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Teya · ${label}</title><style>${css}</style></head>
+export function screen(label:string,content:string,extraStyle=""){
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Teya · ${label}</title><style>${css}${extraStyle}</style></head>
   <body><header><span class="logo">teya</span>${label}</header><main>${content}</main></body></html>`;
 }
 const disclosure=(title:string,body:string)=>`<details><summary>${title}${icon('plus')}</summary><p>${body}</p></details>`;
@@ -171,7 +174,8 @@ ${disclosure('Where will my drafts go?', 'Look in 02 Teya Review &amp; Findings 
 ${note('When you’re done in Drive, tell me “All uploaded” in Messages.')}`);
 // The portrait travels with the public card, with no third-party image request.
 const portrait=readFileSync(new URL('./jesse-strauss.jpg',import.meta.url)).toString('base64');
-const lawyer=screen('Lawyer introduction',`
+export function lawyerPage(attached=false) {
+  return screen('Lawyer introduction',`
 <div class="counsel">
 <div class="ticket-space"><div class="ticket-float"><div class="ticket-mount"></div>
 <div class="pass">
@@ -185,8 +189,12 @@ const lawyer=screen('Lawyer introduction',`
 <p>As Common Living’s general counsel, Jesse closed its Series C and D funding rounds.</p>
 <p>For a deal paid in stages, he can check <mark>how much equity the investor keeps</mark> if the second payment never arrives.</p></section>
 ${disclosure('What would Jesse receive?', 'After you approve with Face ID, I’ll introduce you both by email. Jesse gets a separate brief with your questions and my findings, plus 24 hours of viewing access to the entire matter folder, including drafts and new uploads. Downloaded copies can’t be recalled.')}
-${note('Reply “Introduce me” in Messages. You’ll see what I’d share before you approve.')}
+${attached?'<form method="post"><button class="primary" type="submit" name="request" value="intro">Introduce me</button></form>':
+  '<details class="preview"><summary class="primary">Introduce me</summary><p>This is a sample profile. Open the card for your review in Messages to request an introduction.</p></details>'}
+<p class="consent">You’ll review the email and approve sharing with Face ID in Messages before anything goes out.</p>
 ${motion ? `<script>${motion}</script>` : ''}`);
+}
+const lawyer=lawyerPage();
 const underline='<svg class="stroke" viewBox="0 0 70 10" preserveAspectRatio="none" aria-hidden="true"><path d="M2 7 Q24 1 68 4" pathLength="1" stroke="#226df9" stroke-width="2.6" stroke-linecap="round" fill="none"/></svg>';
 function controls(n:number,back:string,next:string,title:string){
   return `<div class="nav">${n===1?'<span class="index">1 <small>/ 3</small></span>':`<label for="${back}">Back</label>`}<span class="dots" aria-hidden="true">${[1,2,3].map(i=>'<span class="'+(n===i?'on':'')+'"></span>').join('')}</span>

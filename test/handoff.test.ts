@@ -54,8 +54,9 @@ test('Face ID binds the exact review in direct iMessage, only marked questions c
   inbound('4','Ask founder: Was payment received?\nPrivate counsel only.');
   inbound('5','Ask founder: Other client?',{thread_id:'other'});
   await check();await check();await drain();
-  assert.equal(notices.length,1);
-  assert.doesNotMatch(notices[0],/Private counsel|payment received/);
+  assert.equal(notices.length,2);
+  assert.match(notices[0],/sent the email to Jesse and copied you/);
+  assert.doesNotMatch(notices[1],/Private counsel|payment received/);
   assert.deepEqual(await h.questions('wrong',m.id),[]);
   const questions=await h.questions(owner,m.id);
   assert.equal(questions.length,1);assert.equal(questions[0].question,'Was payment received?');
@@ -72,7 +73,7 @@ test('Face ID binds the exact review in direct iMessage, only marked questions c
   const revoke=await review.tool(owner,'revoke_handoff',{matter_id:m.id}) as any;
   assert.equal(permissions.length,1);
   await review.tool(owner,'approve_review_action',revoke.approval_input,proof());
-  await drain();assert.equal(notices.length,1);assert.deepEqual(await h.questions(owner,m.id),[]);
+  await drain();assert.equal(notices.length,2);assert.deepEqual(await h.questions(owner,m.id),[]);
   assert.equal((await view()).current,undefined);assert.equal(permissions.length,0);assert.ok(grant.id);
 });
 test('ambiguous send is held, never duplicated or followed by a briefing',opts,async t=>{
