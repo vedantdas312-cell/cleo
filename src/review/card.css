@@ -17,7 +17,7 @@ header,.row,summary,.bar,.meter,.nav,.contact,.primary{display:flex;align-items:
 header{height:60px;color:var(--muted);font-size:13px;border-bottom:1px solid var(--line);margin-bottom:26.89px}
 .logo{display:flex;align-items:center;gap:8px;color:var(--ink);font-size:28px;line-height:1;letter-spacing:-.066em;font-weight:500;padding-bottom:5px}
 .logo:before{content:"";height:20px;width:20px;margin-top:5px;background:radial-gradient(var(--blue) 1.55px,transparent 1.72px) 0 0/5px 5px;transform:skewY(-12deg)}
-.kicker,.index,.terms,.sheet small,.flow span{font:400 11px/1.35 var(--code);letter-spacing:.04em;text-transform:uppercase;color:var(--muted)}
+.kicker,.index,.terms,.sheet small{font:400 11px/1.35 var(--code);letter-spacing:.04em;text-transform:uppercase;color:var(--muted)}
 main>section{margin:26.89px 0}
 details{border-top:1px solid var(--line)}
 summary{min-height:54px;padding:12px 0;cursor:pointer;list-style:none;font-size:15px;line-height:1.3}
@@ -52,7 +52,7 @@ body:has(.counsel) header{margin-bottom:12px}
 .paper{position:relative;display:flex;flex-direction:column;justify-content:space-between;align-items:flex-start;gap:4cqw;min-height:54cqw;padding:5.4cqw 2cqw 5.4cqw 5cqw;text-transform:uppercase;background:linear-gradient(90deg,#01061099,transparent 95%)}
 .paper h1{font-size:8.75cqw;line-height:1;font-weight:500;letter-spacing:-.01em;max-width:48cqw}
 .paper span{font-size:max(10px,2.95cqw);font-weight:400;line-height:1.32;letter-spacing:.016em}
-.pass img{height:100%;min-height:0;object-fit:cover;object-position:44% center;position:absolute;left:61%;width:39%;filter:grayscale(100%) contrast(1.05)}
+.pass img{height:100%;min-height:0;object-fit:cover;object-position:44% center;position:absolute;left:61%;width:39%}
 .warp,.glare,.pass:before,.ink{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
 .warp{opacity:.94;z-index:-1}
 .ink{mix-blend-mode:soft-light;opacity:.5}
@@ -86,20 +86,17 @@ body:has(.counsel) header{margin-bottom:12px}
 .scene{display:none}
 #words:checked~.words,#money:checked~.money,#ask:checked~.ask{display:block}
 .stage{position:relative;isolation:isolate}
-.sheet,.funds{position:relative;background:black;border:1px solid var(--line);padding:18px}
+.sheet{position:relative;background:black;border:1px solid var(--line);padding:18px}
 .sheet+.sheet{margin-top:10.36px}
 .sheet .kicker{display:flex;align-items:center;gap:8px}
 .sheet .kicker svg{color:var(--blue);height:18px;width:18px}
 .sheet blockquote{margin-top:10.36px;font-size:clamp(20px,5.8vw,26px);font-weight:400;line-height:1.28;letter-spacing:-.015em}
 .sheet mark{position:relative;background:#468CFF30;color:white;padding:0 .1em;box-decoration-break:clone;-webkit-box-decoration-break:clone}
-.stroke{position:absolute;bottom:-6px;width:117%;left:-9%;height:10px;overflow:visible}
-.stroke path,.draw{stroke:var(--blue);stroke-dasharray:1;stroke-dashoffset:0;animation:draw .48s ease .1s backwards}
 @keyframes draw{from{stroke-dashoffset:1}}
 .callout{display:flex;align-items:center;gap:10px;position:relative;margin:0 18px;font-size:14px;min-height:47px;color:var(--ink);animation:reveal .3s .15s var(--ease) backwards}
 .callout:before{content:"↓";color:var(--blue);font-size:23px}
 @keyframes reveal{from{opacity:0;transform:translateY(-6px)}}
 .focus{border-color:var(--secondary);background:var(--wash);animation:reveal .48s var(--ease)}
-.explain{margin-top:18px;font-size:15px}
 .nav{margin-top:18px;gap:8px}
 .nav label{display:flex;align-items:center;justify-content:space-between;gap:12px;font-size:14px}
 .nav label:first-child{padding-left:0;color:var(--muted)}
@@ -108,27 +105,18 @@ body:has(.counsel) header{margin-bottom:12px}
 .dots span{display:block;width:8px;height:3px;background:#525252}
 .dots span.on{width:18px;background:var(--blue)}
 .step:focus-visible~.scene .nav label:last-child{outline:2px solid var(--blue);outline-offset:3px}
-.transfer{display:flex;gap:10px;align-items:center;font-size:14px}
-.party{display:grid;justify-items:center;gap:8px}
-.party svg{width:27px;height:27px;color:var(--blue)}
-.flow{display:grid;justify-items:center;flex:auto}.flow svg{width:100%;height:24px}
 .fork{display:grid;grid-template-columns:1fr 1fr;gap:8px}
 .fork label{border:1px solid var(--line);text-align:center;cursor:pointer;line-height:44px;background:var(--wash)}
 #both:checked~label[for=both],#one:checked~label[for=one]{border-color:var(--blue);background:var(--rail)}
 #both:focus-visible~label[for=both],#one:focus-visible~label[for=one]{outline:2px solid var(--blue);outline-offset:3px}
-.funds{grid-column:span 2}
-.funds strong{font-size:24px;letter-spacing:-.02em;font-variant-numeric:tabular-nums}
-.amount{display:flex;gap:4px;margin-top:12px}.amount i{flex:1;background:var(--blue);height:14px;transition:background .3s ease}
-#one:checked~.funds .amount i+i{background:repeating-linear-gradient(120deg,#5E5E5E 0 1px,#1A1A1A 1px 5px)}
-#one:checked~.funds .all,#both:checked~.funds .only{display:none}
 .timeline{padding-left:20px;border-left:1px solid var(--secondary);margin-left:6px}
 .stop{position:relative;padding-bottom:18px}.stop:last-child{padding:0}
 .stop:before{content:"";position:absolute;top:6px;left:-25px;width:9px;height:9px;background:var(--blue)}
 .stop b{font-size:17px}.stop p{margin-top:4px;color:var(--muted)}
 .ask blockquote{margin:0}.lesson details{margin-top:24px}
 @media(max-width:350px){
-  header{margin-bottom:18px;height:52px}.sheet,.funds{padding:14px}.nav label{padding:10px 12px;gap:6px}.dots span{width:5px}
+  header{margin-bottom:18px;height:52px}.sheet{padding:14px}.nav label{padding:10px 12px;gap:6px}.dots span{width:5px}
   .meter{gap:12px}.wheel{flex-basis:86px}.wheel strong{font-size:22px}.folder{width:72px}
-  .contact{gap:6px}.party{font-size:13px}.transfer{gap:5px}
+  .contact{gap:6px}
 }
 @media(prefers-reduced-motion:reduce){*,*::after,*::before{animation:none!important;transition:none!important}.tilt{cursor:auto}}

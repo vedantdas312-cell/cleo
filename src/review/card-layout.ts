@@ -1,3 +1,4 @@
+import { paymentGuide } from './payment-guide.ts';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 
@@ -64,7 +65,7 @@ export function lawyerPage(attached=false) {
 </div>
 <section class="fit"><h2>Why I’d ask Jesse</h2>
 <p>As Common Living’s general counsel, Jesse closed its Series C and D funding rounds.</p>
-<p>For a deal paid in stages, he can check <mark>how much equity the investor keeps</mark> if the second payment never arrives.</p></section>
+<p>I’d ask him <mark>how much equity the investor keeps</mark> if the second payment never arrives.</p></section>
 ${disclosure('What would Jesse receive?', 'After you approve with Face ID, I’ll introduce you both by email. Jesse gets a separate brief with your questions and my findings, plus 24 hours of viewing access to the entire matter folder, including drafts and new uploads. Downloaded copies can’t be recalled.')}
 ${attached?'<form method="post"><button class="primary" type="submit" name="request" value="intro">Introduce me</button></form>':
   '<details class="preview"><summary class="primary">Introduce me</summary><p>This is a sample profile. Open the card for your review in Messages to request an introduction.</p></details>'}
@@ -72,57 +73,7 @@ ${attached?'<form method="post"><button class="primary" type="submit" name="requ
 ${motion ? `<script>${motion}</script>` : ''}`);
 }
 const lawyer=lawyerPage();
-const underline='<svg class="stroke" viewBox="0 0 70 10" preserveAspectRatio="none" aria-hidden="true"><path d="M2 7 Q24 1 68 4" pathLength="1" stroke="#468CFF" stroke-width="2.6" stroke-linecap="round" fill="none"/></svg>';
-function controls(n:number,back:string,next:string,title:string){
-  return `<div class="nav">${n===1?'<span class="index">1 <small>/ 3</small></span>':`<label for="${back}">Back</label>`}<span class="dots" aria-hidden="true">${[1,2,3].map(i=>'<span class="'+(n===i?'on':'')+'"></span>').join('')}</span>
-    <label for="${next}">${title} ${icon('arrow')}</label></div>`;
-}
-const payment=screen('Clause walkthrough',`
-<div class="lesson" role="group" aria-label="Example in three steps">
-<input type="radio" class="step" name="slide" id="words" aria-label="1. Read the change" checked>
-<input type="radio" class="step" name="slide" id="money" aria-label="2. Follow the money">
-<input type="radio" class="step" name="slide" id="ask" aria-label="3. Ask about equity">
-<div class="scene words">
-<h1>Who decides if<br>you get paid?</h1>
-<p class="lead">Watch one word in this example.</p>
-<div class="stage">
-<div class="sheet"><div class="kicker">${icon('page')} Term sheet</div>
-<blockquote>The investor <mark>shall</mark> pay the second tranche.</blockquote></div>
-<div class="callout">“Shall” became “may”</div>
-<div class="sheet focus"><div class="kicker">${icon('page')} Draft agreement</div>
-<blockquote>The investor <mark>may${underline}</mark> pay the second tranche.</blockquote></div>
-</div>
-<p class="explain"><b>“Shall” suggests a duty.</b> “May” could give the investor a choice. The rest of the agreement matters.</p>
-${controls(1,'','money','Follow the money')}</div>
-<div class="scene money">
-<h1>How much cash<br>can you count on?</h1>
-<p class="lead">Example with two $25,000 payments.</p>
-<div class="stage">
-<div class="sheet transfer"><div class="party">${icon('page')} Investor</div><div class="flow"><span>$25k paid</span>
-<svg viewBox="0 0 100 25" aria-hidden="true"><path class="draw" pathLength="1" d="M3 13 H95 M87 5 L95 13 L87 21" stroke="#468CFF" stroke-width="2.5" stroke-linecap="round" fill="none"/></svg></div>
-<div class="party">${icon('layers')} Company</div></div>
-<div class="callout">What about the next $25k?</div>
-<div class="fork">
-<input type="radio" class="step" name="payout" id="both" aria-label="Second payment made">
-<input type="radio" class="step" name="payout" id="one" aria-label="Second payment missed" checked>
-<label for="both">Paid</label><label for="one">Unpaid</label>
-<div class="funds"><div class="bar"><span class="kicker">Cash received</span><strong><span class="only">$25,000</span><span class="all">$50,000</span></strong></div>
-<div class="amount"><i></i><i></i></div></div></div>
-</div>
-<p class="explain"><b>Check the trigger.</b> Once you hit the milestone, can the investor still say no?</p>
-${controls(2,'words','ask','Check the equity')}</div>
-<div class="scene ask">
-<h1>When do the<br>shares transfer?</h1>
-<p class="lead">Look at both points in the agreement.</p>
-<div class="stage">
-<div class="sheet"><div class="timeline"><div class="stop"><b>At closing</b><p>Does the first $25k buy all the shares?</p></div><div class="stop"><b>When the rest arrives</b><p>Or does the rest buy more shares?</p></div></div></div>
-<div class="callout">Ask before you sign</div>
-<div class="sheet focus"><blockquote>“If the second $25k never arrives, how much equity do they keep?”</blockquote></div>
-</div>
-<p class="explain">Compare the share purchase agreement with the closing schedule.</p>
-${controls(3,'money','words','Start again')}</div>
-${disclosure('What would settle this?', 'Check whether the term sheet binds the parties, which agreement controls, and whether a side letter changes the funding conditions.')}
-</div>`);
+const payment=screen('Clause walkthrough',paymentGuide());
 const guides=new Map([['upload',upload],['lawyer',lawyer],['payment',payment]]);
 export const renderGuide=(name:string)=>guides.get(name);
 export function renderProgress(p:{title:string;summary:string;read:number;units:number;files:number;issues:number;verified:number;checked:number;now:number}){
