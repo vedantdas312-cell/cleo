@@ -185,6 +185,8 @@ test('a same-folder check recovers an untouched legacy Word batch once and resca
   await pool.query(`UPDATE cr_jobs j SET attempts=3,state=CASE WHEN f.processed THEN 'done' ELSE 'blocked' END FROM cr_files f WHERE j.ref=f.id::text`);
   await pool.query(`INSERT INTO cr_pages(id,file_id,path,page,kind,content,blocked)
     SELECT gen_random_uuid(),id,'batch.zip!/one.docx::unpaginated',1,'docx-xml','old','Word pagination incomplete. sandbox unavailable' FROM cr_files WHERE processed`);
+  await db.tx(async q=>db.enqueue(q,await db.owned(owner,m.id,q),'notice','received'));
+  await pool.query("UPDATE cr_jobs SET state='done' WHERE kind='notice'");
   await assert.rejects(db.retryWordBatch('wrong',m.id));
   await pool.query("UPDATE intake_receipts SET stage='missing'");
   assert.equal(await db.retryWordBatch(owner,m.id),0);

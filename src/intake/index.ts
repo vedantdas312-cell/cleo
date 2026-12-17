@@ -1,11 +1,12 @@
 import type {Pool,PoolClient} from 'pg';
+import {setTimeout as delay} from 'node:timers/promises';
 import {randomUUID} from 'node:crypto';
 import {Readable} from 'node:stream';
 import {open as openFile,unlink} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {ensure,schema,transaction} from './access.ts';
-import {chunkSize,matterVault,scan,Vault} from './storage.ts';
+import {chunkSize,DriveNotReady,matterVault,scan,Vault} from './storage.ts';
 import {metadata} from './uploads.ts';
 import {provision} from './workspace.ts';
 import {address} from '../handoff/mail.ts';
@@ -37,7 +38,15 @@ export class Intake {
       email=address(email);
       ensure(email&&email!==vault.principal(),403);
       // Keep the matter locked across the separately committed, retry-safe Drive IDs and email pin.
-      const {id}=await provision(this.pool,vault,owner,matter);
+      // Under the same verified claim, retry a transient setup failure once.
+      // Provision reuses committed Drive IDs and rechecks parents and permissions.
+      // No client grant has been attempted at this point.
+      const setup=()=>provision(this.pool,vault,owner,matter);
+      const {id}=await setup().catch(async error=>{
+        if(!(error instanceof DriveNotReady))throw error;
+        await delay(750);
+        return setup();
+      });
       ensure((await this.pool.query(`UPDATE intake_rooms SET client_email=$2 WHERE id=$1
         AND (client_email IS NULL OR client_email=$2)`,[id,email])).rowCount,409);
       await q.query('SELECT id FROM intake_rooms WHERE id=$1 FOR UPDATE',[id]);
