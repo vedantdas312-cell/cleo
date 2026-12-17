@@ -29,18 +29,17 @@ export class Intake {
       WHERE r.owner=$1 AND r.matter=$2 AND r.provisioned AND w.principal=$3`,
     [owner,matter,new Vault(this.env).principal()])).rows[0];
   }
-  async connect(owner:string,matter:string,email:string,revision?:number){
-    await this.db.owned(owner,matter);
-    const vault=await matterVault(this.pool,this.env,owner,matter);
-    email=address(email);
-    ensure(email&&email!==vault.principal(),403);
-    const {id}=await provision(this.pool,vault,owner,matter);
-    // Persist the only allowed client before changing any external permissions.
-    ensure((await this.pool.query(`UPDATE intake_rooms SET client_email=$2 WHERE id=$1
-      AND (client_email IS NULL OR client_email=$2)`,[id,email])).rowCount,409);
+  async connect(owner:string,matter:string,email:string,revision?:number,decision?:string){
     return transaction(this.pool,async q=>{
       const current=await this.db.owned(owner,matter,q,true);
       ensure(revision===undefined||current.revision===revision,409);
+      const vault=await matterVault(q,this.env,owner,matter);
+      email=address(email);
+      ensure(email&&email!==vault.principal(),403);
+      // Keep the matter locked across the separately committed, retry-safe Drive IDs and email pin.
+      const {id}=await provision(this.pool,vault,owner,matter);
+      ensure((await this.pool.query(`UPDATE intake_rooms SET client_email=$2 WHERE id=$1
+        AND (client_email IS NULL OR client_email=$2)`,[id,email])).rowCount,409);
       await q.query('SELECT id FROM intake_rooms WHERE id=$1 FOR UPDATE',[id]);
       const room=await this.room(owner,matter,q),drive=await matterVault(q,this.env,owner,matter);
       ensure(room&&room.client_email===email,403);
@@ -59,6 +58,7 @@ export class Intake {
         }
       }
       await q.query("UPDATE intake_rooms SET sync_due=now(),watch_until=now()+interval '30 days' WHERE id=$1",[id]);
+      if(decision)await q.query("UPDATE drive_actions SET outcome='completed' WHERE decision=$1",[decision]);
       return {folder:link(room.folder),upload:link(room.uploads),email};
     });
   }

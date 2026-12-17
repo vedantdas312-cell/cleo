@@ -30,11 +30,7 @@ type Row={id:string;owner:string;matter:string;kind:Approved['kind'];revision:nu
 type Session=Row & {pending?:{credential:string;public_key:string;counter:number};binding:string;failures:number;session_hash:string;subject:string;challenge:string};
 const outcomes={
   drive:'Drive access is ready. Open Client Documents to upload your files, then tell Teya when you’re done.',
-  preferences:'Your update preferences have been saved.',
-  intro:'The introduction and private briefing are queued. Email delivery and access are still pending.',
-  reply:'Your private reply is queued. Delivery is still pending.',
-  revoke:'Jesse’s access has been revoked. Previously sent emails and downloaded copies remain.',
-  reindex:'Your search index rebuild is scheduled.'
+  intro:'The introduction and private briefing with transcript are queued. Email delivery and access are still pending.'
 };
 
 export class WebApprovals {
@@ -70,12 +66,12 @@ export class WebApprovals {
       const current=await this.db.owned(m.owner,m.id,q,true);
       const {rows:[r]}=await q.query<Row>(`SELECT * FROM drive_decisions WHERE id=$1 AND owner=$2 AND matter=$3
         AND revision=$4 AND expires>clock_timestamp() AND used IS NULL FOR UPDATE`,[uuid(input.decision_id),m.owner,m.id,current.revision]);
-      check(r&&input.matter_id===m.id&&input.title===r.payload.title&&input.details===r.payload.details);
+      check(r&&['drive','intro'].includes(r.kind)&&input.matter_id===m.id&&input.title===r.payload.title&&input.details===r.payload.details);
       const {binding}=await this.scope(q,r);
       const token=this.sign('link',binding);
       await q.query('INSERT INTO review_web(decision,token_hash,binding) VALUES($1,$2,$3) ON CONFLICT DO NOTHING',[r.id,hash(token),binding]);
       check((await q.query('SELECT 1 FROM review_web WHERE decision=$1 AND binding=$2 AND failures<5',[r.id,binding])).rowCount);
-      return {status:'web_approval_required',web_url:origin+'/approve#'+token,unlock_code:this.pin(binding),expires:r.expires,
+      return {status:r.kind==='drive'?'google_connection_required':'web_approval_required',web_url:origin+'/approve#'+token,unlock_code:this.pin(binding),expires:r.expires,
         instruction:'Pending. Send web_url alone once in this original direct iMessage. Send unlock_code separately in text. Never call approve_review_action for this link. Wait for the result.'};
     });
   }
@@ -104,7 +100,7 @@ export class WebApprovals {
         }
         const fresh=random(),nonce=random();
         await q.query('UPDATE review_web SET session_hash=$2,challenge=$3,subject=NULL,pending=NULL WHERE decision=$1',[r.id,hash(fresh),nonce]);
-        return {page:{session:fresh,nonce,clientId}};
+        return {page:{session:fresh,nonce,clientId,connect:r.kind==='drive'?r.payload.details:undefined}};
       }
       check(typeof session==='string'&&hash(session)===r.session_hash);
       const {rows:[key]}=await q.query<Key & {subject:string}>('SELECT * FROM review_keys WHERE account=$1 FOR UPDATE',[account]);
@@ -114,18 +110,29 @@ export class WebApprovals {
           allowCredentials:[{id:credential}],challenge:Buffer.from(this.sign(binding,seed,value),'base64url')});
         return {approve:await choice('approve'),decline:await choice('decline')};
       };
+      const claim=async(approved:boolean)=>{
+        check((await q.query('UPDATE drive_decisions SET used=clock_timestamp() WHERE id=$1 AND used IS NULL AND expires>clock_timestamp()',[r.id])).rowCount);
+        await q.query("INSERT INTO drive_actions(action,decision,via,outcome) VALUES($1,$2,'web',$3)",
+          ['web:'+randomUUID(),r.id,approved?'claimed':'declined']);
+        await q.query('DELETE FROM review_web WHERE decision=$1',[r.id]);
+        return {claimed:r};
+      };
       if(step==='google'){
         check(!r.subject&&claims?.email_verified===true&&claims.nonce===r.challenge&&address(claims.email)===email&&
           typeof claims.sub==='string'&&claims.sub&&(!claims.azp||claims.azp===clientId));
         const subject=this.sign('google',claims.sub);
         check(!key||key.subject===subject);
+        check((await q.query(`INSERT INTO review_accounts(account,subject) VALUES($1,$2)
+          ON CONFLICT(account) DO UPDATE SET subject=EXCLUDED.subject WHERE review_accounts.subject=EXCLUDED.subject`,[account,subject])).rowCount);
+        if(r.kind==='drive')return claim(true);
+        check(r.kind==='intro');
         const fresh=random();
         const register=key?undefined:await generateRegistrationOptions({rpID,rpName:'Teya',userName:email,
           userID:Buffer.from(account,'base64url'),attestationType:'none',
           authenticatorSelection:{residentKey:'preferred',userVerification:'required'}});
         const seed=register?.challenge??random();
         await q.query('UPDATE review_web SET session_hash=$2,subject=$3,challenge=$4 WHERE decision=$1',[r.id,hash(fresh),subject,seed]);
-        return {page:{session:fresh,title:r.payload.title,details:r.payload.details,email,expires:r.expires,
+        return {page:{session:fresh,transcript:r.payload.data.transcript,title:r.payload.title,details:r.payload.details,email,expires:r.expires,
           register,choices:key?await options(key.credential,seed):undefined}};
       }
       check(r.subject&&(!key||key.subject===r.subject));
@@ -152,32 +159,54 @@ export class WebApprovals {
       if(key)await q.query('UPDATE review_keys SET counter=$2 WHERE account=$1',[account,auth.authenticationInfo.newCounter]);
       else await q.query('INSERT INTO review_keys(account,subject,credential,public_key,counter) VALUES($1,$2,$3,$4,$5)',
         [account,r.subject,credential.credential,credential.public_key,auth.authenticationInfo.newCounter]);
-      check((await q.query('UPDATE drive_decisions SET used=clock_timestamp() WHERE id=$1 AND used IS NULL AND expires>clock_timestamp()',[r.id])).rowCount);
-      await q.query("INSERT INTO drive_actions(action,decision,via,outcome) VALUES($1,$2,'web',$3)",
-        ['web:'+randomUUID(),r.id,step==='approve'?'claimed':'declined']);
-      await q.query('DELETE FROM review_web WHERE decision=$1',[r.id]);
-      return {claimed:r};
+      return claim(step==='approve');
     });
-    check(!result.error);
-    if(!result.claimed)return result.page;
+    check(!('error' in result));
+    if(!('claimed' in result))return result.page;
     const r=result.claimed;
-    let message='Declined. Nothing was changed.',outcome='declined',upload:string|undefined;
-    if(step==='approve'){
-      try{
-        const executed=await this.execute(r.owner,r.matter,{kind:r.kind,revision:r.revision,data:r.payload.data,details:r.payload.details});
-        outcome=['intro','reply','reindex'].includes(r.kind)?'queued':'completed';
-        message=outcomes[r.kind];
-        if(r.kind==='drive')upload=(executed as {upload:string}).upload;
-      }catch{
-        outcome='unconfirmed';
-        message='Approval recorded. Completion is unconfirmed. Check the current status with Teya before trying again.';
-      }
+    if(step==='decline')return this.receipt(r,'declined');
+    return this.finish(r);
+  }
+  async finish(r:Row){
+    let upload:string|undefined;
+    try{
+      const executed=await this.execute(r.owner,r.matter,{decisionId:r.id,kind:r.kind,revision:r.revision,data:r.payload.data,details:r.payload.details});
+      if(r.kind==='drive')upload=(executed as {upload:string}).upload;
+    }catch{
+      // The action may have committed even if the response was lost.
     }
-    await this.db.pool.query('UPDATE drive_actions SET outcome=$2 WHERE decision=$1',[r.id,outcome]);
-    const notice=await this.notify(r.owner,'Web decision for matter '+r.matter+' ('+r.kind+'). Reply once in this direct thread. '+message+
-      (upload?' Call review_invitation for this matter without email and send only its returned Drive links.':' Never repeat the action.')).catch(()=>'unknown');
-    await this.db.pool.query('UPDATE drive_actions SET notice=$2 WHERE decision=$1',[r.id,notice]);
-    return {message,upload,notice:['queued','accepted_for_agent'].includes(notice)};
+    const {rows:[action]}=await this.db.pool.query(`UPDATE drive_actions SET outcome=CASE WHEN outcome='claimed'
+      THEN 'unconfirmed' ELSE outcome END WHERE decision=$1 RETURNING outcome,via`,[r.id]);
+    return this.receipt(r,action.outcome,upload,action.via==='vault');
+  }
+  private async receipt(r:Row,outcome:string,upload?:string,native=false){
+    const message=outcome==='declined'?'Declined. Nothing was changed.':outcome==='unconfirmed'?
+      'Request recorded. Completion is unconfirmed. Check status with Teya before trying again.':outcomes[r.kind];
+    // Reserve durably before crossing the provider boundary. Never resend an ambiguous notice.
+    const reserved=await this.db.pool.query("UPDATE drive_actions SET notice=$2 WHERE decision=$1 AND notice IS NULL",
+      [r.id,native?'returned':'sending']);
+    let notice='unknown';
+    if(reserved.rowCount&&!native){
+      notice=await this.notify(r.owner,'Request for matter '+r.matter+' ('+r.kind+'). Reply once in this direct thread. '+message+
+        (outcome==='completed'?' Call review_invitation without email for the connected Drive links.':' Never repeat the action.')).catch(()=>'unknown');
+      await this.db.pool.query('UPDATE drive_actions SET notice=$2 WHERE decision=$1',[r.id,notice]);
+    }
+    return {message,upload,notice:['queued','accepted_for_agent'].includes(notice),queued:outcome==='queued'};
+  }
+  async recover(){
+    const {rows}=await this.db.pool.query(`SELECT d.*,a.outcome FROM drive_actions a JOIN drive_decisions d ON d.id=a.decision
+      WHERE d.used<now()-interval '10 minutes' AND a.outcome IS NOT NULL AND a.notice IS NULL LIMIT 10`);
+    for(const row of rows){
+      const outcome=await this.db.tx(async q=>{
+        await this.db.owned(row.owner,row.matter,q,true);
+        const {rows:[action]}=await q.query(`UPDATE drive_actions SET outcome=CASE WHEN outcome='claimed'
+          THEN 'unconfirmed' ELSE outcome END WHERE decision=$1 AND notice IS NULL RETURNING outcome`,[row.id]);
+        return action?.outcome;
+      });
+      if(outcome)await this.receipt(row,outcome);
+    }
+    await this.db.pool.query(`UPDATE drive_actions a SET notice='unknown' FROM drive_decisions d
+      WHERE a.decision=d.id AND a.notice='sending' AND d.used<now()-interval '20 minutes'`);
   }
   async handle(req:IncomingMessage,res:ServerResponse,url:URL){
     if(url.pathname!=='/approve')return false;

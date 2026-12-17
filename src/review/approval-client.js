@@ -49,10 +49,6 @@
         const response=await SimpleWebAuthnBrowser.startAuthentication({optionsJSON:choices[step]});
         const result=await send(step,{response});
         show('Private approval',step==='approve'?'Approval recorded':'Declined',result.message);
-        if(result.upload?.startsWith('https://drive.google.com/drive/folders/')){
-          const a=document.createElement('a');
-          a.className='primary';a.href=result.upload;a.textContent='Open Client Documents';a.rel='noreferrer';panel.append(a);
-        }
         const note=document.createElement('p');
         note.textContent=result.notice?'Return to Messages for the next step.':'Teya couldn’t confirm the iMessage update. Ask for status in your original thread.';
         panel.append(note);
@@ -61,9 +57,17 @@
   }
   async function review(jwt){
     const data=await send('google',{jwt});
+    if(data.message){
+      show('Google Drive',data.upload?'Your folder is ready':'Check setup',data.message);
+      if(data.upload?.startsWith('https://drive.google.com/drive/folders/')){
+        const a=document.createElement('a');
+        a.className='primary';a.href=data.upload;a.textContent='Open Client Documents';a.rel='noreferrer';panel.append(a);
+      }
+      return;
+    }
     show('03 / 03 · Your decision',data.title,data.email+' · Expires '+new Date(data.expires).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}));
     const details=document.createElement('div');
-    details.id='details';details.textContent=data.details;panel.append(details);
+    details.id='details';details.textContent=data.details+(data.transcript?'\n\nFull attachment\n'+data.transcript:'');panel.append(details);
     if(!data.register)return decide(data.choices);
     const note=document.createElement('p');
     note.textContent='Set up a passkey for Teya on this account. This step doesn’t approve anything. You’ll use the passkey to confirm your choice.';
@@ -78,7 +82,8 @@
     e.preventDefault();
     run(async()=>{
       const data=await send('unlock',{code:el('code').value});
-      show('02 / 03 · Identity','Verify your account','Choose the Google account you gave Teya for this matter. Sign-in doesn’t grant access to your Drive.');
+      if(data.connect)show('Google Drive','Sign in to connect',data.connect+' Signing in creates and connects these folders. Teya cannot read your personal Drive.');
+      else show('02 / 03 · Identity','Verify your account','Choose the Google account you gave Teya for this matter. Sign-in doesn’t grant access to your Drive.');
       const script=document.createElement('script');
       script.onload=()=>{
         google.accounts.id.initialize({client_id:data.clientId,nonce:data.nonce,auto_select:false,

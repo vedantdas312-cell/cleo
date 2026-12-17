@@ -3,15 +3,13 @@ import assert from 'node:assert/strict';
 import {createHmac} from 'node:crypto';
 import type {IncomingMessage} from 'node:http';
 import {Readable} from 'node:stream';
-import {AgentMail,authentic,forFounder,ProviderError,wake} from '../src/handoff/mail.ts';
+import {AgentMail,authentic,ProviderError,wake} from '../src/handoff/mail.ts';
 const inbox='app@example.org',from='lawyer@example.com';
-test('only deliberate questions in private authenticated email',()=>{
+test('only authenticated direct private mail',()=>{
   const msg={message_id:'m',thread_id:'t',inbox_id:inbox,from:'J <'+from+'>',to:[inbox],labels:['received'],authentication_results:{dmarc:'pass'}};
   assert.ok(authentic(msg,from,inbox));
   for(const delta of [{from:'other@example.com'},{cc:[from]},{reply_to:[inbox]},{labels:['spam']},{authentication_results:{dmarc:'fail'}},{headers:{'Auto-Submitted':'auto-replied'}}])
     assert.ok(!authentic({...msg,...delta},from,inbox));
-  assert.equal(forFounder('Ask founder: Was that signed?\nPrivate thought'), 'Was that signed?');
-  for(const line of ['Was it signed?', 'Ask founder: What password?', 'Private\nAsk founder: Really?','Ask founder: Open https://example.com?'])assert.equal(forFounder(line),undefined);
 });
 test('private replies explicitly select a single recipient and never blindly retry',async()=>{
   const env={AGENTMAIL_INBOX_ID:inbox,AGENTMAIL_API_KEY:'fake'};

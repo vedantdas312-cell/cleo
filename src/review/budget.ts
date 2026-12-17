@@ -26,7 +26,8 @@ function costs(kind:string,p:Policy){
     case 'verify':c.model=2*p.model;break;
     case 'report':c.model=p.model;c.storage=p.storage;break;
     case 'memory':c.memory=p.memory;break;
-    case 'notice':case 'handoff':c.messaging=p.messaging;break;
+    case 'notice':c.messaging=p.messaging;break;
+    case 'handoff':c.messaging=p.messaging;c.model=p.model;break;
     default:throw Error('Unknown work category.');
   }
   return c;

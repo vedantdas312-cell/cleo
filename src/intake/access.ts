@@ -48,6 +48,7 @@ CREATE TABLE IF NOT EXISTS review_web (
   token_hash text UNIQUE NOT NULL, binding text NOT NULL, failures int NOT NULL DEFAULT 0,
   session_hash text, subject text, challenge text, pending jsonb
 );
+CREATE TABLE IF NOT EXISTS review_accounts(account text PRIMARY KEY,subject text NOT NULL);
 CREATE TABLE IF NOT EXISTS review_keys (
   account text PRIMARY KEY, subject text NOT NULL, credential text UNIQUE NOT NULL,
   public_key bytea NOT NULL, counter bigint NOT NULL

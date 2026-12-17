@@ -4,8 +4,8 @@ import {randomUUID} from 'node:crypto';
 import {uuid} from '../intake/access.ts';
 
 export type Proof={preflight?:boolean;approval?:{actionId?:string;decidedVia?:string};channel?:unknown};
-export type Decision='drive'|'intro'|'reply'|'revoke'|'preferences'|'reindex';
-export type Approved={kind:Decision;data:Record<string,unknown>;details:string;revision:number};
+export type Decision='drive'|'intro';
+export type Approved={decisionId?:string;kind:Decision;data:Record<string,unknown>;details:string;revision:number};
 type Payload=Record<string,unknown>;
 
 // The card is a static Keiki policy over two literal arguments. Validate every
@@ -35,12 +35,12 @@ export async function consume(db:Ledger,m:Matter,input:Payload,context?:Proof){
     const current=await db.owned(m.owner,m.id,q,true);
     const {rows:[row]}=await q.query(`SELECT kind,payload FROM drive_decisions WHERE id=$1 AND owner=$2 AND matter=$3
       AND revision=$4 AND expires>clock_timestamp() AND used IS NULL FOR UPDATE`,[uuid(input.decision_id),m.owner,m.id,current.revision]);
-    if(!row||row.payload.title!==input.title||row.payload.details!==input.details||input.matter_id!==m.id)
+    if(row?.kind!=='intro'||row.payload.title!==input.title||row.payload.details!==input.details||input.matter_id!==m.id)
       throw new DocumentError('Approval is stale or changed. Request a fresh card.');
     if(context?.preflight===true)return;
-    const used=await q.query('INSERT INTO drive_actions(action,decision) VALUES($1,$2) ON CONFLICT DO NOTHING',[proof!.actionId,input.decision_id]);
+    const used=await q.query('INSERT INTO drive_actions(action,decision,outcome) VALUES($1,$2,\'claimed\') ON CONFLICT DO NOTHING',[proof!.actionId,input.decision_id]);
     if(!used.rowCount)throw new DocumentError('This approval has already been used.');
     await q.query('UPDATE drive_decisions SET used=now() WHERE id=$1',[input.decision_id]);
-    return {revision:current.revision,kind:row.kind as Decision,data:row.payload.data as Payload,details:row.payload.details as string};
+    return {decisionId:String(input.decision_id),revision:current.revision,kind:row.kind as Decision,data:row.payload.data as Payload,details:row.payload.details as string};
   });
 }

@@ -46,7 +46,7 @@ async function fixture(t:TestContext){
   const response=authenticator();
   const tool=(name:string,input:Record<string,unknown>,context=direct):Promise<any>=>review.tool(owner,name,{matter_id:m.id,...input},context);
   const send=(b:Record<string,unknown>):Promise<any>=>web.submit(b);
-  async function prepare(action='review_updates',input:Record<string,unknown>={enabled:true}){
+  async function prepare(action='prepare_handoff',input:Record<string,unknown>={expected_revision:m.revision}){
     const {approval_input:card}=await tool(action,input);
     const link=await tool('offer_review_link',card);
     const token=new URL(link.web_url).hash.slice(1);
@@ -68,38 +68,41 @@ async function fixture(t:TestContext){
   return {...f,web,tool,send,prepare,response,receipts};
 }
 
-test('all six browser decisions use existing scoped services and issue truthful receipts once',opts,async t=>{
-  const {prepare,send,receipts,db,m,pool,drain,sent,h,inbound,check,owner,email}=await fixture(t);
-  const shares:string[]=[],removed:string[]=[];
+test('verified Google sign-in connects Drive directly, once, and records the result',opts,async t=>{
+  const {prepare,send,receipts,m,pool,tool,email}=await fixture(t);
+  const shares:string[]=[];
   t.mock.method(Vault.prototype,'allocate',async()=>randomUUID());
   t.mock.method(Vault.prototype,'folder',async()=> 'folder');
   t.mock.method(Vault.prototype,'share',async(folder:string,to:string,role:string)=>{shares.push(folder+' '+to+' '+role);return 'permission'});
-  t.mock.method(Vault.prototype,'remove',async(folder:string)=>{removed.push(folder)});
   await pool.query('UPDATE intake_rooms SET sync_due=NULL,client_email=NULL');
-  async function approve(action:string,input:Record<string,unknown>={}){
-    const {signIn}=await prepare(action,input);
-    const {decide}=await signIn();
-    const result=await send(decide());
-    assert.equal(result.notice,true);
-    await assert.rejects(send(decide()));
-    return result;
-  }
-  assert.match((await approve('review_invitation',{email})).upload,/folders\/uploads$/);
+  const {login,card}=await prepare('review_invitation',{email});
+  await assert.rejects(tool('approve_review_action',card,native()));
+  await assert.rejects(send({...login,jwt:JSON.stringify({email:'wrong@example.org'})}));
+  assert.equal(shares.length,0);
+  assert.match((await send(login)).upload,/folders\/uploads$/);
+  await assert.rejects(send(login));
   assert.deepEqual(shares,['folder '+email+' reader','uploads '+email+' writer']);
-  await approve('review_updates',{enabled:true,voice_notes:true,quiet:{from:21,until:7,zone:'Europe/Rome'}});
-  assert.equal((await db.owned(owner,m.id)).voice_notes,true);
-  assert.match((await approve('prepare_handoff',{expected_revision:m.revision})).message,/queued/);
-  assert.equal(sent.length,0);await drain();assert.equal(sent.length,2);
-  assert.equal(shares.length,3);
-  inbound('1','Ask founder: Has anyone signed?');await check();
-  const [question]=await h.questions(owner,m.id);
-  await approve('draft_lawyer_reply',{answer:'No signatures yet.',question_id:question.id});
-  await drain();assert.equal(sent[2].text,'No signatures yet.');assert.equal(sent.length,3);
-  await approve('revoke_handoff');assert.deepEqual(removed,['folder']);
-  await approve('rebuild_review_memory');
-  assert.ok((await pool.query("SELECT 1 FROM cr_jobs WHERE kind='memory' AND state='pending'")).rowCount);
-  assert.equal(receipts.length,6);
-  assert.equal((await pool.query("SELECT 1 FROM drive_actions WHERE via='web' AND outcome IN ('queued','completed') AND notice='queued'")).rowCount,6);
+  assert.equal(receipts.length,1);
+  assert.equal((await pool.query("SELECT FROM drive_actions WHERE outcome='completed' AND notice='queued'")).rowCount,1);
+});
+
+test('stale after claim, interrupted notices and completed actions are never replayed',opts,async t=>{
+  const {prepare,web,send,pool,email,receipts}=await fixture(t);
+  await pool.query('UPDATE intake_rooms SET sync_due=NULL,client_email=NULL');
+  const {login}=await prepare('review_invitation',{email});
+  const execute=web.execute;
+  web.execute=async(...args)=>{await pool.query('UPDATE cr_matters SET revision=revision+1');return execute(...args)};
+  assert.match((await send(login)).message,/unconfirmed/);
+  assert.equal((await pool.query('SELECT client_email FROM intake_rooms')).rows[0].client_email,null);
+  await pool.query("UPDATE drive_decisions SET used=now()-interval '1 hour'");
+  for(const outcome of ['claimed','completed']){
+    await pool.query('UPDATE drive_actions SET notice=NULL,outcome=$1',[outcome]);
+    await Promise.all([web.recover(),web.recover()]);
+  }
+  assert.equal(receipts.length,3);assert.match(receipts[1],/unconfirmed/);assert.match(receipts[2],/Drive access is ready/);
+  await pool.query("UPDATE drive_actions SET notice='sending'");await web.recover();
+  assert.equal(receipts.length,3);
+  assert.equal((await pool.query('SELECT notice FROM drive_actions')).rows[0].notice,'unknown');
 });
 
 test('missing proof offers only a link, wrong account, forwarded, forged and replayed decisions fail',opts,async t=>{
@@ -139,13 +142,14 @@ test('expiry, replacement, opt-out, scope changes, retry cap and stale revisions
   for(let i=0;i<5;i++)await assert.rejects(send({...second.unlock,code:second.unlock.code==='00000000'?'11111111':'00000000'}));
   await assert.rejects(send(second.unlock));
   const stopped=await prepare();
-  await tool('review_updates',{enabled:false});
+  await tool('revoke_handoff',{});
   await assert.rejects(send(stopped.unlock));
   for(const sql of ["UPDATE drive_decisions SET expires=now()-interval '1 second'",
     "UPDATE drive_decisions SET payload=jsonb_set(payload,'{data,voice_notes}','true')",
     'UPDATE cr_matters SET revision=revision+1',"UPDATE intake_rooms SET client_email='changed@example.org'"]){
-    const {decide}=await (await prepare()).signIn();
+    const {decide}=await (await prepare('prepare_handoff',{expected_revision:(await pool.query('SELECT revision FROM cr_matters')).rows[0].revision})).signIn();
     await pool.query(sql);
     await assert.rejects(send(decide()));
+    await pool.query("UPDATE cr_matters SET revision=1");
   }
 });

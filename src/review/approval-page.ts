@@ -8,14 +8,14 @@ export function approvalPage(){
   const nonce=randomBytes(18).toString('base64');
   const policy=`default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; script-src 'nonce-${nonce}' https://accounts.google.com/gsi/client; frame-src https://accounts.google.com/gsi/; connect-src 'self' https://accounts.google.com/gsi/; style-src 'unsafe-inline' https://accounts.google.com/gsi/style; img-src data: https://accounts.google.com`;
   const html=screen('Private approval',`
-    <div class="kicker" id="stage">01 / 03 · Messages</div>
+    <div class="kicker" id="stage">Private Messages</div>
     <h1 id="title">Check your<br>request</h1>
     <p id="caption">Enter the 8-digit code Teya sent separately in your private iMessage thread. This request expires after 15 minutes.</p>
     <section id="panel">
       <form><label for="code">One-time code</label>
       <input id="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{8}" required maxlength="8" placeholder="00000000">
       <button class="primary">Continue</button></form>
-      <p class="small">Next, verify your Google account. You’ll see the full request before you decide.</p>
+      <p class="small">Next, check what you’re signing in for and choose your Google account.</p>
     </section>
     <p id="status" role="status" aria-live="polite"></p>
     <script nonce="${nonce}">${bundle.replace(/<\/script/gi,'<\\/script')}</script>

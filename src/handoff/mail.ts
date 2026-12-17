@@ -7,7 +7,7 @@ export type Mail = {
   authentication_results?:{dmarc?:string;dkim?:string;dkim_domain?:string;dmarc_domain?:string};
 };
 export type Receipt={thread_id:string;message_id:string};
-export type Letter={to:string;cc?:string;subject:string;text:string;parent?:string;label?:string};
+export type Letter={to:string;cc?:string;subject:string;text:string;parent?:string;label?:string;transcript?:string};
 export function address(value:unknown){
   if(typeof value!=='string'||value.length>254||!/^[a-z0-9._%+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+$/i.test(value))return '';
   return value.toLowerCase();
@@ -23,14 +23,6 @@ export function authentic(m:Mail,from:string,inbox:string){
     && !Object.entries(m.headers??{}).some(([k,v])=>k.toLowerCase()==='auto-submitted' && v!=='no')
     && ((a?.dmarc==='pass' && (!a.dmarc_domain||a.dmarc_domain.toLowerCase()===domain))
        || (!a?.dmarc && a?.dkim==='pass' && a.dkim_domain?.toLowerCase()===domain));
-}
-// Only a deliberately addressed, single-line question is shareable. Raw email and
-// quoted history never become instructions, client memory or an outgoing email.
-export function forFounder(text:string){
-  const line=text.trim().split(/\r?\n/)[0]?.trim();
-  const question=/^(?:ask (?:the )?founder|for (?:the )?(?:founder|client)):\s+(.{2,500}\?)$/i.exec(line)?.[1];
-  if(!question || /[\p{Cc}\p{Cf}<>]|https?:|@|verification code|password|one.time code/iu.test(question))return;
-  return question;
 }
 export class ProviderError extends Error {
   readonly outcome:'unknown'|'refused'|'retry';
@@ -62,8 +54,10 @@ export class AgentMail {
   async send(letter:Letter):Promise<Receipt>{
     const {parent,to,cc,subject,text}=letter;
     if(!address(to)||!text.trim()||(cc&&!address(cc))||parent&&cc||/[\r\n]/.test(subject))throw new ProviderError('refused');
+    const attachments=letter.transcript?[{filename:'matter-transcript.txt',content_type:'text/plain',content:Buffer.from(letter.transcript).toString('base64')}]:undefined;
+    if(attachments&&(parent||cc||attachments[0].content.length>5000000))throw new ProviderError('refused');
     const data=await this.request(parent?'messages/'+encodeURIComponent(parent)+'/reply':'messages/send',
-      {to:[to],text,track_opens:false,...(letter.label?{labels:[letter.label]}:{}),...(parent?{reply_all:false}:{subject,...(cc?{cc:[cc]}:{})})});
+      {to:[to],text,attachments,track_opens:false,...(letter.label?{labels:[letter.label]}:{}),...(parent?{reply_all:false}:{subject,...(cc?{cc:[cc]}:{})})});
     if(typeof data.message_id!=='string'||typeof data.thread_id!=='string'||!data.thread_id||!data.message_id)
       throw new ProviderError('unknown');
     return {message_id:data.message_id,thread_id:data.thread_id};

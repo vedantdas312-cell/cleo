@@ -7,6 +7,7 @@ import {reportSchema} from '../src/handoff/reports.ts';
 import type {Mail} from '../src/handoff/mail.ts';
 import {Intake} from '../src/intake/index.ts';
 import {Review} from '../src/review/index.ts';
+import {History,digest} from '../src/handoff/history.ts';
 import {Runner} from '../src/review/runner.ts';
 
 export async function setup(url='https://example.invalid'){
@@ -18,7 +19,7 @@ export async function setup(url='https://example.invalid'){
   const env={PUBLIC_URL:url,AGENTMAIL_INBOX_ID:inbox,AGENTMAIL_API_KEY:'synthetic',INTAKE_SECRET:'a'.repeat(48),
     INTAKE_DRIVE_ADMINS:'owner@workspace.test',INTAKE_DRIVE_OAUTH_JSON:JSON.stringify({email:'owner@workspace.test',client_id:'test',client_secret:'test',refresh_token:'test'})};
   const db=new Ledger(pool);
-  const sent:{subject:string;text:string;to:string[];cc?:string[];reply_all?:boolean}[]=[],notices:string[]=[],messages:Mail[]=[];
+  const sent:{subject:string;text:string;to:string[];cc?:string[];reply_all?:boolean;attachments?:{content:string}[]}[]=[],notices:string[]=[],messages:Mail[]=[];
   const provider={status:200,notice:'queued',code:'',found:false};
   const h=new Coordinator(db,env,async(who,text)=>{
     if(who!==owner)throw Error('wrong owner');
@@ -38,10 +39,18 @@ export async function setup(url='https://example.invalid'){
     return message?Response.json(message):new Response(null,{status:404});
   });
   const review=Object.assign(Object.create(Review.prototype) as Review,{db,handoff:h,voice:true,call:true});
+  const history=review.history=new History('synthetic','line',async()=>undefined);
+  history.messages=async()=>[{id:'before',direction:'outbound',text:'Exclude this earlier discussion.',createdAt:'2026-01-01T10:01:00Z'},
+    {id:'start',direction:'inbound',text:'Check payment.',createdAt:'2026-01-01T10:02:00Z'},
+    {id:'next',direction:'outbound',text:'Use https://pages.teyalaw.com/approve#private and 12345678',createdAt:'2026-01-01T10:03:00Z'}];
+  h.explain=async(brief,text,question)=>{
+    if(!brief.includes('payment')||!text.includes('Check payment.')||!question)throw Error('wrong inputs');
+    return 'The second payment remains unverified.';
+  };
   const intake=review.intake=new Intake(db,env);
   await pool.query(schema);await pool.query(intakeSchema);await pool.query(reportSchema);
   await h.migrate();await h.migrate();
-  const first=await db.create(owner,'Check the signed payment terms','unique',true);
+  const first=await db.create(owner,'Check the signed payment terms','unique',true,digest('start'));
   await pool.query('UPDATE cr_matters SET revision=1,sealed=true WHERE id=$1',[first.id]);
   const m=await db.owned(owner,first.id);
   await pool.query(`INSERT INTO intake_workspaces(owner,principal,request_id,shared_drive) VALUES($1,'owner@workspace.test',gen_random_uuid(),'drive')`,[owner]);
