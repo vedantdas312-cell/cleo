@@ -10,6 +10,14 @@ test('public landing serves its built assets without exposing backend files or b
   const address = server.address(); assert.ok(address && typeof address !== 'string');
   const origin = `http://127.0.0.1:${address.port}`;
   try {
+    for (const path of ['lawyer', 'payment', 'upload']) {
+      const card = await fetch(origin + '/cards/' + path);
+      assert.equal(card.status, 200);
+      const policy = card.headers.get('content-security-policy')!;
+      assert.match(policy, /default-src 'none'/);
+      assert.equal(policy.includes('img-src data:'), path === 'lawyer');
+      assert.equal((await card.text()).includes('data:image/jpeg;base64,'), path === 'lawyer');
+    }
     const home = await fetch(origin);
     assert.equal(home.status, 200);
     assert.match(home.headers.get('content-type')!, /text\/html/);

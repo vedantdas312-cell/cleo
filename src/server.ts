@@ -67,7 +67,8 @@ export function createApp(workflow: Workflow, skills = new LegalSkillLibrary(), 
         const html=cards.get(url.pathname.slice(7));
         response.setHeader('Referrer-Policy','no-referrer');
         response.setHeader('X-Robots-Tag','noindex, nofollow');
-        response.setHeader('Content-Security-Policy',"default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'");
+        const photoPolicy=url.pathname==='/cards/lawyer'?' img-src data:;':'';
+        response.setHeader('Content-Security-Policy',"default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none';"+photoPolicy);
         response.writeHead(html?200:404,{'Content-Type':'text/html; charset=utf-8'});
         response.end(html??'This snapshot has expired. Ask Teya for a fresh update in Messages.');
         return;
