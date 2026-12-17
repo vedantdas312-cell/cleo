@@ -1,3 +1,4 @@
+import { cardPolicy } from './review/card-layout.ts';
 import { VoiceError, type VoiceNotes } from './speech/voice.ts';
 import { ReviewCards } from './review/cards.ts';
 import type { Review } from './review/index.ts';
@@ -30,7 +31,7 @@ export function createApp(workflow: Workflow, skills = new LegalSkillLibrary(), 
   // also consumed durably in PostgreSQL, including across restarts.
   const cards = new ReviewCards(workflow.config.publicUrl,workflow.config.downloadSecret);
   const deliveries = new Map<string,number>();
-  const reviewTools = new Set(['/tools/open_review', '/tools/review_invitation', '/tools/approve_review_action', '/tools/revoke_handoff', '/tools/review_uploads', '/tools/review_status', '/tools/review_findings', '/tools/review_evidence', '/tools/review_answer', '/tools/review_updates', '/tools/prepare_handoff', '/tools/rebuild_review_memory', '/tools/lawyer_questions', '/tools/draft_lawyer_reply']);
+  const reviewTools = new Set(['/tools/open_review', '/tools/review_invitation', '/tools/approve_review_action', '/tools/revoke_handoff', '/tools/review_uploads', '/tools/review_status', '/tools/review_findings', '/tools/show_review_card', '/tools/review_evidence', '/tools/review_answer', '/tools/review_updates', '/tools/prepare_handoff', '/tools/rebuild_review_memory', '/tools/lawyer_questions', '/tools/draft_lawyer_reply']);
   const server = createServer(async (request, response) => {
     response.setHeader('Cache-Control', 'no-store');
     response.setHeader('X-Content-Type-Options', 'nosniff');
@@ -65,7 +66,7 @@ export function createApp(workflow: Workflow, skills = new LegalSkillLibrary(), 
         const html=cards.get(url.pathname.slice(7));
         response.setHeader('Referrer-Policy','no-referrer');
         response.setHeader('X-Robots-Tag','noindex, nofollow');
-        response.setHeader('Content-Security-Policy',"default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'");
+        response.setHeader('Content-Security-Policy',cardPolicy(url.pathname.slice(7)));
         response.writeHead(html?200:404,{'Content-Type':'text/html; charset=utf-8'});
         response.end(html??'This snapshot has expired. Ask Teya for a fresh update in Messages.');
         return;

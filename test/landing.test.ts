@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { createApp } from '../src/server.ts';
 import type { Workflow } from '../src/workflow.ts';
@@ -10,6 +11,23 @@ test('public landing serves its built assets without exposing backend files or b
   const address = server.address(); assert.ok(address && typeof address !== 'string');
   const origin = `http://127.0.0.1:${address.port}`;
   try {
+    for (const path of ['lawyer', 'payment', 'upload']) {
+      const card = await fetch(origin + '/cards/' + path);
+      assert.equal(card.status, 200);
+      const policy = card.headers.get('content-security-policy')!;
+      assert.match(policy, /default-src 'none'/);
+      assert.equal(policy.includes('img-src data:'), path === 'lawyer');
+      const markup = await card.text();
+      assert.equal(markup.includes('data:image/jpeg;base64,'), path === 'lawyer');
+      const script = markup.match(/<script>([\s\S]+?)<\/script>/)?.[1];
+      if (path === 'lawyer') {
+        assert.ok(script?.includes('perspective(1200px)'));
+        assert.ok(policy.includes("script-src 'sha256-" + createHash('sha256').update(script!).digest('base64') + "'"));
+      } else {
+        assert.equal(script, undefined);
+        assert.doesNotMatch(policy, /script-src/);
+      }
+    }
     const home = await fetch(origin);
     assert.equal(home.status, 200);
     assert.match(home.headers.get('content-type')!, /text\/html/);

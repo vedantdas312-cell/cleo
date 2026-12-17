@@ -1,3 +1,4 @@
+import {readFileSync} from 'node:fs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {ReviewCards} from '../src/review/cards.ts';
@@ -34,4 +35,32 @@ test('only direct iMessage receives cards and approval payloads remain unmodifie
   assert.equal(cards.get('../files'),undefined);
   const sync=cards.attach('review_uploads',{progress:status},dm,owner) as {presentation:{caption:string}};
   assert.equal(sync.presentation.caption,'Human review needed');
+});
+
+test('counsel profile carries the supplied portrait, direct email and scope of an introduction',()=>{
+  const html=setup().get('lawyer')!;
+  const image=html.match(/<img src="data:image\/jpeg;base64,([^"]+)" alt="Jesse Strauss">/);
+  assert.ok(image);
+  assert.deepEqual(Buffer.from(image[1],'base64'),readFileSync(new URL('../src/review/jesse-strauss.jpg',import.meta.url)));
+  const text=html.replace(image[0],'').replace(/<script>[\s\S]*?<\/script>/,'');
+  assert.match(text,/class="ticket-float"/);
+  assert.doesNotMatch(text,/grayscale\(/);
+  assert.match(text,/prefers-reduced-motion:reduce/);
+  assert.match(text,/<h1>Jesse Strauss<\/h1>/);
+  assert.match(text,/mailto:Jesse@yourfractionalgc\.com/);
+  assert.match(text,/Series C and D/);
+  assert.match(text,/how much equity the investor keeps/);
+  assert.match(text,/Face ID.*24 hours.*entire matter folder/);
+  assert.doesNotMatch(text,/admit one|\bYC\b|y combinator|<script|<form|https?:|<img/i);
+});
+
+test('payment walkthrough is an interactive example and cannot authorize a handoff',()=>{
+  const html=setup().get('payment')!;
+  assert.match(html,/in this example/);
+  for (const step of ['words','money','ask','one','both']){
+    assert.ok(html.includes('id="'+step+'"'));
+    assert.ok(html.includes('for="'+step+'"'));
+  }
+  assert.match(html,/\$25,000.*\$50,000/);
+  assert.doesNotMatch(html,/<script|<form|https?:|<img|mailto:/);
 });

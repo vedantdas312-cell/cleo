@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { planLesson } from '../src/review/scene.ts';
+import { renderLesson } from '../src/review/scene-view.ts';
 import { Investigator, type Page } from '../src/investigation/index.ts';
-import { workings, type calculations } from '../src/investigation/calculations.ts';
+import { shareIssue, workings, type calculations } from '../src/investigation/calculations.ts';
 
 type Scenario = ReturnType<typeof calculations.parse>[number];
 const quote = 'If approved, the buyer receives 1,200 shares alongside 7,200 existing shares.';
@@ -44,11 +46,28 @@ test('conditional ownership is computed from quoted figures and independently re
   assert.match(finding.consequence, /7200 \+ 1200 = 8,400 shares/);
   assert.match(finding.consequence, /1200 \/ #1 ≈ 0\.142857 fraction/);
   assert.match(finding.consequence, /#2 \* 100 ≈ 14\.29 %/);
-  assert.equal((await investigator.verify({ objective, finding, pages: [page] })).verified, true);
+  const checked=await investigator.verify({ objective, finding, pages: [page] });
+  assert.equal(checked.verified,true);
+  assert.equal(checked.checkedScenarios?.[0].condition,scenario.condition);
+  assert.match(checked.checkedScenarios![0].steps[2],/14\.29 %/);
+  const lesson=planLesson(checked,[{id:page.id,page:page.page,path:page.name,content:page.text,digest:'c'.repeat(64),kind:'pdf'}])!;
+  assert.ok(lesson);
+  assert.match(renderLesson(lesson),/14\.29 %/);
+  assert.deepEqual(checked.checkedScenarios![0].issue,{existing:7200,added:1200});
+  assert.match(renderLesson(lesson),/85\.71%/);
+  assert.match(renderLesson(lesson),/Issue shares/);
+  assert.equal(lesson.scenes.find(s=>s.kind==='effect')?.text,candidate.consequence);
   const missing = await investigator.verify({ objective, finding, pages: [page] });
   assert.equal(missing.verified, false);
   assert.match(missing.counterpoint, /calculation could not be independently confirmed/);
   assert.equal((await investigator.verify({ objective, finding, pages: [page] })).verified, false);
+});
+
+test('share illustration needs both quoted blocks and a checked issuance calculation',()=>{
+  assert.equal(shareIssue(scenario.steps,['There are 7,200 shares and 1,200 options.']),undefined);
+  assert.equal(shareIssue(scenario.steps,[quote.replace('1,200','2,400')]),undefined);
+  assert.equal(shareIssue(scenario.steps.slice(0,2),[quote]),undefined);
+  assert.equal(shareIssue(scenario.steps.map((s,i)=>i===1?{...s,right:'7200'}:s),[quote]),undefined);
 });
 
 test('fractional inputs, threshold, top-up and unprotected cash are separate steps', () => {

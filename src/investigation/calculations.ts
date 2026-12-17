@@ -78,3 +78,23 @@ export function workings(scenarios: ReturnType<typeof calculations.parse>, quote
     return ['\n' + condition, ...lines].join('\n');
   }).join('\n');
 }
+
+export type ShareIssue = {existing:number; added:number};
+// The drawing represents two blocks of shares, never a guess at who owns
+// the existing block. Require the exact three operations and the same base
+// in the evidence. Other capital structures keep their original workings.
+export function shareIssue(steps:ReturnType<typeof calculations.parse>[number]['steps'], quotes:string[]):ShareIssue|undefined {
+  if(steps.length!==3)return;
+  const [total,ratio,percent]=steps;
+  if(total.operator!=='+'||total.unit.toLowerCase()!=='shares'||
+     ratio.operator!=='/'||ratio.right!=='#1'||!['ratio','fraction'].includes(ratio.unit.toLowerCase())||
+     percent.operator!=='*'||percent.left!=='#2'||percent.right!=='100'||percent.unit!=='%')return;
+  const added=Number(ratio.left);
+  const existing=Number(total.left===ratio.left?total.right:total.right===ratio.left?total.left:NaN);
+  if(![existing,added,existing+added].every(n=>Number.isSafeInteger(n)&&n>0))return;
+  const text=quotes.join(' ').replace(/(\d),(?=\d{3}\b)/g,'$1');
+  const matches=(re:RegExp,n:number)=>[...text.matchAll(re)].some(match=>Number(match[1])===n);
+  if(!matches(/(?:^|\s)(\d+) (?:existing|outstanding) shares\b/gi,existing)||
+     !matches(/\b(?:receives?|issu(?:e|es|ing)|issued) (\d+) (?:new )?shares\b/gi,added))return;
+  return {existing,added};
+}

@@ -13,6 +13,7 @@ import {quietHours} from './quiet.ts';
 import {address} from '../handoff/mail.ts';
 import { Coordinator,card } from '../handoff/index.ts';
 import { publishReview,reportSchema } from '../handoff/reports.ts';
+import { MatterCards } from './matter-cards.ts';
 import { Dispatch } from './dispatch.ts';
 
 const field=(v:unknown)=>typeof v==='string'?v.trim():'';
@@ -22,6 +23,7 @@ export class Review {
   dispatch:Dispatch;
   memory?:Supermemory;
   handoff?:Coordinator;
+  cards?:MatterCards;
   voice=false;
   call=false;
   constructor(store:PostgresStore, identity:{agentId:string;line:string},env:NodeJS.ProcessEnv) {
@@ -36,6 +38,7 @@ export class Review {
     if(env.CLEO_HANDOFF_ENABLED==='true'){
       this.handoff=new Coordinator(db,env,notify);
     }
+    this.cards=new MatterCards(db,env.PUBLIC_URL!,env.INTAKE_SECRET!,this.handoff);
     const intake=this.intake=new Intake(db,env);
     const investigator=new Investigator(env);
     if(env.SUPERMEMORY_API_KEY) this.memory=new Supermemory(env.SUPERMEMORY_API_KEY);
@@ -78,6 +81,7 @@ export class Review {
     this.dispatch.start();
   }
   async handle(req:IncomingMessage,res:ServerResponse,url:URL){
+    if(this.cards&&await this.cards.handle(req,res,url))return true;
     if(this.handoff&&url.pathname==='/internal/agentmail')return this.handoff.handle(req,res);
     return this.dispatch.handle(req,res,url);
   }
@@ -190,8 +194,13 @@ export class Review {
       const leads=query&&this.memory?await this.memory.search(matterNamespace(owner,id),query).catch(()=>[]):[];
       return {evidence:rows,unverifiedSearchLeads:leads,next_offset:rows.length===12?offset+12:null};
     }
+    if(action==='show_review_card'){
+      if(!['lawyer','explain'].includes(field(i.topic)))throw new DocumentError('Choose a supported card.');
+      const card=await this.cards?.issue(m,context,i.topic==='lawyer'?'lawyer':'explain',field(i.finding_id)||undefined);
+      return card??{status:'unavailable',instruction:'No eligible card. Explain in plain text and flag anything that is unverified. Do not send an email.'};
+    }
     if(action==='review_findings'){
-      const {rows}=await db.pool.query(`SELECT j.id,j.result,
+      const {rows}=await db.pool.query(`SELECT j.id,j.result-'visualEvidence' AS result,
         (SELECT jsonb_agg(jsonb_build_object('id',p.id,'document',p.path,'page',p.page,'digest',f.digest))
         FROM cr_pages p JOIN cr_files f ON f.id=p.file_id WHERE f.matter=j.matter AND EXISTS
         (SELECT FROM jsonb_array_elements(j.result->'sources') s WHERE s->>'pageId'=p.id::text)) AS references
@@ -199,10 +208,13 @@ export class Review {
         WHERE j.matter=$1 AND j.kind='verify' AND j.state='done' AND m.owner=$2 AND j.revision=$3
         ORDER BY CASE j.result->>'priority' WHEN 'high' THEN 0 WHEN 'medium' THEN 1 ELSE 2 END,j.id LIMIT 8 OFFSET $4`,
         [id,owner,m.revision,offset]);
+      const visual=!offset&&rows.length?await this.cards?.issue(m,context,'auto').catch(()=>undefined):undefined;
       return {revision:m.revision,preliminary:true,findings:rows,next_offset:rows.length===8?offset+8:null,
-        instruction:'Flag unverified findings as unresolved. Use original sources. Escalate legal judgments to independent counsel.'};
+        instruction:'Flag unverified findings as unresolved. Use original sources. Escalate legal judgments to independent counsel.',...visual};
     }
     if(action==='prepare_handoff'){
+      if(i.expected_revision!==m.revision)
+        throw new DocumentError('This review has changed. Request a fresh introduction card.');
       const {rows}=await db.pool.query(`SELECT receipt->>'name' AS name,digest FROM cr_files WHERE matter=$1 ORDER BY created`,[id]);
       const preview=await this.handoff?.preview(owner,id);
       const status=await this.status(owner,id);

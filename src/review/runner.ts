@@ -1,3 +1,4 @@
+import { pageStamp } from './scene.ts';
 import { prepareNotice, type Outreach } from './outreach.ts';
 import { randomUUID, createHash } from 'node:crypto';
 import {postpone} from './quiet.ts';
@@ -32,7 +33,7 @@ export class Runner {
       const {rows:[m]}=await pool.query<Matter>('SELECT * FROM cr_matters WHERE id=$1',[job.matter]);
       const apply=await this.prepare(job,m);
       await this.ledger.tx(async q=>{
-        const current=await this.ledger.owned(m.owner,m.id,q,true);
+        const current=await this.ledger.owned(m.owner,m.id,q,job.kind==='notice'?'notice':true);
         const accepted=await q.query(`UPDATE cr_jobs SET state='done',until_at=NULL WHERE id=$1 AND lease=$2 AND state='running'
           AND revision IN (0,$3)`,[id,job.lease,current.revision]);
         if(!accepted.rowCount) {
@@ -87,7 +88,7 @@ export class Runner {
       };
     }
     const source=async(ids:string[],strict=true)=>{
-      const {rows}=await pool.query<Page>(`SELECT p.id,p.path as name,p.page,p.content as text FROM cr_pages p
+      const {rows}=await pool.query<Page & {digest:string;kind:string}>(`SELECT p.id,p.path as name,p.page,p.content as text,p.kind,f.digest FROM cr_pages p
        JOIN cr_files f ON p.file_id=f.id WHERE f.matter=$1 AND p.id=ANY($2::uuid[]) AND p.blocked IS NULL
        ORDER BY f.created,p.path,p.page`,[m.id,ids]);
       if(strict&&(!rows.length||rows.length!==new Set(ids).size)) throw Error('Unresolved source.');
@@ -95,7 +96,7 @@ export class Runner {
     };
     if(kind==='read'){
       const pages=await source(ref.split(','));
-      const notes=await svc.review({objective:m.objective,pages});
+      const notes=await svc.review({objective:m.objective,pages:pages.map(({id,name,page,text})=>({id,name,page,text}))});
       if(notes.length!==pages.length||pages.some(p=>!notes.some(n=>n.pageId===p.id))) throw Error('Incomplete review.');
       return async q=>{
         for(const n of notes) await q.query('UPDATE cr_pages SET note=$2 WHERE id=$1',[n.pageId,n]);
@@ -175,9 +176,10 @@ export class Runner {
       const grounded=(s:Finding['sources'][number])=>typeof s?.quote==='string'&&!!norm(s.quote)&&
         pages.some(p=>p.id===s.pageId&&norm(p.text).includes(norm(s.quote)));
       if(!finding.sources.every(grounded)) return invalid;
-      const checked=await svc.verify({objective:m.objective,finding,pages});
+      const visualEvidence=pages.map(p=>({id:p.id,stamp:pageStamp({...p,path:p.name,content:p.text})}));
+      const checked=await svc.verify({objective:m.objective,finding,pages:pages.map(({id,name,page,text})=>({id,name,page,text}))});
       if(!Array.isArray(checked.sources)||!checked.sources.length||!checked.sources.every(grounded))return invalid;
-      return async()=>checked;
+      return async()=>checked.verified?{...checked,visualEvidence}:checked;
     }
     if(kind==='report'){
       const published=await svc.publish?.(m);
