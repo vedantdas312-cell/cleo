@@ -1,0 +1,37 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {ReviewCards} from '../src/review/cards.ts';
+
+const dm={channel:'imessage',isDirect:true},owner='private-owner',now=10_000;
+const status={state:'needs human review',files:1,units:42,reviewed:38,unreadable:2,verified:1,checked:4,
+  summary:'private-summary',questions:['secret question'],pendingUploads:[{name:'agreement.pdf'}],handoff:{email:'private@example.com'}};
+function setup(){return new ReviewCards('https://teya.example','x'.repeat(32))}
+test('Keiki receives a minimal expiring snapshot with exact coverage and a distinct verification count',()=>{
+  const cards=setup();
+  const read=(who:string)=>cards.attach('review_status',status,dm,who,now) as {presentation:{id:string;type:string;url:string}};
+  const {presentation:p}=read(owner);
+  assert.equal(p.type,'app');
+  assert.match(p.url,/^https:\/\/teya\.example\/cards\/[\w-]{43}$/);
+  assert.equal(read(owner).presentation.id,p.id);
+  assert.notEqual(read('somebody else').presentation.id,p.id);
+  const html=cards.get(p.id,now+1)!;
+  assert.match(html,/38 of 42/);assert.match(html,/1 of 4 findings confirmed/);assert.match(html,/Human review needed/);
+  assert.doesNotMatch(html+JSON.stringify(p),/private|agreement.pdf|example.com|secret question|<script|<form/);
+  assert.equal(cards.get(p.id,now+900000),undefined);
+  assert.equal(cards.get(p.id+'1'),undefined);
+});
+test('only direct iMessage receives cards and approval payloads remain unmodified',()=>{
+  const cards=setup();
+  for(const channel of [undefined,{...dm,isDirect:false},{channel:'sms',isDirect:true}]){
+    assert.equal(cards.attach('review_status',status,channel,owner),status);
+  }
+  for(const data of [{...status,approval_input:{}},{...status,state:'<script>'},{...status,error:'invalid'}]){
+    assert.equal(cards.attach('review_status',data,dm,owner),data);
+  }
+  const opened=cards.attach('open_review',{matter_id:'hidden'},dm,owner) as {presentation:{url:string}};
+  assert.equal(opened.presentation.url,'https://teya.example/cards/upload');
+  for(const path of ['upload','lawyer','payment'])assert.match(cards.get(path)!,/<details/);
+  assert.equal(cards.get('../files'),undefined);
+  const sync=cards.attach('review_uploads',{progress:status},dm,owner) as {presentation:{caption:string}};
+  assert.equal(sync.presentation.caption,'Human review needed');
+});

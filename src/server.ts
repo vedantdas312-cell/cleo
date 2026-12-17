@@ -1,3 +1,4 @@
+import { ReviewCards } from './review/cards.ts';
 import type { Review } from './review/index.ts';
 import { createHmac } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
@@ -26,6 +27,7 @@ export function createApp(workflow: Workflow, skills = new LegalSkillLibrary(), 
   // Keiki signs the body and timestamp, independent of the route. Consume a
   // signed delivery once across all tools on this process. Vault actions are
   // also consumed durably in PostgreSQL, including across restarts.
+  const cards = new ReviewCards(workflow.config.publicUrl,workflow.config.downloadSecret);
   const deliveries = new Map<string,number>();
   const reviewTools = new Set(['/tools/open_review', '/tools/review_invitation', '/tools/approve_review_action', '/tools/revoke_handoff', '/tools/review_uploads', '/tools/review_status', '/tools/review_findings', '/tools/review_evidence', '/tools/review_answer', '/tools/review_updates', '/tools/prepare_handoff', '/tools/rebuild_review_memory', '/tools/lawyer_questions', '/tools/draft_lawyer_reply']);
   const server = createServer(async (request, response) => {
@@ -50,6 +52,15 @@ export function createApp(workflow: Workflow, skills = new LegalSkillLibrary(), 
         return json(200,{userId:verified.owner,role:'owner',scopes:['cleo:contracts'],ttlSeconds:0});
       }
       if (review && await review.handle(request,response,url)) return;
+      if (request.method==='GET' && url.pathname.startsWith('/cards/')) {
+        const html=cards.get(url.pathname.slice(7));
+        response.setHeader('Referrer-Policy','no-referrer');
+        response.setHeader('X-Robots-Tag','noindex, nofollow');
+        response.setHeader('Content-Security-Policy',"default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'");
+        response.writeHead(html?200:404,{'Content-Type':'text/html; charset=utf-8'});
+        response.end(html??'This snapshot has expired. Ask Teya for a fresh update in Messages.');
+        return;
+      }
       if (await serveLanding(request, response, url)) return;
       if (request.method === 'GET' && (url.pathname.startsWith('/files/') || url.pathname.startsWith('/drafts/') || url.pathname.startsWith('/previews/'))) {
         const file = await workflow.download(url);
@@ -107,7 +118,9 @@ export function createApp(workflow: Workflow, skills = new LegalSkillLibrary(), 
       if (reviewTools.has(url.pathname)) {
         if (!review) return json(200,{status:'not_configured',instruction:'Private review is unavailable. Do not request confidential uploads in chat.'});
         if (!body.input || typeof body.input!=='object' || Array.isArray(body.input)) return json(400,{error:'Expected review input.'});
-        return json(200,await review.tool(workflow.owner(body),url.pathname.slice(7),body.input,body.context));
+        const owner=workflow.owner(body),action=url.pathname.slice(7);
+        const result=await review.tool(owner,action,body.input,body.context);
+        return json(200,cards.attach(action,result,body.context?.channel,owner));
       }
       if (url.pathname === '/tools/remember_contract_context' || url.pathname === '/tools/recall_contract_context') {
         return json(200, await workflow.contractContext(body, url.pathname === '/tools/remember_contract_context'));
