@@ -7,7 +7,7 @@ export default defineConfig({
   plugins: [tailwindcss()],
   resolve: { alias: { '@': fileURLToPath(new URL('.', import.meta.url)) } },
   build: {
-    outDir: '../dist/landing', emptyOutDir: true, assetsDir: 'landing-assets',
+    outDir: fileURLToPath(new URL('../dist/landing/', import.meta.url)), emptyOutDir: true, assetsDir: 'landing-assets',
     rolldownOptions: { onwarn(warning, warn) {
       // All components in this static browser bundle are client components.
       if (warning.code !== 'MODULE_LEVEL_DIRECTIVE') warn(warning);

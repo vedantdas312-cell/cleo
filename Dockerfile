@@ -1,6 +1,7 @@
 FROM node:24-bookworm-slim AS landing
 WORKDIR /app
 COPY package.json package-lock.json ./
+COPY web/package.json ./web/package.json
 RUN npm ci --ignore-scripts
 COPY web ./web
 RUN npm run web:build
@@ -11,7 +12,8 @@ ENV CLEO_BUILD_SHA=${CLEO_BUILD_SHA}
 WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates postgresql-15 gosu poppler-utils antiword catdoc util-linux tesseract-ocr tesseract-ocr-eng libreoffice-writer libreoffice-calc fonts-liberation2 bubblewrap ffmpeg file clamav clamav-freshclam && rm -rf /var/lib/apt/lists/*
 COPY package.json package-lock.json ./
-RUN npm ci --omit=dev --ignore-scripts
+COPY web/package.json ./web/package.json
+RUN npm ci --omit=dev --ignore-scripts --workspaces=false
 COPY src ./src
 COPY --from=landing /app/dist/landing ./dist/landing
 COPY skills ./skills

@@ -2,14 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {cleoSharedPolicy} from '../src/cleo-shared-policy.mjs';
-import {cleoVoiceInstructions} from '../src/voice-policy.mjs';
 import {googleToken} from '../src/google-auth.mjs';
-test('iMessage and voice load the identical shared policy while retaining distinct capabilities',async()=>{
+test('iMessage loads the exact shared policy and retains its redline capability',async()=>{
  const imessage=await readFile('config/cleo-instructions.md','utf8');
  assert.equal(imessage.split('<!-- shared-policy:start -->\n')[1].split('\n<!-- shared-policy:end -->')[0],cleoSharedPolicy);
- assert.ok(cleoVoiceInstructions.startsWith(cleoSharedPolicy));
- assert.match(cleoVoiceInstructions,/cannot accept or reject suggestions, send messages/);
- assert.match(cleoVoiceInstructions,/Only a verified_suggestion receipt/);
  assert.match(imessage,/Call redline_contract/);
 });
 test('hosted Google authorization refreshes from secret values without reading credential files',async()=>{

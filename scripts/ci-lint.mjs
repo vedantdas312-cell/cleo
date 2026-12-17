@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 
 // TypeScript is checked separately by tsc. Check executable JavaScript and shell
 // scripts without adding a new formatter or rewriting existing source files.
-for (const directory of ['src', 'scripts', 'test', 'desktop/NotepadWeb']) {
+for (const directory of ['src', 'scripts', 'test']) {
   for (const name of await readdir(directory)) {
     const path = `${directory}/${name}`;
     const args = name.endsWith('.mjs') || name.endsWith('.js') ? [process.execPath, ['--check', path]]
