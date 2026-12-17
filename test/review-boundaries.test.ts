@@ -109,6 +109,22 @@ test('verified channel identity scopes review tools and source references across
   const native=await opened.json();
   assert.equal(native.presentation.url,'https://test.invalid/cards/upload');
   assert.equal(native.web_url,'https://pages.teyalaw.com/cards/upload');
+  // A worker can lose the matter ID between a successful upload and a follow-up.
+  // Sealed means intake finished, not that a report has been delivered.
+  await db.pool.query("UPDATE cr_matters SET sealed=true,revision=1 WHERE id=$1",[native.matter_id]);
+  await db.pool.query("INSERT INTO cr_files(id,matter,receipt,digest) VALUES(gen_random_uuid(),$1,'{}','existing')",[native.matter_id]);
+  const wrong=await signed('/tools/review_uploads',{...viaWorker,input:{matter_id:'https://pages.teyalaw.com/approve#expired'}});
+  assert.equal(wrong.status,422);
+  assert.match((await wrong.json()).error,/review_status without matter_id/);
+  const recover=async(input={})=>(await signed('/tools/review_status',{...viaWorker,input})).json();
+  const recovered=await recover();
+  assert.equal(recovered.matter_id,native.matter_id);
+  assert.equal(recovered.files,1);
+  assert.match(recovered.web_url,/^https:\/\/pages\.teyalaw\.com\/cards\/[\w-]{43}$/);
+  assert.equal(recovered.unlock_code,undefined);
+  await assert.rejects(review.tool(owner,'review_status',{}));
+  await assert.rejects(review.tool(owner,'review_status',{}, {channel:{channel:'imessage',isDirect:false}}));
+  await assert.rejects(review.tool(owner,'review_status',{}, {channel:direct.context.channel,preflight:true}));
   const fresh={objective:'First time',request_id:randomUUID()};
   const duplicate=await (await signed('/tools/open_review',{...viaWorker,input:fresh})).json();
   assert.equal(duplicate.status,'confirm_matter');
@@ -120,6 +136,17 @@ test('verified channel identity scopes review tools and source references across
   const fallback=await browser.json();
   assert.equal(fallback.presentation,undefined);
   assert.equal(fallback.web_url,native.web_url);
+  const outside=await db.create('other-owner','Do not reveal','other-review',false);
+  const matches=await recover({owner:'other-owner',phone:'+12025550124'});
+  assert.equal(matches.status,'confirm_matter');
+  assert.equal(matches.web_url,undefined);
+  assert.equal(matches.matter_id,undefined);
+  assert.deepEqual(matches.reviews.map((r:any)=>[r.matter_id,r.files]).sort(),[[native.matter_id,1],[fallback.matter_id,0]].sort());
+  assert.ok(!JSON.stringify(matches).includes(outside.id));
+  assert.doesNotMatch(JSON.stringify(matches),/Do not reveal|Test worker|First time|unlock_code|drive.google/);
+  assert.equal((await recover({matter_id:native.matter_id})).files,1);
+  assert.equal((await signed('/tools/review_status',{...viaWorker,input:{matter_id:outside.id}})).status,422);
+  assert.equal((await db.pool.query('SELECT FROM drive_decisions')).rowCount,0);
   // The same signed request after setup must bypass public-card delivery entirely.
   review.intake=new Intake(db,{INTAKE_DRIVE_ADMINS:'owner@example.org',INTAKE_DRIVE_OAUTH_JSON:JSON.stringify({
     email:'owner@example.org',client_id:'test',client_secret:'test',refresh_token:'test'})});

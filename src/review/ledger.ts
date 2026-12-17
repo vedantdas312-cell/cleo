@@ -93,9 +93,9 @@ export class Ledger {
     return rows[0];
   }
   async owned(owner:string,id:string,q:Pool|PoolClient=this.pool,lock:boolean|'notice'=false) {
-    if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id)) throw new DocumentError('Invalid matter.');
+    if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id)) throw new DocumentError('Invalid matter. Call review_status without matter_id in this private thread. Do not start another review or send a sign-in.');
     const {rows}=await q.query<Matter>('SELECT * FROM cr_matters WHERE owner=$1 AND id=$2'+(lock==='notice'?' FOR NO KEY UPDATE':lock?' FOR UPDATE':''),[owner,id]);
-    if (!rows[0]) throw new DocumentError('Matter unavailable.');
+    if (!rows[0]) throw new DocumentError('Matter unavailable. Call review_status without matter_id in this private thread. Do not start another review or send a sign-in.');
     return rows[0];
   }
   async enqueue(q:PoolClient,m:Matter,kind:string,ref:string) {

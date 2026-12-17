@@ -162,3 +162,15 @@ test('checklists give guidance only and sign-in follow-ups use a single same-mat
     assert.equal(guide.upload,undefined);
   }
 });
+
+test('delegated upload follow-ups can recover an existing review without a link or new sign-in',async()=>{
+  const {readFileSync}=await import('node:fs');
+  const current=revisionConfig(commit,path=>readFileSync(path,'utf8'));
+  const tool=name=>current.tools.find(t=>t.name===name);
+  assert.ok(!tool('review_status').input_schema.required?.includes('matter_id'));
+  for(const name of ['open_review','review_uploads','review_invitation'])
+    assert.match(tool(name).description,/review_status without matter_id/);
+  for(const name of ['review_uploads','review_invitation','review_answer','review_updates','show_review_card','revoke_handoff'])
+    assert.ok(tool(name).input_schema.required.includes('matter_id'));
+  assert.match(current.prompt,/Never extract an ID from a link/);
+});
