@@ -49,8 +49,9 @@ test('counsel profile carries the supplied portrait, direct email and scope of a
   assert.match(text,/prefers-reduced-motion:reduce/);
   assert.match(text,/<h1>Jesse Strauss<\/h1>/);
   assert.match(text,/mailto:Jesse@yourfractionalgc\.com/);
-  assert.match(text,/Series C and D/);
-  assert.match(text,/how much equity the investor keeps/);
+  assert.match(text,/\$130 million in financing/);
+  assert.match(text,/\$100 million in real estate joint ventures/);
+  assert.doesNotMatch(text,/how much equity the investor keeps/);
   assert.match(text,/Introduce us.*transcript.*entire matter folder.*until you revoke/);
   assert.doesNotMatch(text,/admit one|\bYC\b|y combinator|<script|<form|https?:|<img/i);
 });
@@ -71,6 +72,9 @@ test('private introductions reuse the original ticket, animation and explanation
   const {html}=approvalPage();
   const ticket=sample.match(/<div class="counsel">[\s\S]*?<\/section>/)?.[0];
   assert.ok(ticket&&html.includes(ticket));
+  const areas=sample.match(/<details><summary>What Jesse can help you with[\s\S]*?<\/details>/)?.[0];
+  assert.ok(areas&&html.includes(areas));
+  assert.equal(areas.match(/<li>/g)?.length,9);
   const animation=sample.match(/<script>([\s\S]*?)<\/script>/)?.[1];
   if(animation)assert.ok(html.includes(animation));
   assert.match(html,/<button class="primary" type="button" id="introduce">Introduce us<\/button>/);

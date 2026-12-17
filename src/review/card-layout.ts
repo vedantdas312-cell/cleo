@@ -31,7 +31,8 @@ export function screen(label:string,content:string,extraStyle=""){
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Teya · ${label}</title><style>${css}${extraStyle}</style></head>
   <body><header><span class="logo">teya</span>${label}</header><main>${content}</main></body></html>`;
 }
-const disclosure=(title:string,body:string,extra="")=>`<details><summary>${title}${icon('plus')}</summary><p>${body}</p>${extra}</details>`;
+const expandable=(title:string,content:string)=>`<details><summary>${title}${icon('plus')}</summary>${content}</details>`;
+const disclosure=(title:string,body:string,extra="")=>expandable(title,`<p>${body}</p>${extra}`);
 const note=(body:string)=>`<div class="hint">${icon('chat')}<span>${body}</span></div>`;
 const folder=`<svg class="folder" viewBox="0 0 100 86" fill="none" aria-hidden="true">
 <defs><pattern id="grid" width="4" height="4" patternUnits="userSpaceOnUse"><path d="M0 0H2V2H0Z" fill="#468cff"/></pattern></defs>
@@ -64,8 +65,21 @@ export function lawyerCard(attached:boolean) {
 <!--email_off--><a class="contact" href="mailto:Jesse@yourfractionalgc.com">${icon('mail')}Jesse@yourfractionalgc.com${icon('arrow')}</a><!--/email_off-->
 </div>
 <section class="fit"><h2>Why I’d ask Jesse</h2>
-<p>As Common Living’s general counsel, Jesse closed its Series C and D funding rounds.</p>
-<p>I’d ask him <mark>how much equity the investor keeps</mark> if the second payment never arrives.</p></section>
+<p>Jesse Strauss is a New York attorney with two decades of experience in business law, corporate transactions and litigation. He began his career working under a federal judge before practicing at two major American law firms.</p>
+<p>As Vice President and General Counsel of Common Living, Jesse helped grow the company from 25 to 350 employees across 10 states. He closed <mark><strong>$130 million in financing</strong></mark> and structured over <mark><strong>$100 million in real estate joint ventures.</strong></mark></p>
+<p>He later served as General Counsel of Everyrealm and was named one of Crain’s New York Business’s Notable General Counsels in 2024.</p>
+<p>Today, through Your Fractional General Counsel, Jesse gives founders and growing businesses access to an experienced in-house lawyer without the expense of hiring one full-time.</p></section>
+${expandable('What Jesse can help you with', `<ul>
+<li><p><strong>Corporate &amp; business law</strong> — Company formation, founder agreements, shareholder rights and corporate governance.</p></li>
+<li><p><strong>Fundraising &amp; equity</strong> — Term sheets, investor agreements, SAFEs, convertible notes, stock options and ownership structures.</p></li>
+<li><p><strong>Commercial contracts</strong> — Customer, vendor, partnership, software and licensing agreements.</p></li>
+<li><p><strong>Employment law</strong> — Hiring, contractor agreements, compensation, termination and workplace disputes.</p></li>
+<li><p><strong>Intellectual property</strong> — Trademarks, copyrights, trade secrets and ownership of your work.</p></li>
+<li><p><strong>Mergers &amp; acquisitions</strong> — Buying or selling businesses, due diligence and deal negotiations.</p></li>
+<li><p><strong>Real estate</strong> — Commercial leases, property investments, development financing and joint ventures.</p></li>
+<li><p><strong>Privacy &amp; regulatory compliance</strong> — Data protection, consumer privacy, payments and securities regulations.</p></li>
+<li><p><strong>Litigation &amp; dispute resolution</strong> — Breach of contract, business disputes, arbitration, settlements and appeals.</p></li>
+</ul>`)}
 ${disclosure('What would Jesse receive?', 'When you tap Introduce us on your private card, I’ll introduce you both by email and copy you. Jesse gets my private brief, the full matter text transcript and viewing access to the entire matter folder, including drafts and new uploads. He can view the folder and ask me questions until you revoke access in Messages. Sent and downloaded copies can’t be recalled.',attached?`
 <details><summary>Read both emails${icon('plus')}</summary><div class="private" id="emails"></div></details>
 <details><summary>Read the transcript${icon('plus')}</summary><div class="private" id="transcript"></div></details>`:'')}
