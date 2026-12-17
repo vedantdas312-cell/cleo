@@ -55,6 +55,8 @@ jobs:
       - name: Check isolated Trigger.dev tasks
         run: npm run tasks:check
       - run: npm test
+      - name: Package Teya public cards
+        run: node scripts/build-public-cards.mjs
       - run: npm audit --audit-level=high
       - run: npm audit --prefix tasks --audit-level=high
 

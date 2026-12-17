@@ -39,7 +39,7 @@ function harness(options = {}) {
     }
     return Response.json({ ok: true });
   };
-  return { calls, get features(){return config.features;}, get tools() { return tools; }, args: { apiKey: 'synthetic-key', commit, desired, fetchImpl, report: () => {} } };
+  return { calls, get prompt(){return config.system_prompt;}, get features(){return config.features;}, get tools() { return tools; }, args: { apiKey: 'synthetic-key', commit, desired, fetchImpl, report: () => {} } };
 }
 test('sync verifies instructions and schemas without changing model or unrelated settings', async () => {
   const h = harness(); assert.deepEqual(await syncKeiki(h.args), { commit, tools: 1, changed: 2 });
@@ -98,16 +98,24 @@ test('sync repairs missing Vault policy and refuses an unverified write',async()
   await assert.rejects(syncKeiki({...bad.args,desired:{...desired,tools:[{...definition,policy:tool.policy}]}}),/approval policy/);
 });
 
-test('iMessage mirrors only the current voice turn and keeps written details separate', async () => {
+test('Keiki receives ordered voice preferences before delegation and retains safe delivery rules', async () => {
   const { readFileSync } = await import('node:fs');
-  const { prompt } = revisionConfig(commit, path => readFileSync(path, 'utf8'));
-  const [routing, instructions] = prompt.split('<!-- shared-policy:start -->');
-  assert.match(routing, /sends a voice note.*delegate.*one native voice reply/);
-  assert.match(routing, /types, reply in text by default/);
-  assert.match(routing, /explicit format request always wins/i);
-  assert.match(instructions, /next text-only turn, return to text/);
+  const current = revisionConfig(commit, path => readFileSync(path, 'utf8'));
+  const h = harness();
+  await syncKeiki({ ...h.args, desired: { prompt: current.prompt, tools: [definition] } });
+  const [routing, instructions] = h.prompt.split('<!-- shared-policy:start -->');
+  const rules = routing.split('\n').filter(line => /^\d+\. /.test(line));
+  assert.equal(rules.length, 4);
+  assert.match(rules[0], /Choose text.*reply in text.*voice note.*no-audio.*unreadable.*Never render/);
+  assert.match(rules[0], /in writing instead of audio.*incompatible reply format.*specific details in writing is compatible/);
+  assert.match(rules[1], /reply by voice and text me the deadline.*one native voice reply.*deadline only in a separate text/);
+  assert.match(rules[1], /explicitly asks.*typed message.*attachment.*audio link.*privacy, approvals/);
+  assert.match(rules[2], /only a current voice note identified by Keiki.*transcript alone.*forwarded recording.*never triggers/);
+  assert.match(rules[3], /text for a typed message.*after audio/);
+  assert.match(routing, /Pass the chosen format.*worker.*Only for a selected native voice reply.*no voice permission/);
+  assert.doesNotMatch(routing, /When asked for audio or a voice note|explicit format request always wins|sends a voice note, delegate immediately/i);
   assert.match(instructions, /never opts the client into future updates or approves an action/);
-  assert.match(instructions, /mirrored voice reply.*render_voice_note once/);
+  assert.match(instructions, /Only for a selected native voice reply.*render_voice_note once/);
   assert.match(instructions, /figures, deadlines, document links.*separate text/);
   assert.doesNotMatch(instructions, /no caption or accompanying text/i);
 });
