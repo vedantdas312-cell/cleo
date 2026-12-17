@@ -115,7 +115,7 @@ export async function syncKeiki({ apiKey, commit, desired = revisionConfig(commi
   for (const tool of retired.filter(t => t.enabled)) {
     await api(`tools/${encodeURIComponent(tool.id)}`, 'PATCH', { agent_id: agentId, enabled: false }); changed++;
   }
-  const cards = desired.tools.some(t => t.name === 'approve_review_action' && t.policy?.approvalProof === 'verified');
+  const cards = desired.tools.some(t => t.name === 'show_review_card' || (t.name === 'approve_review_action' && t.policy?.approvalProof === 'verified'));
   const voice = realtime || desired.tools.some(t => t.name === 'prepare_voice_note' && t.code);
   const requested = {
     ...(cards ? { dynamicUi: true } : {}),

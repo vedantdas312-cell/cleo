@@ -40,6 +40,8 @@ export async function serve(request, env, load = fetch) {
         bytes.set(value,offset); offset += value.length;
       }
       body = bytes.slice(0,offset);
+      const device=request.headers.get('Cookie')?.split(/;\s*/).find(c=>/^__Host-teya-device=[\w-]{43}$/.test(c));
+      if(device)headers.set('Cookie',device);
       headers.set('Origin',site);
       headers.set('Content-Type','application/json');
     }
@@ -47,6 +49,9 @@ export async function serve(request, env, load = fetch) {
     const type = post?'application/json':'text/html';
     if (!result.ok || !result.headers.get('Content-Type')?.startsWith(type)) return reject(result.status===403?403:502);
     const out = new Headers({...privacy,'Content-Type':type+'; charset=utf-8','Cross-Origin-Opener-Policy':'same-origin-allow-popups'});
+    const cookie=result.headers.get('Set-Cookie');
+    if(post&&cookie&&/^__Host-teya-device=[\w-]{43}; Max-Age=2592000; Path=\/; HttpOnly; Secure; SameSite=Strict$/.test(cookie))
+      out.set('Set-Cookie',cookie);
     if (!post) {
       const policy = result.headers.get('Content-Security-Policy');
       if (!policy?.includes("frame-ancestors 'none'")) return reject(502);
@@ -80,7 +85,7 @@ export async function serve(request, env, load = fetch) {
       if (size > 100) { await reader.cancel(); return reject(413); }
       body += decoder.decode(value);
     }
-    if (!/^(request=intro|pin=\d{8})$/.test(body)) return reject(400);
+    if (!/^pin=\d{8}$/.test(body)) return reject(400);
     // Keep the backend's same-origin form rule after verifying the browser's real Origin above.
     headers.set('Origin', server);
     headers.set('Content-Type','application/x-www-form-urlencoded');

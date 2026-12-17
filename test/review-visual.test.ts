@@ -57,7 +57,7 @@ async function ready(t:TestContext){
   const f=await setup();
   t.after(f.close);
   const {db,review,owner,m,h,pool}=f;
-  review.cards=new MatterCards(db,f.env.PUBLIC_URL,f.env.INTAKE_SECRET,h);
+  review.cards=new MatterCards(db,f.env.PUBLIC_URL,f.env.INTAKE_SECRET);
   const {rows:[page]}=await pool.query('UPDATE cr_pages SET content=$1 RETURNING id',[payment]);
   const result={...finding([payment]),visualEvidence:[{id:page.id,stamp:pageStamp({...evidence(payment,page.id),page:1,path:'Agreement.pdf'})}]};
   result.sources[0].pageId=page.id;
@@ -74,7 +74,7 @@ async function ready(t:TestContext){
   const address=server.address();assert.ok(address&&typeof address!=='string');
   const get=(url:string,body?:string,cookie='',origin=f.env.PUBLIC_URL)=>fetch('http://127.0.0.1:'+address.port+new URL(url).pathname,
     {method:body?'POST':'GET',body,headers:{cookie,origin,'content-type':'application/x-www-form-urlencoded'}});
-  const show=async(topic:string)=>review.tool(owner,'show_review_card',{matter_id:m.id,topic},direct) as Promise<any>;
+  const show=async(topic:string)=>review.tool(owner,'show_review_card',{matter_id:m.id,topic,expected_revision:m.revision},direct) as Promise<any>;
   return {...f,job,get,show};
 }
 test('the first review creates a private walkthrough, forwarding, reuse and newer revisions cannot expose it',options,async t=>{
@@ -120,39 +120,13 @@ test('attempt limit and expiry apply even when a card link is copied',options,as
   await pool.query("UPDATE cr_visual_cards SET expires=now()-interval '1 minute'");
   assert.equal((await get(second.presentation.url,'pin='+second.unlock_code)).status,410);
 });
-test('two taps request one approval. Only an approved original introduction triggers a receipt',options,async t=>{
-  const {show,get,notices,sent,review,owner,m,drain}=await ready(t);
-  t.mock.method(Vault.prototype,'folder',async()=> 'folder');
-  t.mock.method(Vault.prototype,'share',async()=> 'permission');
-  const {presentation}=await show('lawyer');
-  const view=await (await get(presentation.url)).text();
-  assert.match(view,/<button[^>]+>Introduce me/);assert.doesNotMatch(view,/17,500|founder@example/);
-  assert.equal(notices.length,0);
-  const requests=await Promise.all([get(presentation.url,'request=intro'),get(presentation.url,'request=intro')]);
-  assert.deepEqual(requests.map(r=>r.status).sort(),[202,410]);
-  assert.equal(notices.length,1);assert.match(notices[0],/prepare_handoff/);
-  assert.equal(sent.length,0);
-  await assert.rejects(review.tool(owner,'prepare_handoff',{matter_id:m.id},direct));
-  await assert.rejects(review.tool(owner,'prepare_handoff',{matter_id:m.id,expected_revision:2},direct));
-  const proposal=await review.tool(owner,'prepare_handoff',{matter_id:m.id,expected_revision:1},direct) as any;
-  await assert.rejects(review.tool(owner,'approve_review_action',proposal.approval_input,direct));
-  await review.tool(owner,'approve_review_action',proposal.approval_input,{...direct,approval:{actionId:randomUUID(),decidedVia:'keiki_vault'}});
-  assert.equal(notices.length,1);assert.equal(sent.length,0);
-  await drain();await drain();
-  assert.equal(sent.length,2);assert.equal(notices.length,2);
-  assert.match(notices[1],/transcript.*accepted/);
-});
-
-test('a provider outage cannot turn a failed request into a pending approval on reload',options,async t=>{
-  const {show,get,provider,sent}=await ready(t);
-  const {presentation}=await show('lawyer');
-  provider.notice='unavailable';
-  const post=await get(presentation.url,'request=intro');
-  assert.equal(post.status,503);
-  assert.match(await (await get(presentation.url)).text(),/couldn’t confirm/);
-  const retry=await show('lawyer');assert.notEqual(retry.presentation.url,presentation.url);
-  assert.equal((await get(presentation.url)).status,410);
-  assert.equal(sent.length,0);
+test('the Jesse card previews one introduction without sending or waking the agent',options,async t=>{
+  const {show,notices,sent,review,owner,m}=await ready(t);
+  const proposal=await show('lawyer');
+  assert.match(proposal.approval_input.details,/until you revoke/);
+  assert.equal(notices.length,0);assert.equal(sent.length,0);
+  await assert.rejects(review.tool(owner,'show_review_card',{matter_id:m.id,topic:'lawyer'},direct));
+  await assert.rejects(review.tool(owner,'show_review_card',{matter_id:m.id,topic:'lawyer',expected_revision:2},direct));
 });
 
 test('draw a calendar only for explicit, valid dates and distinguish verified math from prose',()=>{

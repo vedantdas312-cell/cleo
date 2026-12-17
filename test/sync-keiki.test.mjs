@@ -82,20 +82,12 @@ test('configuration comes from the exact requested revision including rollback',
   assert.ok(actual.tools.some(t => t.name === 'create_legal_draft'));
 });
 
-test('sync repairs missing Vault policy and refuses an unverified write',async()=>{
+test('the private introduction card replaces the old approval tools',async()=>{
   const {readFileSync}=await import('node:fs');
-  const tool=revisionConfig(commit,path=>readFileSync(path,'utf8')).tools.find(t=>t.name==='approve_review_action');
-  assert.equal(tool.policy.approvalProof,'verified');
-  assert.equal(tool.policy.approvalFallback,'tool');
-  const plan={...desired,tools:[tool]};
-  const h=harness({current:true,missing:true});
-  await syncKeiki({...h.args,desired:plan});
-  assert.deepEqual(h.tools[0].policy,tool.policy);
-  assert.deepEqual(h.features,{memory:true,dynamicUi:true,media:true,auto:true});
-  const noCards=harness({current:true,missing:true,ignoreFeatures:true});
-  await assert.rejects(syncKeiki({...noCards.args,desired:plan}),/Dynamic UI/);
-  const bad=harness({current:true,ignoreToolWrite:true});
-  await assert.rejects(syncKeiki({...bad.args,desired:{...desired,tools:[{...definition,policy:tool.policy}]}}),/approval policy/);
+  const current=revisionConfig(commit,path=>readFileSync(path,'utf8'));
+  assert.ok(!current.tools.some(t=>['approve_review_action','offer_review_link','prepare_handoff'].includes(t.name)));
+  assert.match(current.prompt,/Introduce us.*until the client revokes/);
+  assert.doesNotMatch(current.prompt,/Face ID|passkey|24 hours/i);
 });
 
 test('Keiki receives ordered voice preferences before delegation and retains safe delivery rules', async () => {

@@ -2,7 +2,6 @@ import {createHmac,randomBytes,randomUUID,timingSafeEqual} from 'node:crypto';
 import type {IncomingMessage,ServerResponse} from 'node:http';
 import type {PoolClient} from 'pg';
 import {createRemoteJWKSet,jwtVerify} from 'jose';
-import {generateAuthenticationOptions,generateRegistrationOptions,verifyAuthenticationResponse,verifyRegistrationResponse} from '@simplewebauthn/server';
 import {hash,uuid} from '../intake/access.ts';
 import {address} from '../handoff/mail.ts';
 import {DocumentError} from '../docx.ts';
@@ -10,12 +9,12 @@ import type {Ledger,Matter} from './ledger.ts';
 import type {Approved,Proof} from './approvals.ts';
 import {approvalPage} from './approval-page.ts';
 
-const rpID='pages.teyalaw.com', origin='https://'+rpID;
+const origin='https://pages.teyalaw.com';
 export const clientId='205606378228-i7rgrflpptib7mhfkbebirr6jm1fqgc1.apps.googleusercontent.com';
 const googleKeys=createRemoteJWKSet(new URL('https://www.googleapis.com/oauth2/v3/certs'));
 const random=()=>randomBytes(32).toString('base64url');
 function check(ok:unknown):asserts ok {
-  if(!ok)throw new DocumentError('Approval unavailable. Check your Google account and request a fresh link in Messages.');
+  if(!ok)throw new DocumentError('Private link unavailable. Check your Google account and request a fresh link in Messages.');
 }
 export async function google(token:string,keys:import("jose").JWTVerifyGetKey=googleKeys){
   const {payload}=await jwtVerify(token,keys,{
@@ -24,10 +23,9 @@ export async function google(token:string,keys:import("jose").JWTVerifyGetKey=go
   });
   return payload;
 }
-type Key={credential:string;public_key:Buffer;counter:string};
 type Row={id:string;owner:string;matter:string;kind:Approved['kind'];revision:number;
   payload:{title:string;details:string;data:Approved['data']};expires:Date};
-type Session=Row & {pending?:{credential:string;public_key:string;counter:number};binding:string;failures:number;session_hash:string;subject:string;challenge:string};
+type Session=Row & {binding:string;failures:number;session_hash:string;subject:string};
 const outcomes={
   drive:'Drive access is ready. Open Client Documents to upload your files, then tell Teya when you’re done.',
   intro:'The introduction and private briefing with transcript are queued. Email delivery and access are still pending.'
@@ -46,7 +44,7 @@ export class WebApprovals {
   }
   private sign(...values:unknown[]){
     check(this.secret?.length>=32);
-    return createHmac('sha256',this.secret).update(JSON.stringify(['teya-web-v1',this.thread,...values])).digest('base64url');
+    return createHmac('sha256',this.secret).update(JSON.stringify(['teya-web-v2',this.thread,...values])).digest('base64url');
   }
   private pin(binding:string){
     return String(Buffer.from(this.sign('pin',binding),'base64url').readUInt32BE()%100000000).padStart(8,'0');
@@ -71,12 +69,11 @@ export class WebApprovals {
       const token=this.sign('link',binding);
       await q.query('INSERT INTO review_web(decision,token_hash,binding) VALUES($1,$2,$3) ON CONFLICT DO NOTHING',[r.id,hash(token),binding]);
       check((await q.query('SELECT 1 FROM review_web WHERE decision=$1 AND binding=$2 AND failures<5',[r.id,binding])).rowCount);
-      return {status:r.kind==='drive'?'google_connection_required':'web_approval_required',web_url:origin+'/approve#'+token,unlock_code:this.pin(binding),expires:r.expires,
-        instruction:'Pending. Send web_url alone once in this original direct iMessage. Send unlock_code separately in text. Never call approve_review_action for this link. Wait for the result.'};
+      return {status:r.kind==='drive'?'google_connection_required':'introduction_card',web_url:origin+'/approve#'+token,unlock_code:this.pin(binding),expires:r.expires,
+        instruction:'Send web_url alone in this direct iMessage. Send unlock_code separately for devices that need sign-in. Opening the introduction card sends nothing. Introduce us is final.'};
     });
   }
-  // Serialize against native approval, replacement and revision changes in that order of locks.
-  async submit(body:Record<string,unknown>){
+  async submit(body:Record<string,unknown>,device?:string,setDevice?:(token:string)=>void){
     const {token,step,session}=body;
     check(typeof token==='string'&&/^[\w-]{43}$/.test(token));
     const tokenHash=hash(token);
@@ -93,78 +90,61 @@ export class WebApprovals {
       check(r);
       const {binding,account,email}=await this.scope(q,r);
       check(binding===r.binding);
+      const show=async(subject:string)=>{
+        check(r.kind==='intro'&&r.payload.data.epoch===m.share_epoch);
+        // Reopening this exact card in a verified tab must not invalidate another
+        // tab. The decision row still expires and can only be claimed once.
+        const fresh=this.sign('intro-session',binding,subject);
+        await q.query('UPDATE review_web SET session_hash=$2,subject=$3 WHERE decision=$1',[r.id,hash(fresh),subject]);
+        return {page:{session:fresh,details:r.payload.details,email,expires:r.expires,transcript:r.payload.data.transcript}};
+      };
+      if(step==='open'){
+        if(r.kind==='intro'&&device){
+          const {rows:[known]}=await q.query(`SELECT a.subject FROM review_devices v JOIN review_accounts a USING(account)
+            WHERE v.token_hash=$1 AND v.account=$2 AND v.matter=$3 AND v.expires>clock_timestamp()`,[hash(device),account,m.id]);
+          if(known)return show(known.subject);
+        }
+        return {page:{locked:true}};
+      }
       if(step==='unlock'){
         if(typeof body.code!=='string'||!/^\d{8}$/.test(body.code)||!timingSafeEqual(Buffer.from(this.pin(binding)),Buffer.from(body.code))){
           await q.query('UPDATE review_web SET failures=failures+1 WHERE decision=$1',[r.id]);
           return {error:true};
         }
         const fresh=random(),nonce=random();
-        await q.query('UPDATE review_web SET session_hash=$2,challenge=$3,subject=NULL,pending=NULL WHERE decision=$1',[r.id,hash(fresh),nonce]);
+        // Pending Google challenges are separate from every verified tab.
+        await q.query('INSERT INTO review_signins(decision,session_hash,challenge) VALUES($1,$2,$3)',[r.id,hash(fresh),nonce]);
         return {page:{session:fresh,nonce,clientId,connect:r.kind==='drive'?r.payload.details:undefined}};
       }
-      check(typeof session==='string'&&hash(session)===r.session_hash);
-      const {rows:[key]}=await q.query<Key & {subject:string}>('SELECT * FROM review_keys WHERE account=$1 FOR UPDATE',[account]);
-      const proof={expectedOrigin:origin,expectedRPID:rpID,requireUserVerification:true};
-      const options=async(credential:string,seed:string)=>{
-        const choice=(value:string)=>generateAuthenticationOptions({rpID,userVerification:'required',
-          allowCredentials:[{id:credential}],challenge:Buffer.from(this.sign(binding,seed,value),'base64url')});
-        return {approve:await choice('approve'),decline:await choice('decline')};
-      };
-      const claim=async(approved:boolean)=>{
+      check(typeof session==='string');
+      const claim=async()=>{
         check((await q.query('UPDATE drive_decisions SET used=clock_timestamp() WHERE id=$1 AND used IS NULL AND expires>clock_timestamp()',[r.id])).rowCount);
-        await q.query("INSERT INTO drive_actions(action,decision,via,outcome) VALUES($1,$2,'web',$3)",
-          ['web:'+randomUUID(),r.id,approved?'claimed':'declined']);
+        await q.query("INSERT INTO drive_actions(action,decision,via,outcome) VALUES($1,$2,'web','claimed')",['web:'+randomUUID(),r.id]);
         await q.query('DELETE FROM review_web WHERE decision=$1',[r.id]);
         return {claimed:r};
       };
       if(step==='google'){
-        check(!r.subject&&claims?.email_verified===true&&claims.nonce===r.challenge&&address(claims.email)===email&&
+        check(claims?.email_verified===true&&typeof claims.nonce==='string'&&address(claims.email)===email&&
           typeof claims.sub==='string'&&claims.sub&&(!claims.azp||claims.azp===clientId));
+        check((await q.query('DELETE FROM review_signins WHERE decision=$1 AND session_hash=$2 AND challenge=$3',
+          [r.id,hash(session),claims.nonce])).rowCount);
         const subject=this.sign('google',claims.sub);
-        check(!key||key.subject===subject);
         check((await q.query(`INSERT INTO review_accounts(account,subject) VALUES($1,$2)
           ON CONFLICT(account) DO UPDATE SET subject=EXCLUDED.subject WHERE review_accounts.subject=EXCLUDED.subject`,[account,subject])).rowCount);
-        if(r.kind==='drive')return claim(true);
-        check(r.kind==='intro');
-        const fresh=random();
-        const register=key?undefined:await generateRegistrationOptions({rpID,rpName:'Teya',userName:email,
-          userID:Buffer.from(account,'base64url'),attestationType:'none',
-          authenticatorSelection:{residentKey:'preferred',userVerification:'required'}});
-        const seed=register?.challenge??random();
-        await q.query('UPDATE review_web SET session_hash=$2,subject=$3,challenge=$4 WHERE decision=$1',[r.id,hash(fresh),subject,seed]);
-        return {page:{session:fresh,transcript:r.payload.data.transcript,title:r.payload.title,details:r.payload.details,email,expires:r.expires,
-          register,choices:key?await options(key.credential,seed):undefined}};
+        const token=random();
+        await q.query('DELETE FROM review_devices WHERE expires<=now()');
+        await q.query(`INSERT INTO review_devices(token_hash,account,matter,expires)
+          VALUES($1,$2,$3,now()+interval '30 days')`,[hash(token),account,m.id]);
+        setDevice?.(token);
+        if(r.kind==='drive')return claim();
+        return show(subject);
       }
-      check(r.subject&&(!key||key.subject===r.subject));
-      if(step==='register'){
-        check(!key&&!r.pending);
-        const registration=await verifyRegistrationResponse({...proof,expectedChallenge:r.challenge,response:body.response as Parameters<typeof verifyRegistrationResponse>[0]['response']});
-        check(registration.verified&&registration.registrationInfo?.userVerified);
-        const {credential}=registration.registrationInfo;
-        const seed=random();
-        // Keep enrollment provisional until the new key proves possession on a decision.
-        await q.query('UPDATE review_web SET challenge=$2,pending=$3 WHERE decision=$1',
-          [r.id,seed,{credential:credential.id,public_key:Buffer.from(credential.publicKey).toString('base64url'),counter:credential.counter}]);
-        return {page:{choices:await options(credential.id,seed)}};
-      }
-      check(step==='approve'||step==='decline');
-      const pending=r.pending;
-      const credential=key??(pending&&{...pending,public_key:Buffer.from(pending.public_key,'base64url')});
-      check(credential&&(body.response as {id?:string})?.id===credential.credential);
-      const auth=await verifyAuthenticationResponse({...proof,
-        response:body.response as Parameters<typeof verifyAuthenticationResponse>[0]['response'],
-        expectedChallenge:this.sign(binding,r.challenge,step),
-        credential:{id:credential.credential,publicKey:new Uint8Array(credential.public_key),counter:Number(credential.counter)}});
-      check(auth.verified&&auth.authenticationInfo.userVerified&&auth.authenticationInfo.credentialID===credential.credential);
-      if(key)await q.query('UPDATE review_keys SET counter=$2 WHERE account=$1',[account,auth.authenticationInfo.newCounter]);
-      else await q.query('INSERT INTO review_keys(account,subject,credential,public_key,counter) VALUES($1,$2,$3,$4,$5)',
-        [account,r.subject,credential.credential,credential.public_key,auth.authenticationInfo.newCounter]);
-      return claim(step==='approve');
+      check(step==='introduce'&&r.kind==='intro'&&r.subject&&hash(session)===r.session_hash&&r.payload.data.epoch===m.share_epoch);
+      return claim();
     });
     check(!('error' in result));
     if(!('claimed' in result))return result.page;
     const r=result.claimed;
-    if(step==='decline')return this.receipt(r,'declined');
     return this.finish(r);
   }
   async finish(r:Row){
@@ -176,17 +156,17 @@ export class WebApprovals {
       // The action may have committed even if the response was lost.
     }
     const {rows:[action]}=await this.db.pool.query(`UPDATE drive_actions SET outcome=CASE WHEN outcome='claimed'
-      THEN 'unconfirmed' ELSE outcome END WHERE decision=$1 RETURNING outcome,via`,[r.id]);
-    return this.receipt(r,action.outcome,upload,action.via==='vault');
+      THEN 'unconfirmed' ELSE outcome END WHERE decision=$1 RETURNING outcome`,[r.id]);
+    return this.receipt(r,action.outcome,upload);
   }
-  private async receipt(r:Row,outcome:string,upload?:string,native=false){
-    const message=outcome==='declined'?'Declined. Nothing was changed.':outcome==='unconfirmed'?
+  private async receipt(r:Row,outcome:string,upload?:string){
+    const message=outcome==='unconfirmed'?
       'Request recorded. Completion is unconfirmed. Check status with Teya before trying again.':outcomes[r.kind];
     // Reserve durably before crossing the provider boundary. Never resend an ambiguous notice.
     const reserved=await this.db.pool.query("UPDATE drive_actions SET notice=$2 WHERE decision=$1 AND notice IS NULL",
-      [r.id,native?'returned':'sending']);
+      [r.id,'sending']);
     let notice='unknown';
-    if(reserved.rowCount&&!native){
+    if(reserved.rowCount){
       notice=await this.notify(r.owner,'Request for matter '+r.matter+' ('+r.kind+'). Reply once in this direct thread. '+message+
         (outcome==='completed'?' Call review_invitation without email for the connected Drive links.':' Never repeat the action.')).catch(()=>'unknown');
       await this.db.pool.query('UPDATE drive_actions SET notice=$2 WHERE decision=$1',[r.id,notice]);
@@ -194,6 +174,8 @@ export class WebApprovals {
     return {message,upload,notice:['queued','accepted_for_agent'].includes(notice),queued:outcome==='queued'};
   }
   async recover(){
+    await this.db.pool.query(`DELETE FROM review_web w USING drive_decisions d
+      WHERE w.decision=d.id AND d.expires<=now()`);
     const {rows}=await this.db.pool.query(`SELECT d.*,a.outcome FROM drive_actions a JOIN drive_decisions d ON d.id=a.decision
       WHERE d.used<now()-interval '10 minutes' AND a.outcome IS NOT NULL AND a.notice IS NULL LIMIT 10`);
     for(const row of rows){
@@ -222,7 +204,10 @@ export class WebApprovals {
       check(req.method==='POST'&&!url.search&&req.headers.origin===origin&&req.headers['content-type']==='application/json');
       const parts:Buffer[]=[];let size=0;
       for await(const part of req){size+=part.length;check(size<=32768);parts.push(part);}
-      const result=await this.submit(JSON.parse(Buffer.concat(parts).toString()));
+      const device=req.headers.cookie?.match(/(?:^|;\s*)__Host-teya-device=([\w-]{43})(?:;|$)/)?.[1];
+      let remember:string|undefined;
+      const result=await this.submit(JSON.parse(Buffer.concat(parts).toString()),device,token=>{remember=token;});
+      if(remember)res.setHeader('Set-Cookie','__Host-teya-device='+remember+'; Max-Age=2592000; Path=/; HttpOnly; Secure; SameSite=Strict');
       res.end(JSON.stringify(result));
     }catch{res.writeHead(403);res.end('{}');}
     return true;

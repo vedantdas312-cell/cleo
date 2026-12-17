@@ -46,7 +46,7 @@ test('reject ambiguous matter, asserted calls and stop overrides', {skip:!proces
   await assert.rejects(prefs(true));
   assert.equal((await db.create(owner,m.objective,'unique',true)).updates,false);
   await db.create(owner,'Other review','other',true);
-  await assert.rejects(review.tool(owner,'prepare_handoff',{matter_id:m.id,expected_revision:1},{channel}),/isolate/);
+  await assert.rejects(review.tool(owner,'show_review_card',{matter_id:m.id,topic:'lawyer',expected_revision:1},{channel}),/isolate/);
 });
 
 test('the signed triggering message starts the transcript even if later texts arrive before the tool', {skip:!process.env.INTAKE_TEST_DATABASE_URL},async t=>{

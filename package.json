@@ -27,8 +27,6 @@
   },
   "dependencies": {
     "@openai/agents": "0.21.0",
-    "@simplewebauthn/browser": "^13.3.0",
-    "@simplewebauthn/server": "^13.3.3",
     "@xmldom/xmldom": "^0.9.12",
     "diff": "^9.0.0",
     "html-to-text": "10.0.1",

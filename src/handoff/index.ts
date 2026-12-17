@@ -14,7 +14,7 @@ export const profile={id:'jesse-strauss',name:'Jesse Strauss',organization:'Your
 export const card={name:profile.name,organization:profile.organization,email:'jesse@yourfractionalgc.com',website:'https://www.yfgc.ai/',practice:'Business counsel for startups'};
 const jointSubject=(id:string)=>'Teya introduction · '+id.slice(0,8);
 const privateSubject=(id:string)=>'Private founder review · '+id.slice(0,8);
-const intro='Jesse, I’m introducing you to the founder copied here at their request. A separate private message will include the preliminary review and time-limited file access. Please ask the founder directly about their facts. For questions about my analysis or the transcript, reply privately to my separate briefing.';
+const intro='Jesse, I’m introducing you to the founder copied here at their request. A separate private message will include the preliminary review and access to the matter folder until the founder revokes it. Please ask the founder directly about their facts. For questions about my analysis or the transcript, reply privately to my separate briefing.';
 const schema=`
 CREATE TABLE IF NOT EXISTS cr_handoffs(
   id uuid PRIMARY KEY REFERENCES drive_grants ON DELETE CASCADE,
@@ -45,7 +45,7 @@ CREATE INDEX IF NOT EXISTS cr_handoff_matter ON cr_handoffs(matter);
 CREATE TABLE IF NOT EXISTS cr_received(
   message text PRIMARY KEY, access_id uuid NOT NULL REFERENCES cr_handoffs ON DELETE CASCADE
 );`;
-const active=`p.revoked IS NULL AND NOT p.removed AND p.expires>clock_timestamp() AND p.email='jesse@yourfractionalgc.com'`;
+const active=`p.revoked IS NULL AND NOT p.removed AND (p.expires IS NULL OR p.expires>clock_timestamp()) AND p.email='jesse@yourfractionalgc.com'`;
 const match=`FROM cr_handoffs h JOIN drive_grants p ON p.id=h.id JOIN cr_matters m ON m.id=h.matter`;
 
 export class Coordinator {
@@ -78,13 +78,13 @@ export class Coordinator {
       FROM cr_matters m JOIN intake_rooms r ON r.owner=m.owner AND r.matter=m.id::text
       JOIN cr_jobs j ON j.matter=m.id AND j.revision=m.revision AND j.kind='report' AND j.state='done'
       WHERE m.id=$1 AND m.owner=$2 AND m.sealed AND r.provisioned AND r.sync_due IS NOT NULL AND NOT r.sync_failed
-      AND NOT EXISTS(SELECT FROM drive_grants g WHERE g.room=r.id AND NOT g.removed AND (g.expires>now() OR g.revoked IS NOT NULL))`,[matter,owner]);
+      AND NOT EXISTS(SELECT FROM drive_grants g WHERE g.room=r.id AND NOT g.removed AND (g.expires IS NULL OR g.expires>now() OR g.revoked IS NOT NULL))`,[matter,owner]);
     if(!r?.brief||!address(r.email)||r.email===card.email||r.email===this.mail.inbox)return;
     const url=link(r.folder);
-    const privateText='For '+card.name+' only. Founder email '+r.email+'.\nSign in to Google Drive within 24 hours of approval.\n'+url+
-      '\n\nThe full matter text transcript is attached. For questions about the transcript or my preliminary analysis, reply privately to '+this.mail.inbox+' on this thread within the access window. Ask the founder directly for new facts.\n\n'+(r.brief.length<=4900?r.brief:r.brief.slice(0,4800)+'\n[Excerpt. See the complete counsel memorandum in the Drive folder.]');
-    const attachment=transcript?'\n\nAttachment for Jesse only · matter-transcript.txt\nFull iMessage text from the review request through this snapshot. Links, codes and long identifiers are masked. Later messages are excluded. Jesse may ask Teya about this material privately for 24 hours.\nPreview\n'+transcript.slice(0,600)+(transcript.length>600?'…':'')+'\nSHA-256 '+digest(transcript):'';
-    return {grant,room:r.room,email:r.email,revision:r.revision,privateText,details:'Share the entire Drive matter '+matter.slice(0,8)+' with Jesse Strauss ('+card.email+') as a viewer for 24 hours, including future uploads and all drafts. Downloaded copies cannot be recalled.\n\nFrom: '+this.mail.inbox+'\nTo: '+card.email+'\nCc: '+r.email+'\nSubject: '+jointSubject(grant)+'\n\n'+intro+'\n\nPrivate email to Jesse only\nTo: '+card.email+'\nSubject: '+privateSubject(grant)+'\n\n'+privateText+attachment};
+    const privateText='For '+card.name+' only. Founder email '+r.email+'.\nSign in to Google Drive. The founder can withdraw access at any time.\n'+url+
+      '\n\nThe full matter text transcript is attached. For questions about the transcript or my preliminary analysis, reply privately to '+this.mail.inbox+' on this thread while the founder grants access. Ask the founder directly for new facts.\n\n'+(r.brief.length<=4900?r.brief:r.brief.slice(0,4800)+'\n[Excerpt. See the complete counsel memorandum in the Drive folder.]');
+    const attachment=transcript?'\n\nAttachment for Jesse only · matter-transcript.txt\nFull iMessage text from the review request through this snapshot. Links, codes and long identifiers are masked. Later messages are excluded. Jesse may ask Teya about this material privately until you revoke access.\nPreview\n'+transcript.slice(0,600)+(transcript.length>600?'…':'')+'\nSHA-256 '+digest(transcript):'';
+    return {grant,room:r.room,email:r.email,revision:r.revision,privateText,details:'Share the entire Drive matter '+matter.slice(0,8)+' with Jesse Strauss ('+card.email+') as a viewer until you revoke access, including future uploads and all drafts. Downloaded copies cannot be recalled.\n\nFrom: '+this.mail.inbox+'\nTo: '+card.email+'\nCc: '+r.email+'\nSubject: '+jointSubject(grant)+'\n\n'+intro+'\n\nPrivate email to Jesse only\nTo: '+card.email+'\nSubject: '+privateSubject(grant)+'\n\n'+privateText+attachment};
   }
   async authorize(owner:string,matter:string,details:string,id:string,revision:number,transcript:string,epoch:unknown,decision?:string){
     return this.db.tx(async q=>{
@@ -92,7 +92,7 @@ export class Coordinator {
       ensure(revision===m.revision&&transcript&&m.share_epoch===epoch,409);
       const review=await this.preview(owner,matter,q,uuid(id),transcript);
       ensure(review&&review.details===details,409);
-      await q.query(`INSERT INTO drive_grants(id,room,email,expires) VALUES($1,$2,$3,now()+interval '24 hours')`,[id,review.room,card.email]);
+      await q.query(`INSERT INTO drive_grants(id,room,email,expires) VALUES($1,$2,$3,NULL)`,[id,review.room,card.email]);
       await q.query('INSERT INTO cr_handoffs(id,matter,revision,email,brief,transcript) VALUES($1,$2,$3,$4,$5,$6)',[id,matter,m.revision,review.email,review.privateText,transcript]);
       await this.queue(q,m,id,'intro');
       if(decision)await q.query("UPDATE drive_actions SET outcome='queued' WHERE decision=$1",[decision]);
@@ -115,7 +115,7 @@ export class Coordinator {
       await q.query("DELETE FROM drive_decisions WHERE matter=$1 AND kind='intro' AND used IS NULL",[matter]);
       return (await q.query(`UPDATE drive_grants p SET revoked=coalesce(revoked,now()) FROM cr_handoffs h
         WHERE h.id=p.id AND h.matter=$1 AND NOT p.removed AND p.email=$2
-        AND (p.expires>clock_timestamp() OR p.revoked IS NOT NULL) RETURNING p.id`,[matter,card.email])).rows;
+        AND ((p.expires IS NULL OR p.expires>clock_timestamp()) OR p.revoked IS NOT NULL) RETURNING p.id`,[matter,card.email])).rows;
     });
     let pending=false;
     for(const {id} of ids)try{await this.withdraw(id);}catch{pending=true;}
@@ -171,7 +171,9 @@ export class Coordinator {
         await vault.folder(r.shared_drive,r.folder);
         const permission=await vault.share(r.folder,card.email,'reader',r.expires);
         await q.query('UPDATE drive_grants SET permission=$2 WHERE id=$1',[l.access_id,permission]);
-        mail={to:card.email,cc:l.email,subject:jointSubject(l.access_id),text:intro};
+        // Respect the original wording and duration for previously queued introductions.
+        const text=l.expires===null?intro:intro.replace('access to the matter folder until the founder revokes it','time-limited file access');
+        mail={to:card.email,cc:l.email,subject:jointSubject(l.access_id),text};
       }else if(l.kind==='brief'){
         ensure(l.brief,409);
         mail={to:card.email,subject:privateSubject(l.access_id),text:l.brief,transcript:l.transcript};
@@ -193,7 +195,7 @@ export class Coordinator {
           if(!authentic(parent,card.email,this.mail.inbox)||parent.thread_id!==l.private_thread||parent.extracted_text!==l.question)
             throw new ProviderError('refused');
         }
-        if(l.kind!=='revocation'&&Date.now()>=Number(l.expires))throw new ProviderError('refused');
+        if(l.kind!=='revocation'&&l.expires!==null&&Date.now()>=Number(l.expires))throw new ProviderError('refused');
         const sent=await this.mail.send({...mail,label:'cleo-'+id});
         message=sent.message_id;thread=sent.thread_id;
         if(!mail.parent||thread===l.private_thread)state='accepted';

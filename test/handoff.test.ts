@@ -4,36 +4,45 @@ import {setup} from './handoff-fixture.ts';
 import {card} from '../src/handoff/index.ts';
 import {publishReview} from '../src/handoff/reports.ts';
 const opts={skip:!process.env.INTAKE_TEST_DATABASE_URL};
+import {WebApprovals} from '../src/review/web-approvals.ts';
+import {schema as intakeSchema} from '../src/intake/access.ts';
+import {schema as reviewSchema} from '../src/review/ledger.ts';
 import {Vault} from '../src/intake/storage.ts';
 import {randomUUID} from 'node:crypto';
 import type {TestContext} from 'node:test';
 const proof=()=>({channel:{channel:'imessage',isDirect:true},approval:{actionId:randomUUID(),decidedVia:'keiki_vault'}});
 
-async function ready(t:TestContext){
+async function ready(t:TestContext,expectedExpiry:Date|null=null){
   const f=await setup();
   t.after(f.close);
   const permissions:string[]=[];
   t.mock.method(Vault.prototype,'folder',async()=> 'folder');
-  t.mock.method(Vault.prototype,'share',async (folder:string,email:string,role:string,expires:Date)=>{
+  t.mock.method(Vault.prototype,'share',async (folder:string,email:string,role:string,expires:Date|null)=>{
     assert.equal(folder,'folder');assert.equal(role,'reader');assert.equal(email,card.email);
-    assert.ok(expires.getTime()>Date.now()&&expires.getTime()<=Date.now()+86401000);
+    assert.deepEqual(expires,expectedExpiry);
     permissions.push(email);
     return 'perm';
   });
   t.mock.method(Vault.prototype,'remove',async()=>permissions.pop());
   const {review,owner,m,h}=f;
-  const proposal=await review.tool(owner,'prepare_handoff',{matter_id:m.id,expected_revision:m.revision}) as any;
+  const proposal=await review.tool(owner,'show_review_card',{matter_id:m.id,topic:'lawyer',expected_revision:m.revision}) as any;
   const b=proposal.approval_input;
   const view=()=>h.view(owner,m.id);
-  const approve=()=>review.tool(owner,'approve_review_action',b,proof());
+  const web=new WebApprovals(f.db,f.env.INTAKE_SECRET,{agentId:'test',line:'test'},review['execute'].bind(review),async()=>'queued');
+  const link=await web.offer(m,b,{channel:proof().channel});
+  const token=new URL(link.web_url).hash.slice(1);
+  const unlock:any=await web.submit({token,step:'unlock',code:link.unlock_code});
+  web.verify=async()=>({nonce:unlock.nonce,email_verified:true,email:f.email,sub:'one'});
+  const page:any=await web.submit({token,step:'google',jwt:'test',session:unlock.session});
+  const approve=()=>web.submit({token,step:'introduce',session:page.session});
   return {...f,b,permissions,view,approve};
 }
 
-test('Face ID binds the exact review in direct iMessage, only private authenticated questions receive private replies',opts,async t=>{
+test('A single tap binds the exact review in direct iMessage, only private authenticated questions receive private replies',opts,async t=>{
   const {review,h,owner,m,b,permissions,view,drain,notices,inbound,check,sent,approve}=await ready(t);
   const run=(input:any,context:any)=>review.tool(owner,'approve_review_action',input,context);
-  assert.match(b.details,/24 hours/);
-  assert.deepEqual(await run(b,{...proof(),preflight:true}),{valid:true});
+  assert.match(b.details,/until you revoke/);
+  await assert.rejects(run(b,{...proof(),preflight:true}));
   for(const ctx of [{}, {...proof(),channel:{channel:'sms',isDirect:true}}, {...proof(),approval:{decidedVia:'chat',actionId:'fake'}}]){
     await assert.rejects(run({...b,approved:true},ctx));
   }
@@ -127,4 +136,40 @@ test('a fast lawyer response is retried until the parent message is acknowledged
   await pool.query("UPDATE cr_letters SET state='accepted' WHERE kind='brief'");
   await check();await check();
   assert.equal((await pool.query("SELECT FROM cr_letters WHERE kind='analysis'")).rowCount,1);
+});
+
+test('upgrade preserves queued timed access and its wording, then offers ongoing access only on a fresh card',opts,async t=>{
+  const expiry=new Date(Date.now()+3600000);
+  const {pool,approve,h,m,owner,view,sent,drain,review}=await ready(t,expiry);
+  await approve();
+  // Restore pre-upgrade constraints, already queued email and unused legacy cards.
+  await pool.query('UPDATE drive_grants SET expires=$1',[expiry]);
+  await pool.query(`
+    ALTER TABLE drive_grants ALTER COLUMN expires SET NOT NULL;
+    UPDATE cr_handoffs SET brief='Sign in to Google Drive within 24 hours of approval.';
+    ALTER TABLE review_web ADD COLUMN pending jsonb, ADD COLUMN challenge text;
+    CREATE TABLE review_keys(account text PRIMARY KEY,subject text,credential text,public_key bytea,counter bigint);
+    INSERT INTO review_keys VALUES('legacy','subject','credential','public',1);
+    ALTER TABLE cr_visual_cards ADD COLUMN request_state text;
+    INSERT INTO cr_visual_cards(id,matter,revision,ref,expires,request_state)
+      SELECT 'old',id,revision,'lawyer',now()+interval '10 minutes','pending' FROM cr_matters;
+    INSERT INTO drive_decisions(id,owner,matter,kind,revision,payload,expires)
+      SELECT gen_random_uuid(),owner,id,'intro',revision,'{}',now()+interval '10 minutes' FROM cr_matters;
+    INSERT INTO review_web(decision,token_hash,binding,pending)
+      SELECT id,'old-token','old-binding','{}' FROM drive_decisions WHERE used IS NULL;
+  `);
+  await pool.query(reviewSchema);
+  await pool.query(intakeSchema);
+  await h.migrate();
+  assert.deepEqual((await view()).current.expires,expiry);
+  await drain();
+  assert.equal(sent.length,2);
+  assert.match(sent[0].text,/time-limited file access/);
+  assert.match(sent[1].text,/within 24 hours/);
+  assert.equal((await h.revoke(owner,m.id)).drive,'removed');
+  await drain();
+  assert.equal(sent.length,3);
+  const proposal:any=await review.tool(owner,'show_review_card',{matter_id:m.id,topic:'lawyer',expected_revision:m.revision});
+  assert.match(proposal.approval_input.details,/until you revoke/);
+  assert.equal((await view()).current,undefined);
 });
