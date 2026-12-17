@@ -7,7 +7,9 @@ import loader from '@matbee/libreoffice-converter/wasm/loader';
 
 try {
   const wasmMemory = new WebAssembly.Memory({ initial: 16384, maximum: 16384, shared: true });
-  const wasmLoader = { createModule: options => loader.createModule({ ...options, wasmMemory }) };
+  // The converter initializes LibreOfficeKit itself. Starting the standalone
+  // main program as well races its initialization and can stall font loading.
+  const wasmLoader = { createModule: options => loader.createModule({ ...options, wasmMemory, noInitialRun: true }) };
   const writer = await createConverter({ wasmLoader, includeSystemFonts: false });
   const result = await writer.convert(readFileSync(process.argv[2]), { outputFormat: 'pdf' }, 'input.docx');
   const bytes = Buffer.from(result.data);
