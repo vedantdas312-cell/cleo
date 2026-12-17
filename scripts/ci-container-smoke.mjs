@@ -46,7 +46,7 @@ async function ready() {
   throw new Error('The local test container did not become healthy.');
 }
 const bodyFor = (phone='+15555550100') => JSON.stringify({
-  context: { phone, agentId:environment.KEIKI_AGENT_ID, channel: {channel:'imessage',provider:'blooio',gateway:environment.KEIKI_IMESSAGE_LINE,userId:phone,isDirect:true} },
+  context: { phone, agentId:environment.KEIKI_AGENT_ID, channel: {channel:'sms',gateway:environment.KEIKI_IMESSAGE_LINE,userId:phone,isDirect:true,messageId:'inbound'} },
   input: { draft: { title: 'CI synthetic draft', blocks: [{ kind: 'paragraph', text: 'Synthetic test text; no customer information.' }] } },
 });
 const body=bodyFor();

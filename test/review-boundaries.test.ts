@@ -97,6 +97,13 @@ test('verified channel identity scopes review tools and source references across
   assert.equal((await signed('/tools/list_review_skills',direct,identitySecret,once)).status,409);
   assert.equal((await signed('/tools/open_review',direct,identitySecret,once)).status,409);
   assert.equal((await signed('/tools/list_review_skills',direct,'incorrect')).status,401);
+  const worker={channel:'sms',isDirect:true,userId:ownerPhone,gateway:identity.line,messageId:'inbound'};
+  const viaWorker={input:{},context:{...direct.context,channel:worker}};
+  assert.equal((await signed('/tools/list_review_skills',viaWorker,'incorrect')).status,401);
+  assert.equal((await signed('/tools/list_review_skills',viaWorker)).status,200);
+  const opened=await signed('/tools/open_review',{...viaWorker,input:{objective:'Test worker',request_id:randomUUID()}});
+  assert.equal(opened.status,200);
+  assert.equal((await opened.json()).presentation.url,'https://test.invalid/cards/upload');
   const first=await db.create(owner,'First offer','a',false);
   const other=await db.create(owner,'Unrelated offer','b',false);
   const file=randomUUID(), page=randomUUID();
@@ -132,9 +139,10 @@ test('verified channel identity scopes review tools and source references across
     body:JSON.stringify({input:{...proposed.approval_input,approval:proof},context:{agentId:identity.agentId,
       phone:ownerPhone,channel:{provider:'photon',channel:'imessage',isDirect:true,userId:ownerPhone,teamId:identity.line},...extra}})});
   assert.equal((await approve({})).status,422);
-  assert.equal((await approve({preflight:true})).status,200);
+  assert.equal((await approve({channel:worker})).status,422);
+  assert.equal((await approve({channel:worker,preflight:true})).status,200);
   assert.equal((await db.owned(owner,first.id)).updates,false);
-  assert.equal((await approve({approval:proof})).status,200);
+  assert.equal((await approve({channel:worker,approval:proof})).status,200);
   assert.equal((await db.owned(owner,first.id)).updates,true);
   assert.equal((await approve({approval:proof})).status,422);
 });

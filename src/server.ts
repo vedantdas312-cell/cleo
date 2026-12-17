@@ -127,10 +127,18 @@ export function createApp(workflow: Workflow, skills = new LegalSkillLibrary(), 
         try { writeFileSync(join(tmpdir(), 'cleo-last-webhook-context.json'), diagnostic, { mode: 0o600 }); } catch { /* Denial is unchanged. */ }
         throw error;
       }
+      // Only after webhook authentication and sender verification. Keiki labels
+      // direct iMessage worker turns as sms on the pinned iMessage gateway.
+      // Keep plain SMS without that gateway out of voice, cards and approvals.
+      const source = body.context?.channel;
+      const context = identity && typeof source === 'object' && source?.channel === 'sms' &&
+        source.isDirect === true && source.gateway === identity.line
+        ? { ...body.context, channel: { ...source, channel: 'imessage' } }
+        : body.context;
       if (url.pathname === '/tools/render_voice_note') {
-        const channel = body.context?.channel;
+        const channel = context?.channel;
         if (!identity || !channel || typeof channel !== 'object' || channel.channel !== 'imessage' ||
-            channel.isDirect !== true || body.context.preflight)
+            channel.isDirect !== true || context.preflight)
           return json(403, { error: 'A verified direct iMessage is required.' });
         if (!voice) return json(503, { error: 'Voice is unavailable. Reply once in text.' });
         const owner = workflow.owner(body);
@@ -145,8 +153,8 @@ export function createApp(workflow: Workflow, skills = new LegalSkillLibrary(), 
         if (!review) return json(200,{status:'not_configured',instruction:'Private review is unavailable. Do not request confidential uploads in chat.'});
         if (!body.input || typeof body.input!=='object' || Array.isArray(body.input)) return json(400,{error:'Expected review input.'});
         const owner=workflow.owner(body),action=url.pathname.slice(7);
-        const result=await review.tool(owner,action,body.input,body.context);
-        return json(200,cards.attach(action,result,body.context?.channel,owner));
+        const result=await review.tool(owner,action,body.input,context);
+        return json(200,cards.attach(action,result,context?.channel,owner));
       }
       if (url.pathname === '/tools/remember_contract_context' || url.pathname === '/tools/recall_contract_context') {
         return json(200, await workflow.contractContext(body, url.pathname === '/tools/remember_contract_context'));

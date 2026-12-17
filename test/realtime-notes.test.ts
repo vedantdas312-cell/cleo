@@ -98,18 +98,27 @@ test('direct iMessage only, internal download and real audio encode and decode w
     method:'POST', headers:{'content-type':'application/json','x-orchid-api-key':key},
     body:JSON.stringify({input:{spoken},context:{agentId:identity.agentId,phone,channel,...context}}),
   });
+  const worker = {channel:'sms',gateway:identity.line,userId:phone,isDirect:true,messageId:'inbound'};
   assert.equal((await post({}, 'invalid')).status,401);
+  assert.equal((await post({channel:worker}, 'invalid')).status,401);
+  for (const patch of [
+    {channel:worker,preflight:true}, {channel:worker,internal:true}, {channel:worker,agentId:'wrong'},
+    ...[{gateway:'wrong'}, {gateway:undefined}, {teamId:'wrong'}, {provider:'unknown'}, {isDirect:false},
+      {userId:'+15555550101'}, {channel:'synthetic'}].map(fields => ({channel:{...worker,...fields}})),
+  ]) assert.ok([403,422].includes((await post(patch)).status));
   for (const patch of [{preflight:true},{internal:true},{agentId:'other'},{channel:{...channel,isDirect:false}},
     {channel:{...channel,channel:'sms'}},{channel:{...channel,teamId:'other'}}]) {
     assert.ok((await post(patch)).status >= 400);
   }
   assert.equal(scripts.length,0);
-  const reply = await post();
+  const other = '+15555550198';
+  assert.equal((await post({phone:other,channel:{...channel,userId:other}})).status,200);
+  const reply = await post({channel:worker});
   assert.equal(reply.status,200);
   const clip = await reply.json();
   assert.equal(clip.voice,true);
   assert.match(clip.instruction,/voice=true/);
-  assert.deepEqual(scripts,[spoken]);
+  assert.deepEqual(scripts,[spoken,spoken]);
   const path = new URL(clip.download_url).pathname;
   assert.match(path,/^\/speech\/[\w-]{32}\.m4a$/);
   assert.equal((await fetch(base+path+'x')).status,404);
@@ -119,4 +128,9 @@ test('direct iMessage only, internal download and real audio encode and decode w
   const decoded = execFileSync('ffmpeg',['-v','error','-xerror','-i','pipe:0','-f','s16le','pipe:1'],
     { input:Buffer.from(await result.arrayBuffer()) });
   assert.ok(decoded.length >= pcm.length && decoded.some(b=>b!==0));
+  // The legacy channel and the worker resolve to the same owner and rate limit.
+  const repeated = await post();
+  assert.equal(repeated.status,422);
+  assert.match((await repeated.json()).error, /busy/);
+  assert.equal(scripts.length,2);
 });
