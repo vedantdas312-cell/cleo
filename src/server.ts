@@ -1,3 +1,4 @@
+import { VoiceError, type VoiceNotes } from './speech/voice.ts';
 import { ReviewCards } from './review/cards.ts';
 import type { Review } from './review/index.ts';
 import { createHmac } from 'node:crypto';
@@ -22,7 +23,7 @@ async function readJson(request: IncomingMessage): Promise<{body: ToolRequest; r
   catch { throw new DocumentError('Send valid JSON.'); }
 }
 
-export function createApp(workflow: Workflow, skills = new LegalSkillLibrary(), review?: Review, identitySecret?:string) {
+export function createApp(workflow: Workflow, skills = new LegalSkillLibrary(), review?: Review, identitySecret?:string, voice?: VoiceNotes) {
   const identity=identitySecret&&workflow.config.keikiIdentity?{...workflow.config.keikiIdentity,secret:identitySecret}:undefined;
   // Keiki signs the body and timestamp, independent of the route. Consume a
   // signed delivery once across all tools on this process. Vault actions are
@@ -38,7 +39,7 @@ export function createApp(workflow: Workflow, skills = new LegalSkillLibrary(), 
     };
     try {
       const url = new URL(request.url ?? '/', workflow.config.publicUrl);
-      if (request.method === 'GET' && url.pathname === '/health') return json(200, { ok: true, service: 'cleo-redlines', revision: process.env.CLEO_BUILD_SHA ?? 'development' });
+      if (request.method === 'GET' && url.pathname === '/health') return json(200, { ok: true, service: 'cleo-redlines', revision: process.env.CLEO_BUILD_SHA ?? 'development', ...(voice && identity ? { realtimeVoice: true } : {}) });
       if (identity&&request.method==='POST'&&['/keiki/identity','/meeting/identity'].includes(url.pathname)){
         const {raw}=await readJson(request);
         let verified;
@@ -52,6 +53,14 @@ export function createApp(workflow: Workflow, skills = new LegalSkillLibrary(), 
         return json(200,{userId:verified.owner,role:'owner',scopes:['cleo:contracts'],ttlSeconds:0});
       }
       if (review && await review.handle(request,response,url)) return;
+      if ((request.method === 'GET' || request.method === 'HEAD') && url.pathname.startsWith('/speech/')) {
+        const bytes = voice?.get(url.pathname);
+        if (!bytes) return json(404, { error: 'Recording unavailable.' });
+        response.writeHead(200, { 'Content-Type': 'audio/mp4', 'Content-Length': bytes.length,
+          'Referrer-Policy': 'no-referrer', 'X-Robots-Tag': 'noindex' });
+        response.end(request.method === 'HEAD' ? undefined : bytes);
+        return;
+      }
       if (request.method==='GET' && url.pathname.startsWith('/cards/')) {
         const html=cards.get(url.pathname.slice(7));
         response.setHeader('Referrer-Policy','no-referrer');
@@ -75,7 +84,7 @@ export function createApp(workflow: Workflow, skills = new LegalSkillLibrary(), 
         const {body} = await readJson(request);
         return json(200,await workflow.desktopContext(url.pathname.slice('/desktop/'.length),body.input));
       }
-      if (request.method !== 'POST' || !reviewTools.has(url.pathname) && !['/tools/remember_contract_context', '/tools/recall_contract_context', '/tools/read_contract', '/tools/read_contract_page', '/tools/redline_contract', '/tools/create_legal_draft', '/tools/list_review_skills', '/tools/get_review_skill'].includes(url.pathname)) return json(404, { error: 'Not found.' });
+      if (request.method !== 'POST' || !reviewTools.has(url.pathname) && !['/tools/render_voice_note', '/tools/remember_contract_context', '/tools/recall_contract_context', '/tools/read_contract', '/tools/read_contract_page', '/tools/redline_contract', '/tools/create_legal_draft', '/tools/list_review_skills', '/tools/get_review_skill'].includes(url.pathname)) return json(404, { error: 'Not found.' });
       const supplied = request.headers['x-orchid-api-key'];
       const legacyAuthenticated = typeof supplied === 'string' && equalSecret(supplied, workflow.config.webhookKey);
       const signedCandidate = supplied === undefined && identity && typeof request.headers['x-keiki-signature'] === 'string' && typeof request.headers['x-keiki-timestamp'] === 'string';
@@ -114,6 +123,20 @@ export function createApp(workflow: Workflow, skills = new LegalSkillLibrary(), 
           phoneType: typeof phone, phoneLength: typeof phone === 'string' ? phone.length : 0 });
         try { writeFileSync(join(tmpdir(), 'cleo-last-webhook-context.json'), diagnostic, { mode: 0o600 }); } catch { /* Denial is unchanged. */ }
         throw error;
+      }
+      if (url.pathname === '/tools/render_voice_note') {
+        const channel = body.context?.channel;
+        if (!identity || !channel || typeof channel !== 'object' || channel.channel !== 'imessage' ||
+            channel.isDirect !== true || body.context.preflight)
+          return json(403, { error: 'A verified direct iMessage is required.' });
+        if (!voice) return json(503, { error: 'Voice is unavailable. Reply once in text.' });
+        const owner = workflow.owner(body);
+        const input = body.input as { spoken?: unknown } | undefined;
+        try { return json(200, await voice.render(input?.spoken, owner, workflow.config.publicUrl)); }
+        catch (error) {
+          if (error instanceof VoiceError) return json(422, { error: error.message });
+          return json(503, { error: 'Voice generation failed. Reply once in text.' });
+        }
       }
       if (reviewTools.has(url.pathname)) {
         if (!review) return json(200,{status:'not_configured',instruction:'Private review is unavailable. Do not request confidential uploads in chat.'});
