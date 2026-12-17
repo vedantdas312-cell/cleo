@@ -110,8 +110,8 @@ test('Keiki receives ordered voice preferences before delegation and retains saf
   assert.match(rules[1], /explicitly asks.*typed message.*attachment.*audio link.*privacy, approvals/);
   assert.match(rules[2], /only a current voice note identified by Keiki.*transcript alone.*forwarded recording.*never triggers/);
   assert.match(rules[3], /text for a typed message.*after audio/);
-  assert.match(routing, /Pass the chosen format.*worker.*text only/);
-  assert.doesNotMatch(routing, /explicit format request always wins|sends a voice note, delegate immediately/i);
+  assert.match(routing, /Pass the chosen format.*worker.*Only for a selected native voice reply.*no voice permission/);
+  assert.doesNotMatch(routing, /When asked for audio or a voice note|explicit format request always wins|sends a voice note, delegate immediately/i);
   assert.match(instructions, /never opts the client into future updates or approves an action/);
   assert.match(instructions, /Only for a selected native voice reply.*render_voice_note once/);
   assert.match(instructions, /figures, deadlines, document links.*separate text/);
