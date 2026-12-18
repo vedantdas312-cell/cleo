@@ -16,7 +16,7 @@ const line=(d:string,c:string)=>`<path class="trace" d="${d}" pathLength="1" str
 const arrow=(x:number,y:number,c:string)=>`<path d="M${x-6} ${y-5}l6 5-6 5" fill="none" stroke="${c}" stroke-width="2"/>`;
 const count=(n:number,fn:(i:number)=>string)=>Array.from({length:n},(_,i)=>fn(i)).join('');
 const teach=(copy:string)=>'<p class="teach">'+copy+'</p>';
-function switcher(id:string,first:string,last:string,body:string,after=false) {
+export function switcher(id:string,first:string,last:string,body:string,after=false) {
   return `<div class="experiment">
     <input type="radio" name="${id}" id="${id}A" class="choice start" ${after?'':'checked'}>
     <input type="radio" name="${id}" id="${id}B" class="choice end" ${after?'checked':''}>

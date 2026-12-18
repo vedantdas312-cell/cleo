@@ -1,6 +1,7 @@
 import { ExamplePages } from './review/example.ts';
 import { cardPolicy } from './review/card-layout.ts';
 import { VoiceError, type VoiceNotes } from './speech/voice.ts';
+import type { Narration } from './speech/narration.ts';
 import { ReviewCards, routeVisual } from './review/cards.ts';
 import type { Review } from './review/index.ts';
 import { createHmac } from 'node:crypto';
@@ -25,12 +26,12 @@ async function readJson(request: IncomingMessage): Promise<{body: ToolRequest; r
   catch { throw new DocumentError('Send valid JSON.'); }
 }
 
-export function createApp(workflow: Workflow, skills = new LegalSkillLibrary(), review?: Review, identitySecret?:string, voice?: VoiceNotes) {
+export function createApp(workflow: Workflow, skills = new LegalSkillLibrary(), review?: Review, identitySecret?:string, voice?: VoiceNotes, narration?: Narration) {
   const identity=identitySecret&&workflow.config.keikiIdentity?{...workflow.config.keikiIdentity,secret:identitySecret}:undefined;
   // Keiki signs the body and timestamp, independent of the route. Consume a
   // signed delivery once across all tools on this process. Private decisions are
   // also consumed durably in PostgreSQL, including across restarts.
-  const examples = new ExamplePages(new URL(workflow.config.publicUrl).origin);
+  const examples = new ExamplePages(new URL(workflow.config.publicUrl).origin,narration);
   const cards = new ReviewCards(workflow.config.publicUrl,workflow.config.downloadSecret);
   const deliveries = new Map<string,number>();
   const consumeDelivery=(signature:string)=>{

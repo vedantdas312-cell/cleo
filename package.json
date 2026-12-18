@@ -44,6 +44,9 @@
     "@types/pdfkit": "^0.17.7",
     "@types/pg": "^8.23.1",
     "@types/ws": "8.18.2",
+    "animejs": "4.5.0",
+    "d3-shape": "3.2.1",
+    "esbuild": "0.28.2",
     "typescript": "^7.0.2"
   },
   "workspaces": [

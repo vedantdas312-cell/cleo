@@ -60,8 +60,33 @@ export async function serve(request, env, load = fetch) {
     }
     return new Response(request.method==='HEAD'?null:result.body,{headers:out});
   }
+  // A separate capability namespace. Never forward cookies, user text, or
+  // review PINs here. Only the server can choose what the voice reads.
+  const instant = /^\/examples\/[A-Za-z0-9_-]{43}(\/narration)?$/.exec(pathname);
+  if (instant?.[1]) {
+    if (!post) return reject(405);
+    if (request.headers.get('Origin') !== site || request.headers.get('Content-Type') !== 'application/json') return reject(403);
+    const reader = request.body?.getReader();
+    if (!reader) return reject(400);
+    let body = '';
+    for (;;) {
+      const {done, value} = await reader.read();
+      if (done) break;
+      if (body.length + value.length > 32) { await reader.cancel(); return reject(413); }
+      body += String.fromCharCode(...value);
+    }
+    if (!/^\{"cue":[012]\}$/.test(body)) return reject(400);
+    const audio = await load(server + pathname, {
+      method:'POST', headers:{Origin:site,'Content-Type':'application/json'}, body,
+      redirect:'manual', cache:'no-store'
+    });
+    if (audio.status !== 200 || audio.headers.get('Content-Type') !== 'audio/wav')
+      return reject([404,410,429,503].includes(audio.status) ? audio.status : 502);
+    return new Response(audio.body, {headers:{...privacy, 'Content-Type':'audio/wav'}});
+  }
+  if (instant && post) return reject(405);
   const walk = /^\/walk\/[A-Za-z0-9_-]{43}$/.test(pathname);
-  if (!walk && !/^\/cards\/(lawyer|payment|upload|[A-Za-z0-9_-]{43})$/.test(pathname)) return reject();
+  if (!instant && !walk && !/^\/cards\/(lawyer|payment|upload|[A-Za-z0-9_-]{43})$/.test(pathname)) return reject();
   const headers = new Headers();
   // Never send Cloudflare cookies, credentials or identity headers upstream.
   if (walk) {
@@ -104,6 +129,7 @@ export async function serve(request, env, load = fetch) {
       method:post ? 'POST' : 'GET', headers, body, redirect:'manual', cache:'no-store'
     });
   }
+  if (instant && upstream.status === 410) return reject(410);
   const policy = upstream.headers.get('Content-Security-Policy');
   if ((!upstream.ok && ![403,410,503].includes(upstream.status)) || !policy || !upstream.headers.get('Content-Type')?.startsWith('text/html')) {
     return reject(upstream.status >= 400 ? upstream.status : 502);
@@ -115,7 +141,8 @@ export async function serve(request, env, load = fetch) {
   }
   // Only public, pre-rendered artwork. Never include a client, PIN, token or finding in metadata.
   const key = topic || 'review';
-  const meta = '<meta property="og:site_name" content="Teya"><meta property="og:title" content="'+titles[key]+
+  const title = instant ? 'Teya · Illustrative example' : titles[key];
+  const meta = '<meta property="og:site_name" content="Teya"><meta property="og:title" content="'+title+
     '"><meta property="og:image" content="'+site+'/'+key+'.png"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630">';
   let html = null;
   if (request.method !== 'HEAD') {

@@ -89,10 +89,24 @@ test('signed contextual example opens through Pages and survives replay',async()
       assert.equal((await legacyPost({...context,channel})).status,401);
     assert.equal((await legacyPost({...context,preflight:true})).status,401);
     assert.equal((await legacyPost({...context,internal:true})).status,401);
+    const instant = await signedPost(context,{title:'DO NOT FORWARD',question:'PRIVATE QUESTION',delivery:'web'});
+    assert.equal(instant.status,200);
+    const example = await instant.json();
+    assert.equal(example.access,'instant');
+    assert.match(example.web_url,/^https:\/\/pages\.teyalaw\.com\/examples\/[\w-]{43}$/);
+    assert.ok(!('unlock_code' in example));
+    const page = await serve(new Request(example.web_url),{},(url:string,init:RequestInit)=>fetch(base+new URL(url).pathname,init));
+    assert.equal(page.status,200);
+    const markup = await page.text();
+    assert.match(markup,/10%/);assert.match(markup,/8%/);
+    assert.doesNotMatch(markup,/DO NOT FORWARD|PRIVATE QUESTION|Open your walkthrough/);
     const response=await fetch(base+'/tools/show_context_example',{method:'POST',body,headers});
     assert.equal(response.status,200);
     assert.equal((await fetch(base+'/tools/show_context_example',{method:'POST',body,headers})).status,409,'signed replay');
-    const receipt=await response.json();
+    assert.equal((await response.json()).access,'instant');
+    // Free-form lessons remain private and must still pass the original PIN tests.
+    const protectedInput = {topic:'timing',dilution:undefined};
+    const receipt=await (await signedPost(context,protectedInput)).json();
     assert.match(receipt.web_url,/^https:\/\/pages\.teyalaw\.com\/walk\/[A-Za-z0-9_-]{43}$/);
     assert.match(receipt.unlock_code,/^\d{8}$/);
     assert.equal(receipt.presentation,undefined);
@@ -109,12 +123,12 @@ test('signed contextual example opens through Pages and survives replay',async()
     const cookie=unlocked.headers.get('set-cookie')!.split(';')[0];
     assert.match(cookie,/^__Host-teya-[0-9a-f]{20}=/);
     const html=await unlocked.text();
-    assert.match(html,/8%/);assert.match(html,/10%/);assert.match(html,/Issue shares/);
+    assert.match(html,/New shares dilute existing holders/);
     assert.match(html,/Illustrative example/);
     for(let i=0;i<5;i++)assert.equal((await open()).status,403);
     const reload=await serve(new Request(web_url,{headers:{Cookie:cookie}}),{},load);
-    assert.equal(reload.status,200);assert.match(await reload.text(),/8%/);
-    const secondBody=JSON.stringify({input,context:{...context,phone,userId:phone},});
+    assert.equal(reload.status,200);assert.match(await reload.text(),/New shares dilute existing holders/);
+    const secondBody=JSON.stringify({input:{...input,...protectedInput},context:{...context,phone,userId:phone},});
     const secondTime=String(Date.now()+1);
     const second=await fetch(base+'/tools/show_context_example',{method:'POST',body:secondBody,headers:{...headers,
       'x-keiki-timestamp':secondTime,'x-keiki-signature':'sha256='+createHmac('sha256',identity.secret).update(secondTime+'.'+secondBody).digest('hex')}});

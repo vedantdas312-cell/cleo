@@ -1,6 +1,9 @@
 import { randomBytes, randomInt, createHash, timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { screen } from './card-layout.ts';
+import { ownership } from './ownership.ts';
+import { InstantExamples } from './instant-examples.ts';
+import type { Narration } from '../speech/narration.ts';
 import { renderLesson, unlockPage } from './scene-view.ts';
 import type { Lesson, Scene } from './scene.ts';
 
@@ -17,29 +20,12 @@ export function exampleLesson(input:any):Lesson {
     !Array.isArray(input.steps)||input.steps.length<1||input.steps.length>3)throw Error('Invalid example.');
   const scenes:Scene[]=input.steps.map((s:any)=>({kind:'effect',text:line(s.outcome,400),caveat:line(s.assumption,300)}));
   if(input.dilution!==undefined){
-    const {holding,existing,added}=input.dilution;
-    if(![holding,existing,added].every(n=>Number.isSafeInteger(n)&&n>0&&n<=1_000_000_000)||holding>existing)
-      throw Error('Invalid share counts.');
-    // Round with integer arithmetic. Increase precision when the change would
-    // disappear or a positive holding would display as zero.
-    const ratio=(denominator:number,precision:number)=>{
-      const scale=10n**BigInt(precision), numerator=BigInt(holding)*100n*scale, divisor=BigInt(denominator);
-      const rounded=(numerator+divisor/2n)/divisor;
-      const whole=rounded/scale, fraction=(rounded%scale).toString().padStart(precision,'0').replace(/0+$/,'');
-      const value=whole.toLocaleString('en-US')+(fraction?'.'+fraction:'')+'%';
-      return {rounded, label:(rounded*divisor===numerator?'':'≈ ')+value};
-    };
-    let precision=2, before=ratio(existing,precision), after=ratio(existing+added,precision);
-    while((after.rounded===0n||before.rounded===after.rounded)&&precision<18){
-      precision++;before=ratio(existing,precision);after=ratio(existing+added,precision);
-    }
+    const {holding,existing,added,before,after}=ownership(input.dilution);
     scenes.unshift({kind:'calculation',
-      condition:(before.rounded===after.rounded
-        ? 'In this example, your ownership percentage decreases slightly. Both percentages round to '+before.label
-        : 'In this example, your ownership percentage changes from '+before.label+' to '+after.label)
-        +'. This assumes you receive no new shares and all shares have equal rights.',
-      issue:{existing,added},steps:['Before: '+holding+' / '+existing+' → '+before.label,
-      'After: '+holding+' / '+(existing+added)+' → '+after.label]});
+      condition:'In this example, your ownership percentage changes from '+before+' to '+after+
+        '. This assumes you receive no new shares and all shares have equal rights.',
+      issue:{existing,added},steps:['Before: '+holding+' / '+existing+' → '+before,
+      'After: '+holding+' / '+(existing+added)+' → '+after]});
   }
   scenes.push({kind:'question',question:line(input.question,300),action:line(input.next,300)});
   return {topic:input.topic,title:line(input.title,120),scenes};
@@ -47,10 +33,19 @@ export function exampleLesson(input:any):Lesson {
 export class ExamplePages {
   private entries=new Map<string,{lesson:Lesson;pin:Buffer;expires:number;failures:number;session?:Buffer}>();
   private origin:string;
-  constructor(origin:string){this.origin=origin;}
+  private instant: InstantExamples;
+  constructor(origin:string,narration?: Narration){
+    this.origin=origin;
+    this.instant=new InstantExamples(narration);
+  }
   issue(input:unknown,channel:any,now=Date.now()) {
     if(channel?.channel!=='imessage'||channel.isDirect!==true||!this.origin.startsWith('https://'))throw Error('Verified direct iMessage required.');
     const lesson=exampleLesson(input);
+    // Only the closed numeric template is eligible for a bearer link.
+    // Never pass the generated title, free-text steps or question to this route.
+    if(lesson.topic==='ownership' && input && typeof input==='object' && 'dilution' in input && input.dilution!==undefined){
+      return this.instant.issue(ownership(input.dilution as Parameters<typeof ownership>[0]), now);
+    }
     for(const [k,v] of this.entries)if(v.expires<=now)this.entries.delete(k);
     if(this.entries.size>=2000)throw Error('Example capacity reached.');
     const id=token(),pin=String(randomInt(10000000,100000000));
@@ -59,6 +54,7 @@ export class ExamplePages {
       instruction:'Front agent must use ordinary reply to send the exact web_url alone in the original direct conversation, then unlock_code in a separate private text, then a short explanation. Never use send_widget, a presentation or an app URL. This is hypothetical, not a document finding.'};
   }
   async handle(req:IncomingMessage,res:ServerResponse,url:URL) {
+    if(url.pathname.startsWith('/examples/'))return this.instant.handle(req,res,url);
     if(!url.pathname.startsWith('/walk/'))return false;
     const id=url.pathname.slice(6),entry=this.entries.get(id);
     if(!entry)return false;

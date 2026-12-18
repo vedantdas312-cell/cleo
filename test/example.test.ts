@@ -20,6 +20,7 @@ test('private links require direct channel and carry separate code',()=>{
   assert.throws(()=>pages.issue(sample,{channel:'sms',isDirect:true}));
   const result=pages.issue(sample,{channel:'imessage',isDirect:true});
   assert.match(result.web_url,/^https:\/\/pages\.teyalaw\.com\/walk\/[A-Za-z0-9_-]{43}$/);
+  assert.ok('unlock_code' in result);
   assert.match(result.unlock_code,/^\d{8}$/);
   assert.ok(!result.web_url.includes(result.unlock_code));
 });
@@ -53,7 +54,7 @@ test('interactive requests require a tool result before the front replies',async
   const prompt=await readFile(new URL('../config/cleo-instructions.md',import.meta.url),'utf8');
   const section=prompt.split('## Interactive explanation dispatch')[1].split('For every turn,')[0];
   for(const phrase of ['front must delegate via task','show_context_example before writing',
-    'actual web_url and unlock_code','Do not send an interim reply','short acknowledgment',
+    'actual web_url and, only if supplied, unlock_code','When access is instant', 'Do not send an interim reply','short acknowledgment',
     'If the tool fails','the front sends','do not claim a link was sent'])
     assert.ok(section.includes(phrase),phrase);
   const config=JSON.parse(await readFile(new URL('../config/cleo-skill-tools.json',import.meta.url),'utf8'));
