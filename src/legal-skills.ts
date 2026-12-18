@@ -48,7 +48,9 @@ function legalSkillRoute(query: string) {
   if (/\b(?:client scoping|client matter scope|scope (?:the )?client|scope (?:the )?request)\b/.test(words)) return 'teya-client-scope';
   if (/\b(?:convertible notes?|seed notes?|notes financing|cooley series seed notes?)\b/.test(words)) return 'cooley-series-seed-notes';
   if (/\b(?:series seed (?:preferred )?equity|seed equity|cooley series seed preferred|preferred stock financing)\b/.test(words)) return 'cooley-series-seed-equity';
-  if (/\b(?:stop analysis|when to stop|information sufficiency|depth calibration|stop investigating)\b/.test(words)) return 'urp-ip4-information-sufficiency-calibration';
+  if (/\b(?:gap analysis|information gap analysis|information gaps?)\b/.test(words)) return 'urp-sp2-information-gap-analysis';
+  if (/\bdepth calibration\b/.test(words)) return 'urp-mc12-depth-calibration';
+  if (/\b(?:stop analysis|when to stop|information sufficiency|stop investigating)\b/.test(words)) return 'urp-ip4-information-sufficiency-calibration';
   return null;
 }
 

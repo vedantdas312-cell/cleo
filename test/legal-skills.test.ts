@@ -32,7 +32,22 @@ test('search paginates and rejects unknown, excluded and path-like skill IDs', a
   assert.equal(first.skills.length, 20);
   assert.equal(first.next_offset, 20);
   const next = await library.list({ offset: first.next_offset });
+  assert.equal(next.skills.length, 20);
+  assert.equal(next.next_offset, 40);
+  assert.equal(next.total, first.total);
   assert.ok(!first.skills.some(s => next.skills.some(n => n.id === s.id)));
+  const seen = new Set([...first.skills, ...next.skills].map(s => s.id));
+  let offset: number | null = next.next_offset;
+  while (offset !== null) {
+    const page = await library.list({ offset });
+    assert.ok(page.skills.length <= 20);
+    for (const skill of page.skills) {
+      assert.ok(!seen.has(skill.id), `duplicate across pages: ${skill.id}`);
+      seen.add(skill.id);
+    }
+    offset = page.next_offset;
+  }
+  assert.equal(seen.size, first.total);
   assert.ok((await library.list({ query: 'GDPR' })).skills.some(s => s.id === 'grc-gdpr-compliance'));
   for (const id of ['../../.env', 'mike-opposing-counsel-attack', 'adeu-redlining', 'unknown-skill']) {
     await assert.rejects(library.get({ skill_id: id }), /skill_id|approved workflow/);

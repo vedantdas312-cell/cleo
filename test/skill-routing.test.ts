@@ -137,3 +137,16 @@ test('Tucuxi workflow excerpts load selectively by exact approved IDs', async ()
   const { skills } = await library.list({ query: 'when to stop investigating' });
   assert.equal(skills[0]?.id, 'urp-ip4-information-sufficiency-calibration');
 });
+
+test('URP reasoning queries prioritize the matching tier skill', async () => {
+  for (const [query, expected, excluded] of [
+    ['depth calibration', 'urp-mc12-depth-calibration', 'urp-ip4-information-sufficiency-calibration'],
+    ['gap analysis', 'urp-sp2-information-gap-analysis', 'urp-ip4-information-sufficiency-calibration'],
+    ['information gap analysis', 'urp-sp2-information-gap-analysis', 'urp-ip4-information-sufficiency-calibration'],
+    ['information sufficiency', 'urp-ip4-information-sufficiency-calibration', 'urp-mc12-depth-calibration'],
+  ]) {
+    const { skills } = await library.list({ query });
+    assert.equal(skills[0]?.id, expected, query);
+    assert.notEqual(skills[0]?.id, excluded, query);
+  }
+});
