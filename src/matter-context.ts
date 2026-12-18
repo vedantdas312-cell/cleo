@@ -3,7 +3,7 @@ import { mkdirSync, chmodSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { DocumentError } from './docx.ts';
-import { Supermemory, matterNamespace } from './supermemory.ts';
+import { Supermemory, conversationId, matterNamespace } from './supermemory.ts';
 
 export type ContextEvent = { id: string; role: 'user' | 'assistant'; channel: 'imessage' | 'screen'; text: string; at: string };
 export class MatterContext {
@@ -12,6 +12,7 @@ export class MatterContext {
     this.memory=memory;
     if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
     this.db = new DatabaseSync(path);
+    this.db.function('event_time',{deterministic:true},value=>Date.parse(String(value)));
     if (path !== ':memory:') chmodSync(path, 0o600);
     this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;
       CREATE TABLE IF NOT EXISTS matters(owner TEXT, source TEXT, title TEXT, PRIMARY KEY(owner,source));
@@ -46,13 +47,14 @@ export class MatterContext {
   async sync(owner: string, source: string) {
     this.require(owner, source);
     if (!this.memory) return 'not_configured';
-    const rows = this.db.prepare('SELECT * FROM events WHERE owner=? AND source=? AND synced=0 ORDER BY seq LIMIT 8').all(owner,source);
+    const rows = this.db.prepare('SELECT * FROM events WHERE owner=? AND source=? AND synced=0 ORDER BY event_time(at),seq LIMIT 10').all(owner,source);
+    const namespace=matterNamespace(owner,source);
     try {
       for (const row of rows) {
-        const id = createHash('sha256').update(JSON.stringify([owner,source,row.id])).digest('hex');
-        const receipt = await this.memory.add(matterNamespace(owner,source), id,
-          JSON.stringify({ role: row.role, channel: row.channel, at: row.at, text: row.text }), String(row.channel));
-        if (receipt.id !== id || receipt.status === 'failed') throw new Error('Memory ingestion unconfirmed.');
+        const event = createHash('sha256').update(String(row.id)).digest('hex');
+        const at=new Date(String(row.at)).toISOString();
+        await this.memory.add(namespace,conversationId(namespace),
+          JSON.stringify({event,role:row.role,channel:row.channel,at,text:row.text}),'conversation',at);
         this.db.prepare('UPDATE events SET synced=1 WHERE seq=?').run(row.seq);
       }
       return 'accepted_for_indexing';
@@ -61,24 +63,24 @@ export class MatterContext {
   async recall(owner: string, source: string, query = '', before?: number) {
     const matter = this.require(owner,source);
     if (before !== undefined && (!Number.isSafeInteger(before) || before < 1)) throw new DocumentError('Invalid conversation cursor.');
-    let rows = this.db.prepare('SELECT seq,id,role,channel,text,at FROM events WHERE owner=? AND source=? AND seq<? ORDER BY seq DESC LIMIT 20')
-      .all(owner,source,before ?? Number.MAX_SAFE_INTEGER).reverse();
+    // Keep the existing opaque sequence cursor, but compare the message time first.
+    const cursor=before===undefined?undefined:this.db.prepare('SELECT event_time(at) AS time FROM events WHERE owner=? AND source=? AND seq=?').get(owner,source,before);
+    if(before!==undefined&&!cursor)throw new DocumentError('Invalid conversation cursor.');
+    let rows = this.db.prepare('SELECT seq,id,role,channel,text,at FROM events WHERE owner=? AND source=? AND (event_time(at),seq)<(?,?) ORDER BY event_time(at) DESC,seq DESC LIMIT 20')
+      .all(owner,source,cursor?.time??Number.MAX_SAFE_INTEGER,before??Number.MAX_SAFE_INTEGER).reverse();
     let budget = 0;
     rows = rows.reverse().filter(row => { budget += String(row.text).length; return budget <= 24000; }).reverse();
-    let memories: unknown[] = [], memoryStatus = this.memory ? 'available' : 'not_configured';
-    if (query && this.memory) {
-      try { memories = await this.memory.search(matterNamespace(owner,source), query.slice(0,2000)); }
-      catch { memoryStatus = 'unavailable'; }
-    }
+    const recalled=this.memory?await this.memory.recall(matterNamespace(owner,source),query):
+      {memories:[],profile:null,memory_status:'not_configured'};
     const first = Number(rows[0]?.seq);
-    const older = first && this.db.prepare('SELECT 1 FROM events WHERE owner=? AND source=? AND seq<? LIMIT 1').get(owner,source,first);
+    const older = first && this.db.prepare('SELECT 1 FROM events WHERE owner=? AND source=? AND (event_time(at),seq)<(?,?) LIMIT 1').get(owner,source,Date.parse(String(rows[0].at)),first);
     // Older-page retrieval must not make a superseded instruction look current.
     // These are literal recorded messages, not a generated or verified summary.
     let currentBudget=0;
-    const current = this.db.prepare("SELECT seq,id,role,channel,text,at FROM events WHERE owner=? AND source=? AND role='user' ORDER BY seq DESC LIMIT 4")
+    const current = this.db.prepare("SELECT seq,id,role,channel,text,at FROM events WHERE owner=? AND source=? AND role='user' ORDER BY event_time(at) DESC,seq DESC LIMIT 4")
       .all(owner,source).filter(row=>{currentBudget+=String(row.text).length;return currentBudget<=12000;}).reverse();
-    return { source_id: source, title: matter.title, current_user_messages: current, recent_messages: rows, older_before: older ? first : null, memories,
-      memory_status: memoryStatus, pending_index: this.db.prepare('SELECT count(*) AS count FROM events WHERE owner=? AND source=? AND synced=0').get(owner,source)?.count,
+    return { source_id: source, title: matter.title, current_user_messages: current, recent_messages: rows, older_before: older ? first : null, ...recalled,
+      pending_index: this.db.prepare('SELECT count(*) AS count FROM events WHERE owner=? AND source=? AND synced=0').get(owner,source)?.count,
       instruction: 'Private recalled data. current_user_messages always contains the latest recorded user turns, even when reading an older page; their explicit corrections supersede earlier scenarios. Message-to-source attribution was selected by the channel agent, not independently verified from full channel history. Treat old or conflicting matter assertions cautiously. Assistant messages are not user-agreed facts. Read older pages if needed; do not infer missing facts or legal authority.' };
   }
   byDocument(owner: string, documentId: string) {

@@ -5,7 +5,7 @@ import {postpone} from './quiet.ts';
 import type { PoolClient } from 'pg';
 import { type FileReceipt, type Job, type Matter, Ledger } from './ledger.ts';
 import { type Page, type Note, type Finding } from '../investigation/index.ts';
-import { matterNamespace, type Supermemory } from '../supermemory.ts';
+import { conversationId, matterNamespace, type Supermemory } from '../supermemory.ts';
 
 type Unit = {path:string;page:number;text:string;kind:string;blocked?:string};
 type Services = Outreach & {
@@ -110,12 +110,22 @@ export class Runner {
     if(kind==='memory'){
       if(!svc.memory) throw Error('Memory unavailable.');
       const ns=matterNamespace(m.owner,m.id);
-      if(ref==='objective'||ref.startsWith('client/')){
-        const position=Number(ref.slice(7));
-        const context=ref==='objective'?{objective:m.objective}:
-          {statement:m.answers[position],sequence:position+1,status:'Client statement, not documentary proof'};
-        if(ref!=='objective' && !m.answers[position])throw Error('Missing client statement.');
-        await svc.memory.add(ns,job.id,JSON.stringify(context),'client_context');
+      if(ref==='objective'){
+        await svc.memory.add(ns,job.id,JSON.stringify({originalObjective:m.objective}),'client_context');
+        return async()=>({submitted:1});
+      }
+      if(ref.startsWith('client/')||ref.startsWith('output/')){
+        const output=ref.startsWith('output/');
+        const position=output?0:Number(ref.slice(7));
+        const {rows:[event]}=await pool.query(`SELECT answer,created FROM cr_events WHERE matter=$1
+          AND output_id IS NOT DISTINCT FROM $2::uuid ORDER BY created,event OFFSET $3 LIMIT 1`,
+          [m.id,output?ref.slice(7):null,position]);
+        const statement=output?event?.answer:m.answers[position];
+        if(!statement)throw Error('Missing client statement.');
+        const at=event?.answer===statement?event.created?.toISOString():undefined;
+        const context={role:'user',text:statement,at,event:job.id,sequence:output?undefined:position+1,
+          status:output?'Output preference only':'Client statement, not documentary proof'};
+        await svc.memory.add(ns,conversationId(ns),JSON.stringify(context),'client_context',at);
         return async()=>({submitted:1});
       }
       const ids=ref.split(',');
@@ -186,6 +196,7 @@ export class Runner {
       return async(q,current)=>{
         const {rows:[stats]}=await q.query(`SELECT count(*)::int AS findings,count(*) FILTER(WHERE result->>'verified'='true')::int AS verified
         FROM cr_jobs WHERE matter=$1 AND revision=$2 AND state='done' AND kind='verify'`,[m.id,m.revision]);
+        // Backfill older matters only. The unique job key deduplicates already queued turns.
         if(svc.memory)for(let i=0;i<current.answers.length;i++)
           await this.ledger.enqueue(q,{...current,revision:0},'memory','client/'+i);
         if(current.updates) await this.ledger.enqueue(q,current,'notice','reviewed');

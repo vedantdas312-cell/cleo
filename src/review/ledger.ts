@@ -68,6 +68,8 @@ CREATE TABLE IF NOT EXISTS cr_events (
  matter uuid NOT NULL REFERENCES cr_matters ON DELETE CASCADE, event text NOT NULL, answer text NOT NULL, created timestamptz DEFAULT now(),
  PRIMARY KEY(matter,event)
 );
+-- Non-null only for presentation requests. They never enter the factual answers array.
+ALTER TABLE cr_events ADD COLUMN IF NOT EXISTS output_id uuid;
 CREATE TABLE IF NOT EXISTS cr_receipts (
  matter uuid NOT NULL REFERENCES cr_matters ON DELETE CASCADE, file_id uuid NOT NULL REFERENCES cr_files ON DELETE CASCADE,
  drive_id text NOT NULL, metadata jsonb NOT NULL, created timestamptz DEFAULT now(), PRIMARY KEY(matter,drive_id)
@@ -76,7 +78,8 @@ CREATE TABLE IF NOT EXISTS cr_receipts (
 
 export class Ledger {
   pool: Pool;
-  constructor(pool:Pool) { this.pool=pool; }
+  memoryEnabled:boolean;
+  constructor(pool:Pool,memoryEnabled=false) { this.pool=pool;this.memoryEnabled=memoryEnabled; }
   async tx<T>(fn:(q:PoolClient)=>Promise<T>) {
     const q=await this.pool.connect();
     try { await q.query('BEGIN'); const r=await fn(q); await q.query('COMMIT'); return r; }
@@ -99,7 +102,7 @@ export class Ledger {
     return rows[0];
   }
   async enqueue(q:PoolClient,m:Matter,kind:string,ref:string) {
-    await q.query('INSERT INTO cr_jobs(id,matter,revision,kind,ref) VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING',
+    await q.query('INSERT INTO cr_jobs(id,matter,revision,kind,ref,created) VALUES($1,$2,$3,$4,$5,clock_timestamp()) ON CONFLICT DO NOTHING',
       [randomUUID(),m.id,m.revision,kind,ref]);
   }
   async setUpdates(owner:string,id:string,enabled:unknown,voiceNotes?:unknown,callOnce?:unknown,quiet?:unknown,revision?:number,epoch?:unknown) {
@@ -191,17 +194,22 @@ export class Ledger {
       return retried.rowCount??0;
     });
   }
-  async finish(owner:string,id:string,answer?:string,event?:string,db?:PoolClient) {
+  async finish(owner:string,id:string,answer?:string,event?:string,db?:PoolClient,outputOnly=false) {
     const seal=async(q:PoolClient)=>{
       const m=await this.owned(owner,id,q,true);
       if (answer!==undefined) {
-        if (!event || !answer.trim() || answer.length>2500 || m.answers.length>=100) throw new DocumentError('Invalid clarification.');
-        const added=await q.query('INSERT INTO cr_events(matter,event,answer) VALUES($1,$2,$3) ON CONFLICT DO NOTHING',[id,event,answer]);
+        if (!event || !answer.trim() || answer.length>2500) throw new DocumentError('Invalid clarification.');
+        if(outputOnly&&!this.memoryEnabled)throw new DocumentError('Supermemory is not configured. Preference not saved.');
+        const outputId=outputOnly?randomUUID():null;
+        const added=await q.query('INSERT INTO cr_events(matter,event,answer,output_id,created) VALUES($1,$2,$3,$4,clock_timestamp()) ON CONFLICT DO NOTHING',[id,event,answer,outputId]);
         if (!added.rowCount) {
-          const prior=await q.query('SELECT answer FROM cr_events WHERE matter=$1 AND event=$2',[id,event]);
-          if (prior.rows[0]?.answer!==answer) throw new DocumentError('Clarification ID already in use.');
+          const prior=await q.query('SELECT answer,output_id FROM cr_events WHERE matter=$1 AND event=$2',[id,event]);
+          if (prior.rows[0]?.answer!==answer || !!prior.rows[0].output_id!==outputOnly) throw new DocumentError('Clarification ID already in use.');
           return;
         }
+        if(this.memoryEnabled)await this.enqueue(q,{...m,revision:0},'memory',outputId?'output/'+outputId:'client/'+m.answers.length);
+        if(outputOnly)return;
+        if(m.answers.length>=100)throw new DocumentError('Invalid clarification.');
         m.answers.push(answer);
         await this.advance(q,m);
       } else if (!m.sealed) {

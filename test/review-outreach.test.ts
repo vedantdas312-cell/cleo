@@ -14,7 +14,7 @@ test('private source indexing uses document chunks and keeps client statements s
   const memory=new Supermemory('mock',async(url,options)=>{
     assert.equal(url,'https://api.supermemory.ai/ns/'+ns+'/document');
     posted.push(JSON.parse(String(options?.body)));
-    return Response.json({status:'queued'});
+    return Response.json({id:posted.at(-1)!.id,status:'queued'});
   });
   await memory.add(ns,'group','source pages','evidence');
   await memory.add(ns,'group','source pages','evidence');

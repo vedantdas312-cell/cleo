@@ -8,8 +8,56 @@ import { Dispatch } from '../src/review/dispatch.ts';
 import { Runner } from '../src/review/runner.ts';
 import type { Finding } from '../src/investigation/index.ts';
 import { Review } from '../src/review/index.ts';
+import { Supermemory } from '../src/supermemory.ts';
 
 const database=process.env.INTAKE_TEST_DATABASE_URL;
+test('Drive context is available before a report, without restarting analysis for style changes',{skip:!database},async t=>{
+  const ns='context_'+randomUUID().replaceAll('-','');
+  const root=new Pool({connectionString:database});
+  await root.query('CREATE SCHEMA '+ns);
+  const pool=new Pool({connectionString:database,options:'-c search_path='+ns});
+  t.after(async()=>{await pool.end();await root.query('DROP SCHEMA '+ns+' CASCADE');await root.end();});
+  await pool.query(intakeSchema);await pool.query(schema);
+  const db=new Ledger(pool,true);
+  const m=await db.create('owner','Compare the worksheets','start',false);
+  const sent:any[]=[];
+  const memory=new Supermemory('test',async(url,options)=>{
+    if(String(url).endsWith('/profile'))return Response.json({profile:{static:[],dynamic:[],buckets:{preferences:[{memory:'Use two bullets'}]}}});
+    const body=JSON.parse(String(options?.body));sent.push(body);
+    return Response.json({id:body.id,status:'queued'});
+  });
+  const review=Object.assign(Object.create(Review.prototype),{db,memory}) as Review;
+  const style={matter_id:m.id,answer:'Use two bullets',request_id:'1',output_only:true};
+  await review.tool('owner','review_answer',style);
+  await review.tool('owner','review_answer',style);
+  assert.equal((await db.owned('owner',m.id)).revision,m.revision);
+  await assert.rejects(review.tool('owner','review_answer',{...style,output_only:false}),/already in use/);
+  await review.tool('owner','review_answer',{matter_id:m.id,answer:'No adoption yet',request_id:'2'});
+  assert.deepEqual((await db.owned('owner',m.id)).answers,['No adoption yet']);
+  const recall={matter_id:m.id,recall_context:true};
+  await assert.rejects(review.tool('other','review_evidence',recall));
+  const result=await review.tool('owner','review_evidence',recall) as any;
+  assert.deepEqual(result.recent_client_messages.map((r:any)=>r.text),['Use two bullets','No adoption yet']);
+  assert.deepEqual(result.profile.preferences,['Use two bullets']);
+  assert.equal((await pool.query("SELECT FROM cr_jobs WHERE kind='memory'")).rowCount,2);
+  const unexpected=()=>{throw Error('Only memory jobs should run');};
+  const runner=new Runner(db,{memory,review:unexpected,analyze:unexpected,extract:unexpected,notify:unexpected,verify:unexpected});
+  const callbacks:Array<{id:string;lease:string}>=[];
+  const dispatch=new Dispatch(pool,runner,{TRIGGER_SECRET_KEY:'mock',CLEO_TASK_SECRET:'s'.repeat(32)},async(_,init)=>{
+    callbacks.push(JSON.parse(String(init?.body)).payload);
+    return Response.json({id:'scheduled'});
+  });
+  for(let i=0;i<2;i++){
+    await dispatch.tick();
+    assert.equal(callbacks.length,1);
+    const job=callbacks.shift()!;
+    await runner.run(job.id,job.lease);
+  }
+  assert.deepEqual(sent.map(b=>JSON.parse(b.content).text),['Use two bullets','No adoption yet']);
+  assert.equal(sent.length,2);assert.equal(sent[0].id,sent[1].id);
+  assert.ok(sent.every(b=>b.taskType==='memory'&&b.date));
+  assert.equal((await pool.query("SELECT FROM cr_jobs WHERE state<>'done'")).rowCount,0);
+});
 test('private review, replay, worker recovery, late amendment, verification and memory', {skip:!database},async t=>{
   const ns='review_'+randomUUID().replaceAll('-','');
   const root=new Pool({connectionString:database});
