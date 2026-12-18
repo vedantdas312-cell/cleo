@@ -37,13 +37,18 @@ export class History {
     requireHistory((await this.list('connections','connections')).filter(c=>c.id===id&&c.channel==='imessage').length===1);
     return id;
   }
-  async messages(owner:string):Promise<Message[]>{
+  // Verify a known direct conversation without reading any messages.
+  async destination(owner:string){
     const sender=await this.resolve(owner);
     requireHistory(sender&&/^\+[1-9]\d{7,14}$/.test(sender));
     const connection=await this.connection();
     const id='dest_'+encode(connection+'\n'+sender);
     const destinations=await this.list('connections/'+connection+'/destinations','destinations');
     requireHistory(destinations.filter(d=>d.id===id&&d.conversationId===id&&d.placement==='conversation').length===1);
+    return id;
+  }
+  async messages(owner:string):Promise<Message[]>{
+    const id=await this.destination(owner);
     const messages:Message[]=await this.list('conversations/'+id+'/messages','messages');
     requireHistory(messages.length&&messages.every(m=>typeof m.id==='string'&&m.id&&Number.isFinite(Date.parse(m.createdAt))&&
       ['inbound','outbound'].includes(m.direction))&&new Set(messages.map(m=>m.id)).size===messages.length);
