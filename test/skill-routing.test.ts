@@ -101,3 +101,86 @@ test('folded descriptions fail closed when source bytes no longer match their ma
   await writeFile(path, tampered);
   await assert.rejects(localLibrary.list({ query: draftId }), /Skill content changed/);
 });
+
+test('natural-language financing and client-scope searches prioritize the correct catalog IDs', async () => {
+  for (const [query, expected] of [
+    ['convertible note', 'cooley-series-seed-notes'],
+    ['cooley series seed notes', 'cooley-series-seed-notes'],
+    ['series seed preferred equity', 'cooley-series-seed-equity'],
+    ['seed-notes', 'cooley-series-seed-notes'],
+    ['client scoping', 'teya-client-scope'],
+  ]) {
+    const { skills } = await library.list({ query });
+    assert.equal(skills[0]?.id, expected, query);
+  }
+  assert.notEqual((await library.list({ query: 'convertible note' })).skills[0]?.id, 'cooley-series-seed-equity');
+  assert.notEqual((await library.list({ query: 'series seed preferred equity' })).skills[0]?.id, 'cooley-series-seed-notes');
+  assert.notEqual((await library.list({ query: 'client scoping' })).skills[0]?.id, 'cooley-series-seed-equity');
+  const cooleyResults = (await library.list({ query: 'Cooley' })).skills.map(skill => skill.id);
+  assert.ok(cooleyResults.includes('cooley-series-seed-notes'));
+  assert.ok(cooleyResults.includes('cooley-series-seed-equity'));
+});
+
+test('Tucuxi workflow excerpts load selectively by exact approved IDs', async () => {
+  const license = await readFile(join(library.root, 'skills/legal/vendor/tucuxi/public-reasoning-mapper/LICENSE'), 'utf8');
+  const notice = await readFile(join(library.root, 'skills/legal/vendor/tucuxi/public-reasoning-mapper/NOTICE.txt'), 'utf8');
+  assert.match(license, /Apache License[\s\S]*Version 2\.0/);
+  assert.match(notice, /Copyright \(C\) 2026 Tucuxi, Inc\./);
+  for (const id of [
+    'urp-mc12-depth-calibration',
+    'urp-ip4-information-sufficiency-calibration',
+    'urp-sp2-information-gap-analysis',
+  ]) {
+    const skill = await library.get({ skill_id: id });
+    assert.equal(skill.id, id);
+    assert.equal(skill.license, 'Apache-2.0');
+    assert.equal(skill.source.revision, 'af13186164e7211bb199c708b26778d22bab8c45');
+    assert.equal(skill.references.length, 1);
+    assert.ok(skill.references[0].content.includes('Tucuxi, Inc.'));
+  }
+  const { skills } = await library.list({ query: 'when to stop investigating' });
+  assert.equal(skills[0]?.id, 'urp-ip4-information-sufficiency-calibration');
+});
+
+test('URP reasoning queries prioritize the matching tier skill', async () => {
+  for (const [query, expected, excluded] of [
+    ['depth calibration', 'urp-mc12-depth-calibration', 'urp-ip4-information-sufficiency-calibration'],
+    ['gap analysis', 'urp-sp2-information-gap-analysis', 'urp-ip4-information-sufficiency-calibration'],
+    ['information gap analysis', 'urp-sp2-information-gap-analysis', 'urp-ip4-information-sufficiency-calibration'],
+    ['information sufficiency', 'urp-ip4-information-sufficiency-calibration', 'urp-mc12-depth-calibration'],
+  ]) {
+    const { skills } = await library.list({ query });
+    assert.equal(skills[0]?.id, expected, query);
+    assert.notEqual(skills[0]?.id, excluded, query);
+  }
+});
+
+test('domain-specific gap queries preserve domain routing over the generic URP workflow', async () => {
+  for (const [query, expected] of [
+    ['DORA gap analysis', 'grc-dora'],
+    ['regulatory policy gap analysis', 'anthropic-regulatory-policy-diff'],
+    ['GDPR gap analysis', 'grc-gdpr-compliance'],
+  ]) {
+    const { skills } = await library.list({ query });
+    assert.equal(skills[0]?.id, expected, query);
+    assert.notEqual(skills[0]?.id, 'urp-sp2-information-gap-analysis', query);
+  }
+});
+
+test('bare and unambiguously information or evidence gap analyses route to SP2', async () => {
+  for (const query of ['gap analysis', 'gap analysis?', '  gap analysis  ', 'information gap analysis', 'evidence gap analysis']) {
+    const { skills } = await library.list({ query });
+    assert.equal(skills[0]?.id, 'urp-sp2-information-gap-analysis', query);
+  }
+});
+
+test('Cooley financing boosts require convertible or Series Seed context', async () => {
+  for (const [query, cooleyId] of [
+    ['asset-backed notes financing', 'cooley-series-seed-notes'],
+    ['asset-backed notes financing', 'cooley-series-seed-equity'],
+    ['Series A preferred stock financing', 'cooley-series-seed-equity'],
+    ['Series A preferred stock financing', 'cooley-series-seed-notes'],
+  ]) {
+    assert.notEqual((await library.list({ query })).skills[0]?.id, cooleyId, query);
+  }
+});
