@@ -69,3 +69,16 @@ test('interactive requests require a tool result before the front replies',async
   assert.match(section,/Never call send_widget/);
   assert.match(description,/never send_widget/);
 });
+
+test('unlock form uses origin-only referrers without changing lesson pages',async()=>{
+  const {unlockPage,renderLesson}=await import('../src/review/scene-view.ts');
+  for(const wrong of [false,true]){
+    const html=unlockPage(wrong);
+    assert.match(html,/<head><meta name="referrer" content="strict-origin">/);
+    assert.match(html,/<form method="post"/);
+  }
+  const lesson=exampleLesson({topic:'timing',title:'Example',steps:[{outcome:'Delay.',assumption:'No extension.'}],
+    question:'Any extension?',next:'Check terms.'});
+  assert.doesNotMatch(renderLesson(lesson,true),/name="referrer"/);
+  assert.doesNotMatch(renderLesson(lesson),/name="referrer"/);
+});

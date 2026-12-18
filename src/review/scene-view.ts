@@ -108,5 +108,8 @@ export function unlockPage(wrong=false) {
     ${wrong?'<p role="alert">That code didn’t match. Check the latest message.</p>':''}
     <form method="post" class="unlock"><label for="pin">8-digit code</label>
       <input id="pin" type="text" name="pin" inputmode="numeric" pattern="[0-9]{8}" maxlength="8" autocomplete="one-time-code" required>
-      <button class="primary">Open walkthrough</button></form>`,styles);
+      <button class="primary">Open walkthrough</button></form>`,styles)
+    // The form needs a non-null Origin on navigation POST. Send only the
+    // origin as referrer, never the private walkthrough path or code.
+    .replace('<head>','<head><meta name="referrer" content="strict-origin">');
 }
