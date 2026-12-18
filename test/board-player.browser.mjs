@@ -35,7 +35,7 @@ stroke emphasis pts=139,194;164,192;204,191;220,193 color=gold`);
 async function open(t,board,blocked=false,preview=false,reduced=false){
   const browser=await chromium.launch({executablePath:process.env.CHROME_BIN,args:['--autoplay-policy='+(blocked?'document-user-activation-required':'no-user-gesture-required')]});
   t.after(()=>browser.close());
-  const page=await browser.newPage({viewport:{width:390,height:844},serviceWorkers:'block',reducedMotion:reduced?'reduce':'no-preference'});
+  const page=await browser.newPage({hasTouch:true,viewport:{width:390,height:844},serviceWorkers:'block',reducedMotion:reduced?'reduce':'no-preference'});
   page.setDefaultTimeout(16000);
   const errors=[],posts=[];
   page.on('pageerror',e=>errors.push(e.message));
@@ -86,16 +86,43 @@ test('opens blank, draws to the audio clock, pauses and replays without another 
   await page.getByText('Explanation complete.',{exact:true}).waitFor();
   assert.deepEqual(posts,[0,1,2,3]);
 });
-test('blocked voice draws a branching explanation from a different script without requests',async t=>{
+test('blocked autoplay keeps the board blank until a tap outside the prompt',async t=>{
   const {page,posts}=await open(t,condition,true);
-  await page.getByText('Unmute Teya (AI voice)',{exact:true}).waitFor();
-  await page.waitForFunction(()=>document.querySelector('[data-board-id="emphasis"] path')?.getTotalLength()>77,null,{timeout:30000});
+  await page.getByRole('button',{name:'Tap anywhere to start'}).waitFor();
+  await page.click('summary');
+  await page.click('summary');
+  await page.evaluate(()=>document.querySelector('[data-start]').click());
+  assert.equal(await page.locator('svg.chalk g').count(),0);
+  assert.equal(await page.locator('[data-caption]').textContent(),'');
+  assert.equal(await page.locator('.controls').isVisible(),false);
   assert.deepEqual(posts,[]);
+  await page.click('.terms');
+  await page.getByText('Step 1 of 5',{exact:true}).waitFor();
+  assert.equal(await page.locator('[data-start]').isVisible(),false);
+  assert.equal(posts[0],0);
+  await page.waitForFunction(()=>document.querySelector('[data-board-id="emphasis"] path')?.getTotalLength()>77,null,{timeout:30000});
+  assert.deepEqual(posts,[0,1,2,3,4]);
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),390);
   if(process.env.BOARD_CAPTURE)await page.screenshot({path:process.env.BOARD_CAPTURE+'/approval.png',fullPage:true});
-  await page.click('[data-voice]');
-  await page.getByText('Step 1 of 5',{exact:true}).waitFor();
-  assert.equal(posts[0],0);
+});
+test('a touchscreen tap on the blank board starts speech and drawing together',async t=>{
+  const {page,posts}=await open(t,data,true);
+  const prompt=page.locator('[data-start]');
+  await prompt.waitFor();
+  assert.deepEqual(posts,[]);
+  assert.equal(await page.locator('svg.chalk g').count(),0);
+  await prompt.tap({position:{x:24,y:30}});
+  await page.getByText('Step 1 of 4',{exact:true}).waitFor();
+  await page.locator('svg.chalk g').first().waitFor();
+  assert.equal(posts.filter(n=>n===0).length,1);
+});
+test('keyboard activation starts a blocked board once',async t=>{
+  const {page,posts}=await open(t,data,true);
+  const start=page.getByRole('button',{name:'Tap anywhere to start'});
+  await start.waitFor();
+  await start.press('Enter');
+  await page.getByText('Step 1 of 4',{exact:true}).waitFor();
+  assert.equal(posts.filter(n=>n===0).length,1);
 });
 test('a link preview never starts drawing or speech',async t=>{
   const {page,posts}=await open(t,data,false,true);
