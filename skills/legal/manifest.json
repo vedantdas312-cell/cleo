@@ -4112,6 +4112,24 @@
           "bytes": 1274
         }
       ]
+    },
+    {
+      "id": "teya-client-scope",
+      "name": "Client matter scope and reasoning",
+      "description": "Scope a client request against verified matter evidence, distinguish agreed from proposed terms, identify gaps and ask one targeted material question. Use when intake is incomplete, evidence conflicts, or the client asks what can be concluded or drafted from current records.",
+      "jurisdiction": "Confirm for each matter",
+      "language": "English",
+      "license": "MIT",
+      "sourceRepository": "vedantdas312-cell/cleo",
+      "sourceRevision": null,
+      "sourcePath": "skills/legal/cleo/teya-client-scope/SKILL.md",
+      "author": "Cleo (original workflow; concepts informed by attributed public sources)",
+      "path": "skills/legal/cleo/teya-client-scope/SKILL.md",
+      "supportingFiles": [],
+      "requiresUserTemplate": false,
+      "status": "available",
+      "legalAccuracy": "not-validated; verify current authority and user playbook",
+      "files": [{"path":"skills/legal/cleo/teya-client-scope/SKILL.md","sha256":"b9f9cb4f3ca00b694ac20bdc7a58d4650f630c494c8c621c8da66f18fbafdb67","bytes":3974}]
     }
   ]
 }
