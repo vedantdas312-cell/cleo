@@ -101,10 +101,14 @@ export async function serve(request, env, load = fetch) {
   const walk = /^\/walk\/[A-Za-z0-9_-]{43}$/.test(pathname);
   if (!instant && !walk && !/^\/cards\/(lawyer|payment|upload|[A-Za-z0-9_-]{43})$/.test(pathname)) return reject();
   const headers = new Headers();
+  const purpose = ['Sec-Purpose','Purpose','X-Purpose','X-Moz'].map(name => request.headers.get(name)).join(' ');
+  const unfurl = /preview/i.test(purpose) || (/prefetch/i.test(purpose) && !/prerender/i.test(purpose))
+    || /bot\b|crawler|spider|facebookexternalhit|linkpreview/i.test(request.headers.get('User-Agent') || '');
   // Never send Cloudflare cookies, credentials or identity headers upstream.
-  if (walk) {
+  if (walk && request.method !== 'HEAD' && !unfurl) {
     const cookie = (request.headers.get('Cookie') || '').split(/;\s*/)
-      .filter(c => /^__Host-teya-[0-9a-f]{20}=[\w-]{43}$/.test(c)).join('; ');
+      .filter(c => /^__Host-teya-[0-9a-f]{20}=[\w-]{43}$/.test(c)
+        || (request.method === 'GET' && /^__Host-teya-device=[\w-]{43}$/.test(c))).join('; ');
     if (cookie) headers.set('Cookie', cookie);
   }
   let body;
@@ -157,9 +161,7 @@ export async function serve(request, env, load = fetch) {
   const title = instant ? 'Teya · Illustrative example' : titles[key];
   // A preview renderer may run JS in a focused, visible web view. Pass only
   // a boolean to the player, never the incoming headers or identity.
-  const purpose = ['Sec-Purpose','Purpose','X-Purpose','X-Moz'].map(name => request.headers.get(name)).join(' ');
-  const preview = instant && (/preview/i.test(purpose) || (/prefetch/i.test(purpose) && !/prerender/i.test(purpose))
-    || /bot\b|crawler|spider|facebookexternalhit|linkpreview/i.test(request.headers.get('User-Agent') || ''));
+  const preview = instant && unfurl;
   const meta = (preview ? '<meta name="teya-preview" content="1">' : '') +
     '<meta property="og:site_name" content="Teya"><meta property="og:title" content="'+title+
     '"><meta property="og:image" content="'+site+'/'+key+'.png"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630">';

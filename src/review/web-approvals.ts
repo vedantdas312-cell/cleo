@@ -49,6 +49,19 @@ export class WebApprovals {
   private pin(binding:string){
     return String(Buffer.from(this.sign('pin',binding),'base64url').readUInt32BE()%100000000).padStart(8,'0');
   }
+  // A Google-verified device is an authentication grant only for its original
+  // account and matter. Re-check the current room so changed client access revokes it.
+  async mayViewMatter(q:PoolClient,owner:string,matter:string,device:string){
+    if(!/^[\w-]{43}$/.test(device))return false;
+    const {rows:[room]}=await q.query('SELECT client_email FROM intake_rooms WHERE owner=$1 AND matter=$2',[owner,matter]);
+    const email=address(room?.client_email);
+    if(!email)return false;
+    const account=this.sign('account',owner,email);
+    const {rows:[grant]}=await q.query(`SELECT 1 FROM review_devices v JOIN review_accounts a USING(account)
+      WHERE v.token_hash=$1 AND v.account=$2 AND v.matter=$3
+      AND v.expires>clock_timestamp() AND a.subject<>''`,[hash(device),account,matter]);
+    return !!grant;
+  }
   private async scope(q:PoolClient,r:Row){
     const {rows:[room]}=await q.query('SELECT client_email,sync_due FROM intake_rooms WHERE owner=$1 AND matter=$2',[r.owner,r.matter]);
     const email=r.kind==='drive'?address(r.payload.data.email):address(room?.client_email);

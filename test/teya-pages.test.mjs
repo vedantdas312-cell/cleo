@@ -78,6 +78,23 @@ test('crawler reads never submit a form, set cookies, or expose a token in the p
     else assert.match(text,/review\.png/);
   }
 });
+test('only an ordinary same-browser walk view forwards a bounded device grant',async()=>{
+  const device='__Host-teya-device='+'d'.repeat(43);
+  const card='__Host-teya-'+'e'.repeat(20)+'='+token;
+  const cookie='other=secret; '+device+'; '+card;
+  const check=async(path,init,expected)=>{
+    await serve(req(path,{...init,headers:{cookie,...init?.headers}}),{},(url,upstream)=>{
+      assert.equal(upstream.headers.get('cookie'),expected);
+      return page('<head></head>Enter your code');
+    });
+  };
+  await check(walk,{},device+'; '+card);
+  await check(walk,{method:'HEAD'},null);
+  await check(walk,{headers:{'Sec-Purpose':'preview'}},null);
+  await check(walk,{headers:{'User-Agent':'Applebot'}},null);
+  await check('/cards/'+token,{},null);
+  await check('/examples/'+token,{},null);
+});
 test('only same-origin private forms and scoped unlock cookies can reach the card handler',async()=>{
   const cookie='__Host-teya-'+'e'.repeat(20)+'='+token;
   const form=(body,origin=site)=>({method:'POST',body,headers:{Origin:origin,'Content-Type':'application/x-www-form-urlencoded',cookie:'unrelated=secret; '+cookie}});

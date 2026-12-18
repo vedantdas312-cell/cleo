@@ -5,6 +5,7 @@ import type { Proof } from './approvals.ts';
 import { cardPolicy, screen } from './card-layout.ts';
 import { renderLesson, unlockPage } from './scene-view.ts';
 import { lessonFor } from './scene.ts';
+import type { WebApprovals } from './web-approvals.ts';
 
 const digest=(token:string)=>createHash('sha256').update(token).digest('hex');
 const random=()=>randomBytes(32).toString('base64url');
@@ -16,8 +17,9 @@ export class MatterCards {
   origin:string;
   db:Ledger;
   #key:string;
-  constructor(db:Ledger,origin:string,key:string) {
-    this.db=db; this.origin=new URL(origin).origin; this.#key=key;
+  #web?:WebApprovals;
+  constructor(db:Ledger,origin:string,key:string,web?:WebApprovals) {
+    this.db=db; this.origin=new URL(origin).origin; this.#key=key; this.#web=web;
   }
   async issue(m:Matter,ctx:Proof|undefined,mode:'auto'|'explain',focus?:string) {
     const ch=ctx?.channel as {channel?:string;isDirect?:boolean}|undefined;
@@ -50,7 +52,7 @@ export class MatterCards {
           subcaption:'Private walkthrough · expires in 15 minutes'},
         unlock_code:pin,finding_id:plan.id,
         instruction:
-          'Send unlock_code as a separate private text in this same iMessage thread. Never put it in the card, URL, voice or mail. This explains one checked finding. Continue reviewing the others.'};
+          'Send unlock_code as a separate private text in this same iMessage thread as a fallback for a new browser. An already Google-verified browser for this exact matter opens directly; the client enters the code only if asked. Never put it in the card, URL, voice or mail. This explains one checked finding. Continue reviewing the others.'};
     });
   }
   #proof(id:string,pin:string){return createHmac('sha256',this.#key).update('walk:'+id+':'+pin).digest('hex');}
@@ -76,6 +78,7 @@ export class MatterCards {
     const id=digest(token);
     const cookie='__Host-teya-'+id.slice(0,20);
     const session=req.headers.cookie?.split(/;\s*/).find(c=>c.startsWith(cookie+'='))?.slice(cookie.length+1);
+    const grant=req.headers.cookie?.match(/(?:^|;\s*)__Host-teya-device=([\w-]{43})(?:;|$)/)?.[1];
     const action=await this.db.tx(async q=>{
       const {rows:[row]}=await q.query(`SELECT c.*,m.owner FROM cr_visual_cards c JOIN cr_matters m
         ON m.id=c.matter AND m.revision=c.revision AND m.sealed
@@ -85,7 +88,9 @@ export class MatterCards {
         FOR UPDATE OF m,c`,[id]);
       if(!row)return;
       if(row.ref==='lawyer')return; // Expire old tap-to-request cards.
-      if(!post&&(!row.session||!session||digest(session)!==row.session))return {html:unlockPage()};
+      const unlocked=!post&&row.session&&session&&/^[\w-]{43}$/.test(session)&&digest(session)===row.session;
+      const verified=!post&&grant&&await this.#web?.mayViewMatter(q,row.owner,row.matter,grant);
+      if(!post&&!unlocked&&!verified)return {html:unlockPage()};
       let device:string|undefined;
       if(post){
         if(row.used||!row.proof)return;

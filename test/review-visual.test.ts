@@ -6,10 +6,12 @@ import { randomUUID } from 'node:crypto';
 import { setup } from './handoff-fixture.ts';
 import { Runner } from '../src/review/runner.ts';
 import { MatterCards } from '../src/review/matter-cards.ts';
+import { WebApprovals } from '../src/review/web-approvals.ts';
 import { pageStamp, planLesson } from '../src/review/scene.ts';
 import { renderLesson } from '../src/review/scene-view.ts';
 import type { Finding } from '../src/investigation/index.ts';
 import { Vault } from '../src/intake/storage.ts';
+import { hash } from '../src/intake/access.ts';
 import type { TestContext } from 'node:test';
 
 const options={skip:!process.env.INTAKE_TEST_DATABASE_URL};
@@ -57,7 +59,8 @@ async function ready(t:TestContext){
   const f=await setup();
   t.after(f.close);
   const {db,review,owner,m,h,pool}=f;
-  review.cards=new MatterCards(db,f.env.PUBLIC_URL,f.env.INTAKE_SECRET);
+  review.web=new WebApprovals(db,f.env.INTAKE_SECRET,{agentId:'agent',line:'line'},async()=>undefined,async()=> 'queued');
+  review.cards=new MatterCards(db,f.env.PUBLIC_URL,f.env.INTAKE_SECRET,review.web);
   const {rows:[page]}=await pool.query('UPDATE cr_pages SET content=$1 RETURNING id',[payment]);
   const result={...finding([payment]),visualEvidence:[{id:page.id,stamp:pageStamp({...evidence(payment,page.id),page:1,path:'Agreement.pdf'})}]};
   result.sources[0].pageId=page.id;
@@ -119,6 +122,35 @@ test('attempt limit and expiry apply even when a card link is copied',options,as
   const second=await show('explain');
   await pool.query("UPDATE cr_visual_cards SET expires=now()-interval '1 minute'");
   assert.equal((await get(second.presentation.url,'pin='+second.unlock_code)).status,410);
+});
+test('a Google-verified device opens only its live matter card, with PIN fallback intact',options,async t=>{
+  const {show,get,pool,review,owner,m}=await ready(t);
+  const card=await show('explain'),url=card.presentation.url;
+  const device='z'.repeat(43),cookie='__Host-teya-device='+device;
+  const account=(review.web as any).sign('account',owner,'founder@example.com');
+  assert.doesNotMatch(await (await get(url,undefined,cookie)).text(),/17,500/);
+  await pool.query('INSERT INTO review_accounts(account,subject) VALUES($1,$2)',[account,'verified-google-subject']);
+  await pool.query("INSERT INTO review_devices(token_hash,account,matter,expires) VALUES($1,$2,$3,now()+interval '30 days')",[hash(device),account,m.id]);
+  assert.match(await (await get(url,undefined,cookie)).text(),/17,500/);
+  assert.doesNotMatch(await (await get(url)).text(),/17,500/);
+  assert.doesNotMatch(await (await get(url,undefined,'__Host-teya-device='+'x'.repeat(43))).text(),/17,500/);
+  await pool.query('UPDATE review_devices SET matter=$1 WHERE token_hash=$2',[randomUUID(),hash(device)]);
+  assert.doesNotMatch(await (await get(url,undefined,cookie)).text(),/17,500/);
+  await pool.query('UPDATE review_devices SET matter=$1 WHERE token_hash=$2',[m.id,hash(device)]);
+  await pool.query("UPDATE review_devices SET expires=now()-interval '1 second' WHERE token_hash=$1",[hash(device)]);
+  assert.doesNotMatch(await (await get(url,undefined,cookie)).text(),/17,500/);
+  await pool.query("UPDATE review_devices SET expires=now()+interval '30 days' WHERE token_hash=$1",[hash(device)]);
+  await pool.query("UPDATE review_accounts SET subject='' WHERE account=$1",[account]);
+  assert.doesNotMatch(await (await get(url,undefined,cookie)).text(),/17,500/);
+  await pool.query('UPDATE review_accounts SET subject=$1 WHERE account=$2',['verified-google-subject',account]);
+  await pool.query('UPDATE intake_rooms SET client_email=$1 WHERE owner=$2 AND matter=$3',['other@example.com',owner,m.id]);
+  assert.doesNotMatch(await (await get(url,undefined,cookie)).text(),/17,500/);
+  await pool.query('UPDATE intake_rooms SET client_email=$1 WHERE owner=$2 AND matter=$3',['founder@example.com',owner,m.id]);
+  await pool.query('DELETE FROM review_devices WHERE token_hash=$1',[hash(device)]);
+  assert.doesNotMatch(await (await get(url,undefined,cookie)).text(),/17,500/);
+  assert.equal((await get(url,'pin='+card.unlock_code)).status,200);
+  await pool.query('UPDATE cr_matters SET revision=revision+1 WHERE id=$1',[m.id]);
+  assert.equal((await get(url,undefined,cookie)).status,410);
 });
 test('the Jesse card previews one introduction without sending or waking the agent',options,async t=>{
   const {show,notices,sent,review,owner,m}=await ready(t);

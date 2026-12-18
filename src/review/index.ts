@@ -49,7 +49,7 @@ export class Review {
       if(address(env.AGENTMAIL_INBOX_ID)!=='teya-review@agentmail.to')throw Error('Use the dedicated review inbox.');
       this.handoff=new Coordinator(db,env,notify);
     }
-    this.cards=new MatterCards(db,env.PUBLIC_URL!,env.INTAKE_SECRET!);
+    this.cards=new MatterCards(db,env.PUBLIC_URL!,env.INTAKE_SECRET!,this.web);
     const intake=this.intake=new Intake(db,env);
     const investigator=new Investigator(env);
     if(env.SUPERMEMORY_API_KEY) this.memory=new Supermemory(env.SUPERMEMORY_API_KEY);
