@@ -9,8 +9,6 @@ COPY src/review ./src/review
 RUN node --input-type=module -e "import {buildPlayer} from './src/review/build-player.ts'; import {writeFileSync} from 'node:fs'; writeFileSync('/app/player.js', await buildPlayer())"
 
 FROM node:24-bookworm-slim
-ARG CLEO_BUILD_SHA=development
-ENV CLEO_BUILD_SHA=${CLEO_BUILD_SHA}
 WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates postgresql-15 gosu poppler-utils antiword catdoc util-linux tesseract-ocr tesseract-ocr-eng libreoffice-writer libreoffice-calc fonts-liberation2 bubblewrap ffmpeg file clamav clamav-freshclam && rm -rf /var/lib/apt/lists/*
 COPY package.json package-lock.json ./
@@ -25,3 +23,5 @@ COPY scripts/container-entrypoint.sh scripts/container-run.sh ./scripts/
 RUN chmod +x scripts/container-*.sh
 ENV PATH="/usr/lib/postgresql/15/bin:${PATH}"
 CMD ["/app/scripts/container-entrypoint.sh"]
+ARG CLEO_BUILD_SHA=development
+ENV CLEO_BUILD_SHA=${CLEO_BUILD_SHA}

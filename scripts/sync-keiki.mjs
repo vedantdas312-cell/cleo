@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { appendFile } from 'node:fs/promises';
 import { isDeepStrictEqual } from 'node:util';
 import { pathToFileURL } from 'node:url';
-import { target } from './deploy-maritime.mjs';
+import { promptOnly, target } from './deploy-maritime.mjs';
 
 export const agentId = '5e748718-9073-464f-96af-8ebfffd13a29';
 const origin = 'https://onkeiki.com/api/v1/developer/';
@@ -69,7 +69,7 @@ function matches(tool, definition) {
     (!definition.policy || isDeepStrictEqual(tool.policy, definition.policy)) &&
     (!definition.code || (tool.code === definition.code && tool.timeout === definition.timeout));
 }
-export async function syncKeiki({ apiKey, commit, desired = revisionConfig(commit), checkOnly = false, fetchImpl = fetch, report = console.log }) {
+export async function syncKeiki({ apiKey, commit, backend = commit, eventName, desired = revisionConfig(commit), checkOnly = false, fetchImpl = fetch, report = console.log }) {
   assert.ok(apiKey, 'Set KEIKI_DEPLOY_KEY in GitHub secrets.');
   assert.match(commit ?? '', /^[a-f0-9]{40}$/);
   async function api(path, method = 'GET', body) {
@@ -89,10 +89,13 @@ export async function syncKeiki({ apiKey, commit, desired = revisionConfig(commi
     report(`Keiki credential, agent and tool destinations verified for ${commit}; no settings changed.`);
     return;
   }
-  const health = await fetchImpl(`${target.origin}/health`, { redirect: 'error', signal: AbortSignal.timeout(15_000) });
+  // An output from another step is not proof of equivalence. Recheck both the
+  // complete Git diff and the live revision immediately before any mutation.
+  assert.ok(backend === commit || promptOnly(backend, commit, eventName), 'Unverified backend revision; Keiki settings unchanged.');
+  const health = await fetchImpl(`${target.origin}/health`, { redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(15_000) });
   assert.ok(health.ok, 'Backend is not healthy; Keiki settings unchanged.');
   const state = await health.json();
-  assert.ok(state.ok === true && state.service === 'cleo-redlines' && state.revision === commit, 'Backend revision mismatch; Keiki settings unchanged.');
+  assert.ok(state.ok === true && state.service === 'cleo-redlines' && state.revision === backend, 'Backend revision mismatch; Keiki settings unchanged.');
   const realtime = desired.tools.some(t => t.name === 'render_voice_note');
   if (realtime) assert.equal(state.realtimeVoice, true, 'Realtime voice is not configured. Keiki unchanged.');
   let changed = 0;
@@ -163,9 +166,11 @@ export async function syncKeiki({ apiKey, commit, desired = revisionConfig(commi
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
-    const result = await syncKeiki({ apiKey: process.env.KEIKI_DEPLOY_KEY, commit: process.env.CLEO_DEPLOY_COMMIT, checkOnly: process.argv.includes('--check') });
+    const backend = process.env.CLEO_BACKEND_COMMIT ?? process.env.CLEO_DEPLOY_COMMIT;
+    const result = await syncKeiki({ apiKey: process.env.KEIKI_DEPLOY_KEY, commit: process.env.CLEO_DEPLOY_COMMIT,
+      backend, eventName: process.env.GITHUB_EVENT_NAME, checkOnly: process.argv.includes('--check') });
     if (result && process.env.GITHUB_STEP_SUMMARY) await appendFile(process.env.GITHUB_STEP_SUMMARY,
-      `Verified Keiki instructions and ${result.tools} tools against deployed revision \`${result.commit}\`.\n`);
+      `Verified Keiki instructions and ${result.tools} tools from \`${result.commit}\` against healthy backend \`${backend}\`.\n`);
   } catch {
     // Provider errors/assertion values can contain keys, prompts or private URLs.
     console.error('Keiki sync could not be verified. Deployment is incomplete; inspect configuration before retrying. No automatic rollback or retry was performed.');

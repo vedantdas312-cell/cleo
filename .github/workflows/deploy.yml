@@ -56,15 +56,17 @@ jobs:
           KEIKI_DEPLOY_KEY: ${{ secrets.KEIKI_DEPLOY_KEY }}
           CLEO_DEPLOY_COMMIT: ${{ steps.target.outputs.commit }}
         run: node scripts/sync-keiki.mjs --check
-      - name: Deploy the checked revision and verify health
+      - name: Deploy or verify the unchanged backend for prompt-only releases
+        id: backend
         if: steps.target.outputs.deploy == 'true'
         env:
           MARITIME_DEPLOY_KEY: ${{ secrets.MARITIME_DEPLOY_KEY }}
           CLEO_DEPLOY_COMMIT: ${{ steps.target.outputs.commit }}
         run: node scripts/deploy-maritime.mjs
-      - name: Sync and verify Keiki for the deployed revision
+      - name: Sync the checked Keiki revision against the verified backend
         if: steps.target.outputs.deploy == 'true'
         env:
           KEIKI_DEPLOY_KEY: ${{ secrets.KEIKI_DEPLOY_KEY }}
           CLEO_DEPLOY_COMMIT: ${{ steps.target.outputs.commit }}
+          CLEO_BACKEND_COMMIT: ${{ steps.backend.outputs.revision }}
         run: node scripts/sync-keiki.mjs
