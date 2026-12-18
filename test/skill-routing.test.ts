@@ -107,6 +107,7 @@ test('natural-language financing and client-scope searches prioritize the correc
     ['convertible note', 'cooley-series-seed-notes'],
     ['cooley series seed notes', 'cooley-series-seed-notes'],
     ['series seed preferred equity', 'cooley-series-seed-equity'],
+    ['seed-notes', 'cooley-series-seed-notes'],
     ['client scoping', 'teya-client-scope'],
   ]) {
     const { skills } = await library.list({ query });
@@ -115,6 +116,9 @@ test('natural-language financing and client-scope searches prioritize the correc
   assert.notEqual((await library.list({ query: 'convertible note' })).skills[0]?.id, 'cooley-series-seed-equity');
   assert.notEqual((await library.list({ query: 'series seed preferred equity' })).skills[0]?.id, 'cooley-series-seed-notes');
   assert.notEqual((await library.list({ query: 'client scoping' })).skills[0]?.id, 'cooley-series-seed-equity');
+  const cooleyResults = (await library.list({ query: 'Cooley' })).skills.map(skill => skill.id);
+  assert.ok(cooleyResults.includes('cooley-series-seed-notes'));
+  assert.ok(cooleyResults.includes('cooley-series-seed-equity'));
 });
 
 test('Tucuxi workflow excerpts load selectively by exact approved IDs', async () => {
@@ -155,7 +159,7 @@ test('domain-specific gap queries preserve domain routing over the generic URP w
   for (const [query, expected] of [
     ['DORA gap analysis', 'grc-dora'],
     ['regulatory policy gap analysis', 'anthropic-regulatory-policy-diff'],
-    ['GDPR gap analysis', 'grc-ccpa'],
+    ['GDPR gap analysis', 'grc-gdpr-compliance'],
   ]) {
     const { skills } = await library.list({ query });
     assert.equal(skills[0]?.id, expected, query);
@@ -164,7 +168,7 @@ test('domain-specific gap queries preserve domain routing over the generic URP w
 });
 
 test('bare and unambiguously information or evidence gap analyses route to SP2', async () => {
-  for (const query of ['gap analysis', 'information gap analysis', 'evidence gap analysis']) {
+  for (const query of ['gap analysis', 'gap analysis?', '  gap analysis  ', 'information gap analysis', 'evidence gap analysis']) {
     const { skills } = await library.list({ query });
     assert.equal(skills[0]?.id, 'urp-sp2-information-gap-analysis', query);
   }
