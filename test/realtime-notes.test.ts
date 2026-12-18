@@ -118,6 +118,9 @@ test('direct iMessage only, internal download and real audio encode and decode w
   const clip = await reply.json();
   assert.equal(clip.voice,true);
   assert.match(clip.instruction,/voice=true/);
+  assert.match(clip.instruction,/worker downloads privately/);
+  assert.match(clip.instruction,/Only the front calls send_file once/);
+  assert.match(clip.instruction,/saved sandbox path privately/);
   assert.deepEqual(scripts,[spoken,spoken]);
   const path = new URL(clip.download_url).pathname;
   assert.match(path,/^\/speech\/[\w-]{32}\.m4a$/);

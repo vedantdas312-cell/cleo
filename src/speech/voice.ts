@@ -48,7 +48,7 @@ export class VoiceNotes {
       setTimeout(() => this.clips.delete(path), 180_000).unref();
       const filename = 'teya-' + randomBytes(8).toString('hex') + '.m4a';
       return { download_url: new URL(path, base).href, filename, voice: true,
-        instruction: 'Download privately using download_url. Call send_file once with this exact filename and voice=true in the same direct iMessage. No caption, attachment fallback, link or resend.' };
+        instruction: 'The worker downloads privately using download_url and this exact filename, then returns the saved sandbox path privately to the front agent. Only the front calls send_file once with that path and voice=true in the same direct iMessage. No caption, attachment fallback, link or resend.' };
     } finally { this.busy.delete(owner); }
   }
 
