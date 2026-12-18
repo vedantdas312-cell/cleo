@@ -33,7 +33,7 @@ function draw(step, elapsed) {
 }
 
 let frame, context, source, controller;
-let playing = false, paused = false, expired = false;
+let playing = false, paused = false, suspending = false, expired = false;
 let opened = false, visible = false, autoplay = false, elapsed = 0, last;
 const diagram = find('.chalk') || find('.experiment');
 function inView() {
@@ -64,6 +64,7 @@ function show(step, clock) {
 function stop() {
   controller?.abort();
   controller = undefined;
+  if (context) context.onstatechange = null;
   autoplay = false;
   upcoming = undefined;
   drawing = false;
@@ -76,9 +77,10 @@ function stop() {
   }
   playing = paused = false;
   voice.textContent = 'Unmute Teya (AI voice)';
+  voice.disabled = suspending;
   pause.disabled = true;
   pause.textContent = 'Pause';
-  replay.disabled = !clips.length;
+  replay.disabled = suspending || !clips.length;
 }
 
 function expire() {
@@ -162,14 +164,7 @@ function unavailable() {
 
 let resumeCue, cueClock;
 async function unlock(automatic) {
-  if (!context) {
-    context = new AudioContext();
-    // Audio focus can disappear independently of page visibility. A frozen
-    // Web Audio clock must not leave the drawing or Mute control stuck.
-    context.onstatechange = () => {
-      if (playing && !paused && context.state !== 'running') mute();
-    };
-  }
+  context ??= new AudioContext();
   if (context.state === 'running') return;
   // A policy-blocked resume can stay pending indefinitely. Don't queue it
   // on open: a later unrelated gesture must never turn narration on.
@@ -188,7 +183,7 @@ async function unlock(automatic) {
 }
 
 async function start(automatic = false) {
-  if (expired || !foreground()) return;
+  if (expired || suspending || !foreground()) return;
   if (Date.now() >= deadline) return expire();
   opened = true;
   stop();
@@ -206,6 +201,11 @@ async function start(automatic = false) {
     await unlock(automatic);
     if (signal.aborted) return;
     if (!audible()) return mute();
+    // Audio focus can disappear even before the first clip is ready.
+    // Abort the pending request or source and continue drawing silently.
+    context.onstatechange = () => {
+      if (!signal.aborted && !paused && context.state !== 'running') mute();
+    };
     play(0, signal);
   } catch {
     if (!signal.aborted) mute();
@@ -225,7 +225,18 @@ async function togglePause() {
       // Don't offer Resume until suspend settles. That keeps resume() in
       // the actual button gesture even after a rapid background/return.
       pause.disabled = true;
-      await context.suspend();
+      suspending = true;
+      try {
+        await context.suspend();
+      } finally {
+        suspending = false;
+        // Mute and the manual step controls can stop this session during
+        // suspend. Only then do Unmute and Replay become start paths.
+        if (signal.aborted && !expired) {
+          voice.disabled = false;
+          replay.disabled = !clips.length;
+        }
+      }
       if (!signal.aborted) pause.disabled = false;
       return;
     }

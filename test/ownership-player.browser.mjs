@@ -159,6 +159,33 @@ for (const initial of ['starting','fetching']) {
   });
 }
 
+test('external suspension cancels even a pending first clip', async t => {
+  const {page} = await open(t,{initial:'fetching'});
+  await page.waitForFunction(() => window.posts.length === 1);
+  await page.evaluate(() => window.contexts[0].suspend());
+  await page.getByRole('button',{name:/Unmute/}).waitFor();
+  assert.equal(await page.evaluate(()=>window.cancelled),true);
+  await page.waitForFunction(() => document.querySelector('[data-step="1"]'));
+  assert.equal(await page.evaluate(()=>window.posts.length),1);
+});
+
+test('muting during suspension gates both restart controls until safe', async t => {
+  const {page} = await open(t);
+  await page.getByText('Step 1 of 3').waitFor();
+  await page.evaluate(() => {
+    const audio = window.contexts[0], suspend = audio.suspend.bind(audio);
+    audio.suspend = () => new Promise(resolve => { window.finishPause = () => resolve(suspend()); });
+  });
+  await page.getByRole('button',{name:'Pause'}).click();
+  await page.getByRole('button',{name:/^Mute/}).click();
+  assert.ok(await page.getByRole('button',{name:/Unmute/}).isDisabled());
+  assert.ok(await page.getByText('Replay').isDisabled());
+  await page.evaluate(() => window.finishPause());
+  await page.getByText('Replay').click();
+  await page.getByText('Step 2 of 3').waitFor();
+  assert.equal(await page.evaluate(()=>window.contexts[0].state),'running');
+});
+
 test('external suspension releases the audio clock without retrying', async t => {
   const {page,requests,state} = await open(t);
   await page.getByText('Step 1 of 3').waitFor();
