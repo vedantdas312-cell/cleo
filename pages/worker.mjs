@@ -65,6 +65,8 @@ export async function serve(request, env, load = fetch) {
   const instant = /^\/examples\/[A-Za-z0-9_-]{43}(\/narration)?$/.exec(pathname);
   const privateAudio = /^\/walk\/([A-Za-z0-9_-]{43})\/narration$/.exec(pathname);
   if (instant?.[1] || privateAudio) {
+    // A non-billable release probe, independent of backend health and token validity.
+    if (request.method==='HEAD') return new Response(null,{status:405,headers:{...privacy,'X-Teya-Board':'cues-0-5'}});
     if (!post) return reject(405);
     if (request.headers.get('Origin') !== site || request.headers.get('Content-Type') !== 'application/json') return reject(403);
     const reader = request.body?.getReader();

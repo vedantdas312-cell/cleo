@@ -90,6 +90,25 @@ function args(parts: string[]): Map<string, string> {
   return out;
 }
 
+const allowed: Record<string,string[]> = {
+  label:['at','text','color'], box:['at','size','color'], circle:['at','r','color'],
+  line:['at','to','color'], arrow:['at','to','color'], stroke:['pts','color'],
+  highlight:['target','color'], move:['to'], erase:[],
+};
+
+// Match the renderer's center anchors and first-point translation for strokes.
+export function checkBounds(mark:Mark, destination?:[number,number]) {
+  const origin=mark.at ?? mark.pts?.[0];
+  if (!origin) return;
+  const [x,y]=destination ?? origin;
+  const [w,h]=mark.size ?? (mark.text ? [Math.max(34,mark.text.length*8+18),30] : [2*(mark.r??0),2*(mark.r??0)]);
+  if (x<w/2 || x>WIDTH-w/2 || y<h/2 || y>HEIGHT-h/2) fail('shape outside board');
+  for (const [px,py] of mark.pts ?? (mark.to ? [mark.to] : [])) {
+    const tx=px-origin[0]+x, ty=py-origin[1]+y;
+    if (tx<0 || tx>WIDTH || ty<0 || ty>HEIGHT) fail('path outside board');
+  }
+}
+
 export function parseBoard(script: string): Board {
   if (typeof script !== 'string' || script.length > 6_000 || CONTROL.test(script) || /<[^>]*>|(?:https?:\/\/|www\.|javascript:|data:)|[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}/i.test(script)) fail('unsafe script');
   const beats: Board['beats'] = [];
@@ -115,8 +134,13 @@ export function parseBoard(script: string): Board {
       if (!id || !ID.test(id)) fail('invalid id');
       const a = args(ts);
       for (const [canonical, aliases] of [['at', ['position', 'center', 'from']], ['r', ['radius']], ['pts', ['points', 'path']], ['color', ['colour']]] as const) {
-        if (!a.has(canonical)) for (const alias of aliases) if (a.has(alias)) { a.set(canonical, a.get(alias)!); break; }
+        for (const alias of aliases) if (a.has(alias)) {
+          if (a.has(canonical)) fail('duplicate alias');
+          a.set(canonical, a.get(alias)!);
+          a.delete(alias);
+        }
       }
+      for (const key of a.keys()) if (!allowed[op].includes(key)) fail('unexpected argument');
       const mark: Mark = { op, id };
       const get = (key: string) => a.get(key);
       if (get('color') !== undefined) { if (!COLORS.has(get('color')!)) fail('invalid color'); mark.color = get('color'); }
@@ -128,6 +152,10 @@ export function parseBoard(script: string): Board {
       else if (op === 'highlight') { const target = get('target'); if (!target || !ID.test(target) || !active.has(target)) fail('highlight target must be active'); mark.target = target; }
       else if (op === 'move') { const to = get('to'); if (!to || !active.has(id)) fail('move needs active id and to'); mark.to = point(to, 'to'); }
       else if (op === 'erase') { if (ts.length || !active.has(id)) fail('erase needs an active id'); }
+      if (op==='move') {
+        const ref=active.get(id)!;
+        checkBounds(beats[ref.beat].commands[ref.command], mark.to);
+      } else checkBounds(mark);
       if (current.commands.length >= 10) fail('beat exceeds 10 commands');
       const index = current.commands.length;
       current.commands.push(mark);

@@ -55,6 +55,10 @@ jobs:
       - name: Check isolated Trigger.dev tasks
         run: npm run tasks:check
       - run: npm test
+      - name: Exercise board playback with isolated audio
+        run: |
+          npm install --prefix "$RUNNER_TEMP/board" --ignore-scripts --no-audit --no-fund playwright-core@1.66.1
+          CHROME_BIN="$(command -v google-chrome)" NODE_PATH="$RUNNER_TEMP/board/node_modules" node --test test/board-player.browser.mjs
       - name: Package Teya public cards
         run: node scripts/build-public-cards.mjs
       - run: npm audit --audit-level=high

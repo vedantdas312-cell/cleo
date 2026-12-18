@@ -32,10 +32,10 @@ say 5 "So the detail to check is what counts as approval, not just when you deli
 highlight focus target=ask color=gold
 stroke emphasis pts=139,194;164,192;204,191;220,193 color=gold`);
 
-async function open(t,board,blocked=false,preview=false){
+async function open(t,board,blocked=false,preview=false,reduced=false){
   const browser=await chromium.launch({executablePath:process.env.CHROME_BIN,args:['--autoplay-policy='+(blocked?'document-user-activation-required':'no-user-gesture-required')]});
   t.after(()=>browser.close());
-  const page=await browser.newPage({viewport:{width:390,height:844},serviceWorkers:'block'});
+  const page=await browser.newPage({viewport:{width:390,height:844},serviceWorkers:'block',reducedMotion:reduced?'reduce':'no-preference'});
   page.setDefaultTimeout(16000);
   const errors=[],posts=[];
   page.on('pageerror',e=>errors.push(e.message));
@@ -103,4 +103,15 @@ test('a link preview never starts drawing or speech',async t=>{
   assert.deepEqual(posts,[]);
   assert.equal(await page.locator('svg.chalk g').count(),0);
   assert.equal(await page.locator('.controls').isVisible(),false);
+});
+test('reduced motion settles each beat and leaving the viewport pauses automatic audio',async t=>{
+  const {page,posts}=await open(t,data,false,false,true);
+  await page.getByText('Step 1 of 4',{exact:true}).waitFor();
+  assert.match(await page.locator('svg.chalk').textContent(),/150 total/);
+  await page.evaluate(()=>document.querySelector('svg.chalk').setAttribute('style','transform:translateY(2000px)'));
+  await page.getByText('Paused.',{exact:true}).waitFor();
+  assert.ok(posts.length<=2);
+  await page.evaluate(()=>{Date.now=()=>Number.MAX_SAFE_INTEGER; document.dispatchEvent(new Event('visibilitychange'));});
+  await page.getByText('This example expired.',{exact:false}).waitFor();
+  assert.equal(await page.locator('svg.chalk').count(),0);
 });
