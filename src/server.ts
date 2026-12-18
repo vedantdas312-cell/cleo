@@ -1,4 +1,5 @@
 import { ExamplePages } from './review/example.ts';
+import type { ExampleDelivery } from './review/example-delivery.ts';
 import { cardPolicy } from './review/card-layout.ts';
 import { VoiceError, type VoiceNotes } from './speech/voice.ts';
 import type { Narration } from './speech/narration.ts';
@@ -26,7 +27,7 @@ async function readJson(request: IncomingMessage): Promise<{body: ToolRequest; r
   catch { throw new DocumentError('Send valid JSON.'); }
 }
 
-export function createApp(workflow: Workflow, skills = new LegalSkillLibrary(), review?: Review, identitySecret?:string, voice?: VoiceNotes, narration?: Narration) {
+export function createApp(workflow: Workflow, skills = new LegalSkillLibrary(), review?: Review, identitySecret?:string, voice?: VoiceNotes, narration?: Narration, exampleDelivery?: ExampleDelivery) {
   const identity=identitySecret&&workflow.config.keikiIdentity?{...workflow.config.keikiIdentity,secret:identitySecret}:undefined;
   // Keiki signs the body and timestamp, independent of the route. Consume a
   // signed delivery once across all tools on this process. Private decisions are
@@ -143,8 +144,15 @@ export function createApp(workflow: Workflow, skills = new LegalSkillLibrary(), 
           const replay=consumeDelivery(String(request.headers['x-keiki-signature']));
           if(replay)return json(replay,{error:replay===409?'Duplicate signed delivery.':'Retry later.'});
         }
-        try{return json(200,examples.issue(body.input,{channel:'imessage',isDirect:true}));}
-        catch{return json(422,{error:'Example unavailable. Explain in text.'});}
+        let page;
+        try{page=examples.issue(body.input,{channel:'imessage',isDirect:true});}
+        catch{
+          console.warn('example_delivery: invalid_or_unavailable');
+          return json(422,{error:'Example unavailable. Explain in text.'});
+        }
+        const result=exampleDelivery ? await exampleDelivery.deliver(body,configured,page) : page;
+        console.info('example_delivery:', 'delivery' in result ? result.delivery : 'protected');
+        return json(200,result);
       }
       if (!legacyAuthenticated) {
         if (!(identity&&authenticateKeikiTool(raw,request,body,identity,workflow))) return denied();

@@ -40,12 +40,12 @@ export class ExamplePages {
   }
   issue(input:unknown,channel:any,now=Date.now()) {
     if(channel?.channel!=='imessage'||channel.isDirect!==true||!this.origin.startsWith('https://'))throw Error('Verified direct iMessage required.');
-    const lesson=exampleLesson(input);
     // Only the closed numeric template is eligible for a bearer link.
-    // Never pass the generated title, free-text steps or question to this route.
-    if(lesson.topic==='ownership' && input && typeof input==='object' && 'dilution' in input && input.dilution!==undefined){
+    // It needs no model-authored prose. Never pass any free text to this route.
+    if(input && typeof input==='object' && 'topic' in input && input.topic==='ownership' && 'dilution' in input && input.dilution!==undefined){
       return this.instant.issue(ownership(input.dilution as Parameters<typeof ownership>[0]), now);
     }
+    const lesson=exampleLesson(input);
     for(const [k,v] of this.entries)if(v.expires<=now)this.entries.delete(k);
     if(this.entries.size>=2000)throw Error('Example capacity reached.');
     const id=token(),pin=String(randomInt(10000000,100000000));

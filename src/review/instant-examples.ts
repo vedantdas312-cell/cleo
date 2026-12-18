@@ -21,7 +21,9 @@ export class InstantExamples {
     return {
       web_url: site + '/examples/' + token,
       access: 'instant' as const,
-      instruction: 'Send web_url alone in the verified direct thread using ordinary reply. No code, widget or attachment. This hypothetical illustration expires in 15 minutes. Anyone with the link can view it.',
+      delivery: 'front' as const,
+      answer: `Your stake goes from ${data.before} to ${data.after}. You still own ${data.holding} of the ${data.existing + data.added} shares after the issue, assuming equal share rights and no new shares for you.`,
+      instruction: 'Front agent: use ordinary reply to send web_url alone in this verified direct thread, then use answer without recalculating. No PIN, widget or attachment. Anyone with the link can view it for 15 minutes.',
     };
   }
 

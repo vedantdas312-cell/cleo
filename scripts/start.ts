@@ -1,6 +1,7 @@
 import { noteKey } from '../src/speech/realtime.ts';
 import { VoiceNotes } from '../src/speech/voice.ts';
 import { Narration } from '../src/speech/narration.ts';
+import { ExampleDelivery } from '../src/review/example-delivery.ts';
 import { PostgresStore } from '../src/store.ts';
 import { Workflow } from '../src/workflow.ts';
 import { createApp } from '../src/server.ts';
@@ -55,7 +56,9 @@ if (process.env.CLEO_REVIEW_ENABLED==='true') {
   review=new Review(store,config.keikiIdentity,process.env);
   await review.start();
 }
-const server = createApp(workflow,undefined,review,process.env.KEIKI_IDENTITY_SECRET,voice,narration);
+const exampleDelivery = review && process.env.KEIKI_NOTICE_API_KEY
+  ? new ExampleDelivery(process.env.KEIKI_NOTICE_API_KEY) : undefined;
+const server = createApp(workflow,undefined,review,process.env.KEIKI_IDENTITY_SECRET,voice,narration,exampleDelivery);
 server.listen(port, process.env.CLEO_LOCAL_DB ? '127.0.0.1' : '0.0.0.0', () => console.log(`Cleo backend listening on port ${port}.`));
 let stopping = false;
 async function shutdown() {

@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { LocalStore } from '../src/local-store.ts';
 import { Workflow } from '../src/workflow.ts';
 import { createApp } from '../src/server.ts';
+import { ExampleDelivery } from '../src/review/example-delivery.ts';
 // @ts-expect-error The Worker is an untyped JavaScript module.
 import { serve } from '../pages/worker.mjs';
 // @ts-expect-error Deployment configuration is an untyped JavaScript module.
@@ -19,7 +20,17 @@ test('signed contextual example opens through Pages and survives replay',async()
   const store=new LocalStore(join(dir,'store.sqlite'));
   const workflow=new Workflow(store,{webhookKey:'synthetic-webhook-key-for-tests',downloadSecret:'synthetic-download-secret-for-tests-long',
     publicUrl:target.origin,attachmentOrigins:['https://media.example'],keikiIdentity:identity});
-  const server=createApp(workflow,undefined,undefined,identity.secret);
+  const outbound:Request[]=[];
+  const delivery=new ExampleDelivery('synthetic',async (url,init)=>{
+    const req=new Request(url,init);
+    outbound.push(req);
+    const line='line_'+Buffer.from(identity.line).toString('base64url');
+    const id='dest_'+Buffer.from(line+'\n+15555550100').toString('base64url');
+    if(req.method==='POST')return Response.json({status:'accepted',conversationId:id,operationId:'op'},{status:201});
+    if(req.url.endsWith('/connections?limit=100'))return Response.json({connections:[{id:line,channel:'imessage'}],nextCursor:null});
+    return Response.json({destinations:[{id,conversationId:id,placement:'conversation'}],nextCursor:null});
+  });
+  const server=createApp(workflow,undefined,undefined,identity.secret,undefined,undefined,delivery);
   server.listen(0,'127.0.0.1');await once(server,'listening');
   const base='http://127.0.0.1:'+(server.address() as {port:number}).port;
   try {
@@ -100,6 +111,24 @@ test('signed contextual example opens through Pages and survives replay',async()
     const markup = await page.text();
     assert.match(markup,/10%/);assert.match(markup,/8%/);
     assert.doesNotMatch(markup,/DO NOT FORWARD|PRIVATE QUESTION|Open your walkthrough/);
+    assert.equal(example.delivery,'front');
+    assert.equal(outbound.length,0);
+    const turn={...context,traceId:'verified-turn'};
+    const numeric={title:undefined,question:undefined,steps:undefined,next:undefined,
+      dilution:{holding:20,existing:100,added:25}};
+    const receiptOnly=await (await signedPost(turn,numeric)).json();
+    assert.equal(receiptOnly.delivery,'accepted');
+    assert.equal(receiptOnly.web_url,undefined);
+    assert.match(receiptOnly.answer,/20% to 16%/);
+    assert.equal(outbound.length,3);
+    const {text:link}=await outbound[2].json();
+    assert.match(link,/^https:\/\/pages\.teyalaw\.com\/examples\/[\w-]{43}$/);
+    const publicPage=await serve(new Request(link),{},(url:string,init:RequestInit)=>fetch(base+new URL(url).pathname,init));
+    assert.equal(publicPage.status,200);
+    assert.match(await publicPage.text(),/16%/);
+    assert.equal((await signedPost({...turn,channel:{...turn.channel,isDirect:false}},numeric)).status,401);
+    assert.equal((await signedPost(turn,{...numeric,dilution:{holding:120,existing:100,added:25}})).status,422);
+    assert.equal(outbound.length,3);
     const response=await fetch(base+'/tools/show_context_example',{method:'POST',body,headers});
     assert.equal(response.status,200);
     assert.equal((await fetch(base+'/tools/show_context_example',{method:'POST',body,headers})).status,409,'signed replay');
