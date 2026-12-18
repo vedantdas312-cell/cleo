@@ -2,7 +2,7 @@ import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import { realtimeOutput } from './profile.ts';
 
-export type NarrationCue = 0 | 1 | 2;
+export type NarrationCue = 0 | 1 | 2 | 3 | 4 | 5;
 type Status = 410 | 429 | 503;
 
 export class NarrationError extends Error {
@@ -138,7 +138,7 @@ export class Narration {
     if (!Number.isSafeInteger(expires) || expires <= now || expires - now > LINK_TTL)
       throw new NarrationError(410);
     if (typeof token !== 'string' || token.length > 128 || !/^[A-Za-z0-9_-]+$/.test(token) ||
-        (cue !== 0 && cue !== 1 && cue !== 2) ||
+        (cue < 0 || cue > 5 || !Number.isInteger(cue)) ||
         typeof line !== 'string' || line.length > MAX_LINE_LENGTH ||
         !/\p{L}/u.test(line) || /[\p{Cc}\p{Cf}]|https?:|www\.|@/iu.test(line))
       throw new NarrationError(503);

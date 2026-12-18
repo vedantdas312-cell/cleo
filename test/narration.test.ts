@@ -4,11 +4,14 @@ import { Narration, NarrationError, type NarrationCue } from '../src/speech/narr
 
 const TTL = 15 * 60_000;
 const DAY = 24 * 60 * 60_000;
-const cues = [0, 1, 2] as const;
+const cues = [0, 1, 2, 3, 4, 5] as const;
 const lines = [
   'You start with twenty of the one hundred shares.',
   'The company adds twenty-five shares. You still hold twenty.',
   'You now hold sixteen percent.',
+  'The next step makes the change visible.',
+  'A final comparison confirms the result.',
+  'That is the complete explanation.',
 ] as const;
 const status = (expected: number) => (error: unknown) =>
   error instanceof NarrationError && error.status === expected;
@@ -58,7 +61,7 @@ test('disabled without a key; each cue produces a separate mono 24 kHz PCM WAV',
   }
   assert.deepEqual(scripts, lines);
   await narration.clip('another-example', expires, 0, lines[0]);
-  assert.equal(scripts.length, 4);
+  assert.equal(scripts.length, cues.length + 1);
 });
 
 test('rejects invalid input and cannot extend the original deadline', async t => {
@@ -72,7 +75,7 @@ test('rejects invalid input and cannot extend the original deadline', async t =>
     await assert.rejects(narration.clip(token, now + TTL, 0, lines[0]), status(503));
   for (const line of [' ', '123', 'x'.repeat(321), 'a\nb', 'a@example.test', 'See https://example.test'])
     await assert.rejects(narration.clip('link', now + TTL, 0, line), status(503));
-  await assert.rejects(narration.clip('link', now + TTL, 3 as NarrationCue, lines[0]), status(503));
+  await assert.rejects(narration.clip('link', now + TTL, 6 as NarrationCue, lines[0]), status(503));
   assert.equal(calls, 0);
 
   const expires = now + TTL - 10;
@@ -198,7 +201,7 @@ test('rolling spend budget counts failures, survives link expiry, and does not b
   });
   const expires = Date.now() + TTL;
   for (let i = 0; i < 20; i++) {
-    for (const cue of cues) {
+    for (const cue of cues.slice(0, 3)) {
       const result = narration.clip('link-' + i, expires, cue, lines[cue]);
       if (i === 19 && cue === 2) await result;
       else await assert.rejects(result, status(503));
