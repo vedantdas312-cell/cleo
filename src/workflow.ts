@@ -32,7 +32,7 @@ export function attachmentFilename(file: ToolAttachment) {
 }
 export type ToolRequest = {
   input: { delivery?:'web'|'vault';draft_id?:string;output_id?: string; session_id?: string; attachment_id?: string; source_id?: string; source_sha256?: string; offset?: number; changes?: Replacement[]; query?: string; skill_id?: string; draft?: unknown; events?: ContextEvent[]; before?: number; document_id?: string; request_id?: string;revision_id?:string;paragraph_id?:string;original?:string;replacement?:string };
-  context: { preflight?:boolean; approval?:{actionId?:string;decidedVia?:string}; phone?: string; agentId?: string; channel?: string | { channel?: string; isDirect?: boolean; provider?: string; teamId?: string; gateway?: string; userId?: string; messageId?: string; inboundText?: string }; internal?: boolean; attachments?: Record<string, ToolAttachment> };
+  context: { preflight?:boolean; heldBack?:boolean; silent?:boolean; approval?:{actionId?:string;decidedVia?:string}; phone?: string; agentId?: string; channel?: string | { channel?: string; channelId?: string; isDirect?: boolean; provider?: string; teamId?: string; gateway?: string; userId?: string; messageId?: string; inboundText?: string }; internal?: boolean; attachments?: Record<string, ToolAttachment> };
 };
 export type Config = { webhookKey: string; downloadSecret: string; publicUrl: string; keikiIdentity?: KeikiIdentity; attachmentOrigins: string[]; localOnly?: boolean; desktopToken?: string; desktopSender?: string };
 export function equalSecret(a: string, b: string) {

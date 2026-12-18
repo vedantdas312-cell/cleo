@@ -15,7 +15,8 @@ import { createServer, type IncomingMessage } from 'node:http';
 import { DocumentError } from './docx.ts';
 import { Workflow, equalSecret, type ToolRequest } from './workflow.ts';
 import { LegalSkillLibrary } from './legal-skills.ts';
-import {authenticateKeikiTool,authenticateExample,authenticateExampleSender,verifyKeikiIdentity} from './keiki-auth.ts';
+import { voiceConversation } from './speech/conversation.ts';
+import {authenticateKeikiTool,authenticateExample,authenticateExampleSender,verifyKeikiIdentity,verifySignedToolBody} from './keiki-auth.ts';
 import { serveLanding } from './landing.ts';
 
 async function readJson(request: IncomingMessage): Promise<{body: ToolRequest; raw: string}> {
@@ -105,6 +106,7 @@ export function createApp(workflow: Workflow, skills = new LegalSkillLibrary(), 
       if (request.method !== 'POST' || !reviewTools.has(url.pathname) && !['/tools/show_context_example', '/tools/render_voice_note', '/tools/remember_contract_context', '/tools/recall_contract_context', '/tools/read_contract', '/tools/read_contract_page', '/tools/redline_contract', '/tools/create_legal_draft', '/tools/list_review_skills', '/tools/get_review_skill'].includes(url.pathname)) return json(404, { error: 'Not found.' });
       const supplied = request.headers['x-orchid-api-key'];
       const legacyAuthenticated = typeof supplied === 'string' && equalSecret(supplied, workflow.config.webhookKey);
+      const voiceRequest = url.pathname === '/tools/render_voice_note';
       const exampleRoute=url.pathname==='/tools/show_context_example';
       const exampleDenied=(reason:'authentication'|'sender'|'marker')=>{
         const diagnostic=JSON.stringify({event:'example_denied',reason,time:new Date().toISOString()});
@@ -156,10 +158,29 @@ export function createApp(workflow: Workflow, skills = new LegalSkillLibrary(), 
         console.info('example_delivery:', 'delivery' in result ? result.delivery : 'protected');
         return json(200,result);
       }
+      if (voiceRequest && legacyAuthenticated &&
+          (request.headers['x-keiki-signature'] !== undefined || request.headers['x-keiki-timestamp'] !== undefined))
+        return denied();
       if (!legacyAuthenticated) {
-        if (!(identity&&authenticateKeikiTool(raw,request,body,identity,workflow))) return denied();
+        if (!identity || !(voiceRequest
+          ? verifySignedToolBody(raw, request, identity.secret)
+          : authenticateKeikiTool(raw, request, body, identity, workflow))) return denied();
         const replay=consumeDelivery(String(request.headers['x-keiki-signature']));
         if(replay)return json(replay,{error:replay===409?'Duplicate signed delivery.':'Retry later.'});
+      }
+      // Voice consumes only a script. Never register a group or a resumed turn
+      // as a private sender, or reuse voice eligibility for any other tool.
+      if (voiceRequest) {
+        const conversation = identity && voiceConversation(body?.context, identity);
+        if (!conversation || request.headers['x-orchid-internal'] === 'true')
+          return json(403, { error: 'A valid iMessage conversation is required.' });
+        if (!voice) return json(503, { error: 'Voice is unavailable. Reply once in text.' });
+        const input = body.input as { spoken?: unknown } | undefined;
+        try { return json(200, await voice.render(input?.spoken, conversation, workflow.config.publicUrl)); }
+        catch (error) {
+          if (error instanceof VoiceError) return json(422, { error: error.message });
+          return json(503, { error: 'Voice generation failed. Reply once in text.' });
+        }
       }
       try { await workflow.registerSender(body); }
       catch (error) {
@@ -176,26 +197,12 @@ export function createApp(workflow: Workflow, skills = new LegalSkillLibrary(), 
       }
       // Only after webhook authentication and sender verification. Keiki labels
       // direct iMessage worker turns as sms on the pinned iMessage gateway.
-      // Keep plain SMS without that gateway out of voice, cards and approvals.
+      // Keep plain SMS without that gateway out of cards and approvals.
       const source = body.context?.channel;
       const context = identity && typeof source === 'object' && source?.channel === 'sms' &&
         source.isDirect === true && source.gateway === identity.line
         ? { ...body.context, channel: { ...source, channel: 'imessage' } }
         : body.context;
-      if (url.pathname === '/tools/render_voice_note') {
-        const channel = context?.channel;
-        if (!identity || !channel || typeof channel !== 'object' || channel.channel !== 'imessage' ||
-            channel.isDirect !== true || context.preflight)
-          return json(403, { error: 'A verified direct iMessage is required.' });
-        if (!voice) return json(503, { error: 'Voice is unavailable. Reply once in text.' });
-        const owner = workflow.owner(body);
-        const input = body.input as { spoken?: unknown } | undefined;
-        try { return json(200, await voice.render(input?.spoken, owner, workflow.config.publicUrl)); }
-        catch (error) {
-          if (error instanceof VoiceError) return json(422, { error: error.message });
-          return json(503, { error: 'Voice generation failed. Reply once in text.' });
-        }
-      }
       if (url.pathname==='/tools/create_legal_draft') {
         const input=body.input as Record<string,unknown>;
         if(input?.destination==='matter'){

@@ -18,7 +18,7 @@ export function verifyKeikiIdentity(input:{rawBody:string;timestamp:string;signa
   return {owner,phone:body.sender.userId};
 }
 
-function verifySignedToolBody(raw:string,request:IncomingMessage,secret:string) {
+export function verifySignedToolBody(raw:string,request:IncomingMessage,secret:string) {
   const timestamp=request.headers['x-keiki-timestamp'],signature=request.headers['x-keiki-signature'];
   if(secret.length<32||typeof timestamp!=='string'||!/^\d+$/.test(timestamp)||
     typeof signature!=='string'||!/^sha256=[a-f0-9]{64}$/.test(signature))return false;
