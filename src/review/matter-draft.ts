@@ -57,7 +57,8 @@ export async function matterDraft(intake:Intake,history:Pick<History,'latest'>|u
   const gaps=draftGaps(draft);
   if(gaps.length)return repairDraft(gaps);
   const {bytes}=await createDraftDocx(draft);
-  // A fresh Drive listing catches changes not yet seen by the background scan.
+  // refresh always lists Drive recursively. The optional third parameter seals
+  // intake as complete even on new uploads; a draft request must not do that.
   const scan=await intake.refresh(m.owner,m.id);
   if(scan.added||scan.unsupported||!scan.files||!await current(pool))return stale();
   const latest=async()=>await history.latest(m.owner).then(row=>row.id===message,()=>false);

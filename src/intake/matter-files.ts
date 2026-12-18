@@ -13,6 +13,7 @@ export async function publish(pool:Pool,env:NodeJS.ProcessEnv,owner:string,matte
   stillCurrent?:(db:PoolClient)=>Promise<boolean>) {
   ensure(Number.isSafeInteger(revision) && revision>=0 && documents.length && documents.length<=20);
   ensure(new Set(documents.map(d=>d.name)).size===documents.length);
+  if(stillCurrent)ensure(guard && documents.length===1 && documents[0].category==='draft');
   const vault = await matterVault(pool,env,owner,matter);
   const {rows:[room]} = await pool.query(`SELECT r.id,r.folder,r.shared_drive FROM intake_rooms r
     JOIN intake_workspaces w ON w.owner=r.owner AND w.shared_drive=r.shared_drive
@@ -46,22 +47,32 @@ export async function publish(pool:Pool,env:NodeJS.ProcessEnv,owner:string,matte
   for (const {row,doc} of pending) {
     const mime = formats[doc.name.slice(doc.name.lastIndexOf('.')+1).toLowerCase() as keyof typeof formats];
     await transaction(pool,async db=>{
-      const {rows:[current]} = await db.query('SELECT revision FROM intake_outputs WHERE id=$1 FOR UPDATE',[row.id]);
-      if (current.revision) return;
+      const {rows:[current]} = await db.query('SELECT revision,published FROM intake_outputs WHERE id=$1 FOR UPDATE',[row.id]);
       const file = { id:row.id, name:doc.name, mime, size:row.size, folder:row.folder, matterFolder:room.folder,
         driveId:row.drive_id, sharedDrive:room.shared_drive, sha256:row.sha256 };
+      if(stillCurrent){
+        const fresh=async()=>!!(await db.query('SELECT FROM cr_matters WHERE id=$1 AND owner=$2 AND revision=$3 AND sealed FOR UPDATE',
+          [matter,owner,revision])).rowCount && await stillCurrent(db);
+        if(current.published){
+          ensure(await vault.check({...file,revision:current.revision}) && await fresh(),409);
+          return;
+        }
+        const pinned=await vault.releaseDraft(file,async pos=>doc.bytes.subarray(pos,pos+chunkSize),fresh);
+        await db.query('UPDATE intake_outputs SET revision=$2,published=true WHERE id=$1',[row.id,pinned]);
+        return;
+      }
+      if (current.revision) return;
       // A lost response is recovered via the stored Google ID and digest on the
       // next pass. Short generated files can restart without storing an upload URL.
-      if(stillCurrent)ensure(await stillCurrent(db),409);
       const pinned = await vault.transfer(file,async pos=>doc.bytes.subarray(pos,pos+chunkSize),null,async()=>{});
       await db.query('UPDATE intake_outputs SET revision=$2 WHERE id=$1',[row.id,pinned]);
     });
   }
+  if(stillCurrent)return;
   const ids=pending.map(x=>x.row.id);
   // Release the packet together after every document has a verified Drive revision.
   await transaction(pool,async db=>{
     if(guard)ensure((await db.query('SELECT FROM cr_matters WHERE id=$1 AND owner=$2 AND revision=$3 AND sealed FOR UPDATE',[matter,owner,revision])).rowCount,409);
-    if(stillCurrent)ensure(await stillCurrent(db),409);
     await db.query('UPDATE intake_outputs SET published=true WHERE id=ANY($1::uuid[]) AND room=$2 AND revision IS NOT NULL',
       [ids,room.id]);
   });

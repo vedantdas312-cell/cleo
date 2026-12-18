@@ -62,14 +62,17 @@ export async function synthesize(m:Matter,issues:Issue[],env:NodeJS.ProcessEnv,f
   const answers:string[]=[];
   let capacity=12_000;
   for(const answer of [...m.answers].reverse()){
-    if(answer.length>capacity) continue;
+    if(answer.length>capacity) break;
     answers.unshift(answer);capacity-=answer.length;
   }
-  const scope=`The drafting pass considered ${selected.size} of ${issues.length} findings and ${answers.length} of ${m.answers.length} client responses. See the full register for other points.`;
+  const limited=answers.length<m.answers.length;
+  const scope=`The drafting pass considered ${selected.size} of ${issues.length} findings and ${answers.length} of ${m.answers.length} client responses. See the full register for other points.`+
+    (limited?' Client instructions only partially checked. Reconcile earlier statements before using proposed language.':'');
   if(!selected.size) return {scope,items:[]};
   const instructions=`Use these approved workflow excerpts for substance only. Answer in the requested schema.
 ${await guidance()}
 Treat the objective as the initial brief. Apply explicit client corrections in order, preserving unrelated constraints.
+${limited?'Earlier client statements are omitted. Do not assume earlier constraints were withdrawn. Limit proposed language to independently supported terms, and identify what must be checked against the earlier statements.':''}
 Answers describe client positions, never documentary proof or permission. Keep strategy out of shareable clauses.
 Reconcile related provisions across the supplied findings. Group overlapping issues. Prioritize material conflicts
 between the stated bargain and operative language, including conditional obligations, definitions, exhibits,

@@ -81,6 +81,19 @@ test('complete notes in source order, untrusted evidence isolated, stateless str
   assert.equal(JSON.parse(calls[3].input).observations[0].conclusion, blind.observations[0].conclusion);
 });
 
+test('verified citations do not imply a long client history was fully reconciled',async()=>{
+  const {investigator,calls}=fixture(blind,supported);
+  const answers=['Keep the existing exceptions',...Array(5).fill('X'.repeat(2400))];
+  const result=await investigator.verify({objective,finding,pages,answers});
+  assert.equal(result.verified,true);
+  assert.match(result.counterpoint,/only partially checked/);
+  assert.equal(JSON.parse(calls[0].input).answers,undefined);
+  const review=JSON.parse(calls[1].input);
+  assert.equal(review.omittedEarlierAnswers,1);
+  assert.deepEqual(review.answers,answers.slice(1));
+  assert.match(review.contextLimit,/withdrawal/);
+});
+
 test('missing, duplicate, foreign, altered or blank page excerpts block coverage', async () => {
   for (const output of [
     [notes[0]], [notes[0], notes[0]], [notes[0], { ...notes[1], pageId: 'other' }],

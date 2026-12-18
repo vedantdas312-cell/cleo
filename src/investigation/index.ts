@@ -71,7 +71,8 @@ function clientContext(answers:string[]) {
   // accidentally reinstate an older instruction from before it.
   let remaining=12_000, start=answers.length;
   while(start>0 && answers[start-1].length<=remaining)remaining-=answers[--start].length;
-  return {answers:answers.slice(start),...(start?{omittedEarlierAnswers:start}:{})};
+  return {answers:answers.slice(start),...(start?{omittedEarlierAnswers:start,
+    contextLimit:'Earlier client statements are missing. Do not treat silence as withdrawal. Limit conclusions to documentary support and identify decisions requiring the earlier record.'}:{})};
 }
 
 function pageIndex(pages: Page[]): Map<string, string> {
@@ -204,9 +205,13 @@ export class Investigator {
     });
     const corroboration = observations.flatMap(item => item.sources);
     // Keep the first reading blind to client assertions. Reconcile only afterwards.
+    const context=clientContext(answers);
     const result = await request(this.fetchImpl, this.#apiKey, this.verifier, 'challenge_finding',
       challenge, reconcile + '\nUse client corrections chronologically to interpret the original objective, not as evidence. Verify against original pages. When a correction changes the result, revise or qualify the conclusion. If context is incomplete, flag the gap instead of guessing.',
-      { objective, pages, observations, gaps: blind.gaps, candidate, ...clientContext(answers) });
+      { objective, pages, observations, gaps: blind.gaps, candidate, ...context });
+    // Documentary verification is not verification of the full client brief.
+    // Always surface this limitation even if the challenge returns "supported".
+    if(context.omittedEarlierAnswers)candidate.counterpoint+='\nClient instructions only partially checked. Reconcile the '+context.omittedEarlierAnswers+' earlier client statement(s) in the instructions register before relying on this recommendation.';
     if (result.citations.length !== candidate.sources.length || result.citations.some((item, i) =>
       item.pageId !== candidate.sources[i].pageId || !originalQuote([candidate.sources[i].quote], item.quote))) {
       throw new Error('Incomplete investigation citation check.');

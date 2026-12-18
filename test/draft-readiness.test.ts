@@ -68,6 +68,14 @@ test('private Drive draft requires a fresh turn, current review and active exact
   await pool.query("UPDATE intake_receipts SET stage='discarded'");
   assert.equal((await run()).status,'refresh_draft');
   await pool.query("UPDATE intake_receipts SET stage='received'");
+  const refresh=intake.refresh;
+  intake.refresh=async()=>{
+    await pool.query("UPDATE intake_receipts SET stage='missing'");
+    return {files:1,added:0,unsupported:0};
+  };
+  assert.equal((await run()).status,'refresh_draft');
+  intake.refresh=refresh;
+  await pool.query("UPDATE intake_receipts SET stage='received'");
   assert.equal(writes,0);
   const result=await run();
   assert.equal(result.status,'published_draft');assert.ok(!('download_url' in result));
