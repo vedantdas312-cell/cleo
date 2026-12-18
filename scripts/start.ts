@@ -1,5 +1,6 @@
 import { noteKey } from '../src/speech/realtime.ts';
 import { VoiceNotes } from '../src/speech/voice.ts';
+import { Narration } from '../src/speech/narration.ts';
 import { PostgresStore } from '../src/store.ts';
 import { Workflow } from '../src/workflow.ts';
 import { createApp } from '../src/server.ts';
@@ -22,6 +23,7 @@ const config = {
   attachmentOrigins: required('KEIKI_ATTACHMENT_ORIGINS').split(',').map(s => s.trim()).filter(Boolean),
 };
 const voice = VoiceNotes.withKey(noteKey(process.env));
+const narration = Narration.withKey(noteKey(process.env));
 // Keep the voice credential out of document conversion and other child processes.
 delete process.env.CLEO_REALTIME_API_KEY;
 const port = Number(required('PORT'));
@@ -53,7 +55,7 @@ if (process.env.CLEO_REVIEW_ENABLED==='true') {
   review=new Review(store,config.keikiIdentity,process.env);
   await review.start();
 }
-const server = createApp(workflow,undefined,review,process.env.KEIKI_IDENTITY_SECRET,voice);
+const server = createApp(workflow,undefined,review,process.env.KEIKI_IDENTITY_SECRET,voice,narration);
 server.listen(port, process.env.CLEO_LOCAL_DB ? '127.0.0.1' : '0.0.0.0', () => console.log(`Cleo backend listening on port ${port}.`));
 let stopping = false;
 async function shutdown() {

@@ -2,7 +2,7 @@ import type { Lesson, Scene, Citation } from './scene.ts';
 import { screen } from './card-layout.ts';
 
 import { safe, amounts, shares, wording, calendarArt, artStyles } from './teaching.ts';
-const styles=artStyles+`
+export const styles=artStyles+`
 .reader h1{font-size:clamp(29px,9vw,40px);line-height:1.07;margin-top:12px}
 .reader .stage{margin:18px 0}.reader .impact{font-size:16px;line-height:1.4;padding-top:12px;border-top:1px solid var(--line)}.reader .impact small{display:block;color:#ffcb78;font-size:14px;line-height:1.45;margin-top:8px}.reader .assumption{font-size:15px;margin-bottom:12px}.reader .stage details{margin-top:8px}.reader .stage .sheet small:before{background:#62edba}.reader .stage .sheet.focus small:before{background:#ffd363}.reader .stage .sheet.focus mark{background:#ffd36330;border-color:#ffd363}
 .reader .sheet p{white-space:pre-line;font-size:16px}
