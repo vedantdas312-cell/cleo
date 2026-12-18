@@ -47,3 +47,20 @@ test('dilution shows holder change upfront and preserves small differences',()=>
   assert.doesNotMatch(calc(1000000000,1000000000,1),/100% to 100%/);
   assert.throws(()=>calc(4,3,1));
 });
+
+test('interactive requests require a tool result before the front replies',async()=>{
+  const {readFile}=await import('node:fs/promises');
+  const prompt=await readFile(new URL('../config/cleo-instructions.md',import.meta.url),'utf8');
+  const section=prompt.split('## Interactive explanation dispatch')[1].split('For every turn,')[0];
+  for(const phrase of ['front must delegate via task','show_context_example before writing',
+    'actual web_url and unlock_code','Do not send an interim reply','short acknowledgment',
+    'If the tool fails','the front sends','do not claim a link was sent'])
+    assert.ok(section.includes(phrase),phrase);
+  const config=JSON.parse(await readFile(new URL('../config/cleo-skill-tools.json',import.meta.url),'utf8'));
+  const description=config.tools.find((t:any)=>t.name==='show_context_example').description;
+  assert.match(description,/Call this tool before answering/);
+  assert.match(description,/actual web_url/);
+  assert.match(section,/ordinary reply tool/);
+  assert.match(section,/Never call send_widget/);
+  assert.match(description,/never send_widget/);
+});

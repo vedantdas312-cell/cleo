@@ -92,7 +92,11 @@ test('signed contextual example opens through Pages and survives replay',async()
     const response=await fetch(base+'/tools/show_context_example',{method:'POST',body,headers});
     assert.equal(response.status,200);
     assert.equal((await fetch(base+'/tools/show_context_example',{method:'POST',body,headers})).status,409,'signed replay');
-    const {web_url,unlock_code}=await response.json();
+    const receipt=await response.json();
+    assert.match(receipt.web_url,/^https:\/\/pages\.teyalaw\.com\/walk\/[A-Za-z0-9_-]{43}$/);
+    assert.match(receipt.unlock_code,/^\d{8}$/);
+    assert.equal(receipt.presentation,undefined);
+    const {web_url,unlock_code}=receipt;
     const load=async(url:string,init:RequestInit)=>fetch(base+new URL(url).pathname,init);
     const initial=await serve(new Request(web_url),{},load);
     assert.match(await initial.text(),/Open your walkthrough/);
