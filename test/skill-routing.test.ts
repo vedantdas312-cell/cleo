@@ -150,3 +150,33 @@ test('URP reasoning queries prioritize the matching tier skill', async () => {
     assert.notEqual(skills[0]?.id, excluded, query);
   }
 });
+
+test('domain-specific gap queries preserve domain routing over the generic URP workflow', async () => {
+  for (const [query, expected] of [
+    ['DORA gap analysis', 'grc-dora'],
+    ['regulatory policy gap analysis', 'anthropic-regulatory-policy-diff'],
+    ['GDPR gap analysis', 'grc-ccpa'],
+  ]) {
+    const { skills } = await library.list({ query });
+    assert.equal(skills[0]?.id, expected, query);
+    assert.notEqual(skills[0]?.id, 'urp-sp2-information-gap-analysis', query);
+  }
+});
+
+test('bare and unambiguously information or evidence gap analyses route to SP2', async () => {
+  for (const query of ['gap analysis', 'information gap analysis', 'evidence gap analysis']) {
+    const { skills } = await library.list({ query });
+    assert.equal(skills[0]?.id, 'urp-sp2-information-gap-analysis', query);
+  }
+});
+
+test('Cooley financing boosts require convertible or Series Seed context', async () => {
+  for (const [query, cooleyId] of [
+    ['asset-backed notes financing', 'cooley-series-seed-notes'],
+    ['asset-backed notes financing', 'cooley-series-seed-equity'],
+    ['Series A preferred stock financing', 'cooley-series-seed-equity'],
+    ['Series A preferred stock financing', 'cooley-series-seed-notes'],
+  ]) {
+    assert.notEqual((await library.list({ query })).skills[0]?.id, cooleyId, query);
+  }
+});

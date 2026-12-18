@@ -46,9 +46,9 @@ function msaQuery(query: string) {
 function legalSkillRoute(query: string) {
   const words = query.toLowerCase().replace(/[^a-z0-9]+/g, ' ');
   if (/\b(?:client scoping|client matter scope|scope (?:the )?client|scope (?:the )?request)\b/.test(words)) return 'teya-client-scope';
-  if (/\b(?:convertible notes?|seed notes?|notes financing|cooley series seed notes?)\b/.test(words)) return 'cooley-series-seed-notes';
-  if (/\b(?:series seed (?:preferred )?equity|seed equity|cooley series seed preferred|preferred stock financing)\b/.test(words)) return 'cooley-series-seed-equity';
-  if (/\b(?:gap analysis|information gap analysis|information gaps?)\b/.test(words)) return 'urp-sp2-information-gap-analysis';
+  if (/\b(?:convertible notes?|seed notes?|cooley series seed notes?)\b/.test(words)) return 'cooley-series-seed-notes';
+  if (/\b(?:series seed (?:preferred )?equity|seed equity|cooley series seed preferred)\b/.test(words)) return 'cooley-series-seed-equity';
+  if (/^(?:(?:(?:please )?(?:run|do|perform|conduct) )?(?:an? )?)?(?:(?:information|evidence) )?gap analysis$/.test(words)) return 'urp-sp2-information-gap-analysis';
   if (/\bdepth calibration\b/.test(words)) return 'urp-mc12-depth-calibration';
   if (/\b(?:stop analysis|when to stop|information sufficiency|stop investigating)\b/.test(words)) return 'urp-ip4-information-sufficiency-calibration';
   return null;
@@ -127,7 +127,9 @@ export class LegalSkillLibrary {
     const catalog = await this.catalog();
     const route = catalog.some(skill => skill.id === exactId) ? null : msaQuery(query);
     const targetedSkill = catalog.some(skill => skill.id === exactId) ? null : legalSkillRoute(query);
+    const cooleyContext = /\b(?:convertible|series seed|seed (?:notes?|equity|financing))\b/.test(query.toLowerCase());
     const matches = catalog.flatMap(skill => {
+      if (terms.length && !cooleyContext && skill.id.startsWith('cooley-series-seed-') && skill.id !== exactId) return [];
       const eligibility = MSA_ELIGIBILITY.get(skill.id);
       let priority = skill.id === targetedSkill ? 10 : 0;
       if (route && eligibility?.task === 'draft') {
