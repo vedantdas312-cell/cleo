@@ -58,7 +58,7 @@ export function renderOwnership(data:Ownership,expires:number):{html:string;poli
         <div class="ledger-line"><strong>Before</strong>${count} / ${fmt(existing)} → ${safe(before)}</div>
         <div class="ledger-line"><strong>After issuing ${fmt(added)} more</strong>${count} / ${total} → ${safe(after)}</div>
       </details>
-      <div class="controls" hidden><button class="primary" type="button" data-hear>Hear Teya (AI voice)</button>
+      <div class="controls" hidden><button class="primary" type="button" data-voice>Unmute Teya (AI voice)</button>
         <button type="button" data-pause disabled>Pause</button><button type="button" data-replay disabled>Replay</button>
       </div>
       <p class="small" role="status" data-status></p>

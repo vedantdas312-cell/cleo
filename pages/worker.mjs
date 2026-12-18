@@ -142,7 +142,13 @@ export async function serve(request, env, load = fetch) {
   // Only public, pre-rendered artwork. Never include a client, PIN, token or finding in metadata.
   const key = topic || 'review';
   const title = instant ? 'Teya · Illustrative example' : titles[key];
-  const meta = '<meta property="og:site_name" content="Teya"><meta property="og:title" content="'+title+
+  // A preview renderer may run JS in a focused, visible web view. Pass only
+  // a boolean to the player, never the incoming headers or identity.
+  const purpose = ['Sec-Purpose','Purpose','X-Purpose','X-Moz'].map(name => request.headers.get(name)).join(' ');
+  const preview = instant && (/preview/i.test(purpose) || (/prefetch/i.test(purpose) && !/prerender/i.test(purpose))
+    || /bot\b|crawler|spider|facebookexternalhit|linkpreview/i.test(request.headers.get('User-Agent') || ''));
+  const meta = (preview ? '<meta name="teya-preview" content="1">' : '') +
+    '<meta property="og:site_name" content="Teya"><meta property="og:title" content="'+title+
     '"><meta property="og:image" content="'+site+'/'+key+'.png"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630">';
   let html = null;
   if (request.method !== 'HEAD') {
