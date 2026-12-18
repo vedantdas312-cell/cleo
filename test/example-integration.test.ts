@@ -24,7 +24,7 @@ test('signed contextual example opens through Pages and survives replay',async()
   const base='http://127.0.0.1:'+(server.address() as {port:number}).port;
   try {
     const phone='+15555550100';
-    const input={topic:'ownership',title:'Dilution',steps:[{outcome:'New shares dilute existing holders.',assumption:'No new shares to the holder.'}],
+    const input={example_version:'hypothetical-v1',topic:'ownership',title:'Dilution',steps:[{outcome:'New shares dilute existing holders.',assumption:'No new shares to the holder.'}],
       question:'Were new shares allocated to you?',next:'Check the issue terms.',dilution:{holding:100,existing:1000,added:250}};
     const context={phone,agentId:identity.agentId,channel:{channel:'sms',gateway:identity.line,isDirect:true,userId:phone}};
     const body=JSON.stringify({input,context}), timestamp=String(Date.now());
@@ -37,6 +37,41 @@ test('signed contextual example opens through Pages and survives replay',async()
       const signed={...headers,'x-keiki-signature':'sha256='+createHmac('sha256',identity.secret).update(timestamp+'.'+denied).digest('hex')};
       assert.notEqual((await fetch(base+'/tools/show_context_example',{method:'POST',body:denied,headers:signed})).status,200);
     }
+    let tick=Date.now();
+    const signedPost=async(ctx:any,extra:any={},path='show_context_example',time=++tick,marker=true)=>{
+      const payload=JSON.stringify({input:{...input,...extra,...(!marker?{example_version:undefined}:{})},context:ctx});
+      const signature='sha256='+createHmac('sha256',identity.secret).update(String(time)+'.'+payload).digest('hex');
+      return fetch(base+'/tools/'+path,{method:'POST',body:payload,headers:{'content-type':'application/json',
+        'x-keiki-timestamp':String(time),'x-keiki-signature':signature}});
+    };
+    for(const delivery of ['web','vault']){
+      const r=await signedPost({...context,channel:{channel:'sms',userId:phone}},{delivery});
+      assert.equal(r.status,200);const out=await r.json();assert.ok(out.web_url);assert.equal(out.presentation,undefined);
+    }
+    assert.equal((await signedPost({...context,channel:{...context.channel,chatId:'direct-chat-123',
+      inboundText:'A message mentioning imsg:chat:example'}})).status,200);
+    const apple='example@example.com';
+    assert.equal((await signedPost({...context,phone:apple,channel:{channel:'imessage',provider:'photon',
+      teamId:identity.line,isDirect:true,userId:apple}})).status,200);
+    for(const channel of [
+      {channel:'sms',userId:phone,provider:'photon'},
+      {...context.channel,gateway:'wrong-line'}, {...context.channel,provider:'unknown'},
+      {...context.channel,userId:'+15555550101'}, {...context.channel,isDirect:false},
+      {...context.channel,channelId:'group'}, {...context.channel,gateway:'imsg:chat:123'},
+      {channel:'sms',userId:phone,channelId:'imsg:chat:123'}
+    ])assert.notEqual((await signedPost({...context,channel})).status,200);
+    for(const flags of [{internal:true},{preflight:true},{conversationId:'imsg:chat:123'}])
+      assert.notEqual((await signedPost({...context,...flags})).status,200);
+    assert.notEqual((await signedPost(context,{},'show_context_example',Date.now()-400000)).status,200);
+    assert.notEqual((await signedPost(context,{},'read_contract')).status,200);
+    assert.notEqual((await signedPost(context,{},'show_context_example',++tick,false)).status,200);
+    assert.equal(await store.getSender(workflow.ownerForSender(phone),identity.agentId,identity.line),undefined);
+    const schema=JSON.parse(await (await import('node:fs/promises')).readFile(new URL('../config/cleo-skill-tools.json',import.meta.url),'utf8'))
+      .tools.find((t:any)=>t.name==='show_context_example');
+    assert.deepEqual(schema.input_schema.properties.delivery.enum,['web','vault']);
+    assert.deepEqual(schema.input_schema.properties.example_version.enum,['hypothetical-v1']);
+    assert.ok(schema.input_schema.required.includes('example_version'));
+    assert.match(schema.description,/web link/);
     const response=await fetch(base+'/tools/show_context_example',{method:'POST',body,headers});
     assert.equal(response.status,200);
     const {web_url,unlock_code}=await response.json();
