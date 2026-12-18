@@ -184,10 +184,14 @@
     {
       "name": "create_legal_draft",
       "path": "/tools/create_legal_draft",
-      "description": "Create a new Word draft from complete user-authorised text after intake and source selection. Checks text round-trip and persistence, not legal accuracy or visual layout. Return the exact download_url as a temporary download link to the requesting conversation; it expires in 15 minutes. If an attachment is requested, use Keiki download_url then send_file to attach the original bytes. Keep draft_id associated with this document.",
+      "description": "Only for a requested NEW Word draft after intake. For a completed private Drive review use destination=matter, matter_id, draft_token from this turn’s review_evidence recall and exact source quotes. Publish only to 03 Drafts & Revisions. For separate standalone drafts only, use destination=standalone and omit all matter fields. Resolve revise_draft or refresh_draft internally before delivery. No legal clearance.",
       "input_schema": {
         "type": "object",
         "properties": {
+          "destination": {"type":"string","enum":["standalone","matter"]},
+          "matter_id": {"type":"string"},
+          "draft_token": {"type":"string"},
+          "sources": {"type":"array","minItems":1,"items":{"type":"object","properties":{"page_id":{"type":"string"},"quote":{"type":"string","minLength":12}},"required":["page_id","quote"],"additionalProperties":false}},
           "draft": {
             "type": "object",
             "properties": {
@@ -232,7 +236,7 @@
           }
         },
         "required": [
-          "draft"
+          "draft", "destination"
         ],
         "additionalProperties": false
       }

@@ -60,7 +60,7 @@ test('complete notes in source order, untrusted evidence isolated, stateless str
   assert.deepEqual(reviewed, notes);
   const [candidate] = await investigator.analyze({ ...analysis, notes: reviewed });
   assert.deepEqual(candidate, { ...finding, verified: false });
-  const result = await investigator.verify({ objective, finding: candidate, pages });
+  const result = await investigator.verify({ objective, finding: candidate, pages, answers:['Use the buyer perspective instead.'] });
   assert.deepEqual(result, { ...finding, verified: true });
   assert.equal(candidate.verified, false);
   assert.deepEqual(calls.map(call => call.model), ['reader', 'challenger', 'challenger', 'challenger']);
@@ -76,6 +76,7 @@ test('complete notes in source order, untrusted evidence isolated, stateless str
   assert.deepEqual(JSON.parse(calls[0].input), { objective, pages });
   assert.deepEqual(JSON.parse(calls[1].input).answers, analysis.answers);
   assert.deepEqual(JSON.parse(calls[2].input), { objective, pages });
+  assert.deepEqual(JSON.parse(calls[3].input).answers,['Use the buyer perspective instead.']);
   assert.deepEqual(JSON.parse(calls[3].input).candidate, finding);
   assert.equal(JSON.parse(calls[3].input).observations[0].conclusion, blind.observations[0].conclusion);
 });
