@@ -11,7 +11,7 @@ import { createServer, type IncomingMessage } from 'node:http';
 import { DocumentError } from './docx.ts';
 import { Workflow, equalSecret, type ToolRequest } from './workflow.ts';
 import { LegalSkillLibrary } from './legal-skills.ts';
-import {authenticateKeikiTool,authenticateExample,verifyKeikiIdentity} from './keiki-auth.ts';
+import {authenticateKeikiTool,authenticateExample,authenticateExampleSender,verifyKeikiIdentity} from './keiki-auth.ts';
 import { serveLanding } from './landing.ts';
 
 async function readJson(request: IncomingMessage): Promise<{body: ToolRequest; raw: string}> {
@@ -101,6 +101,18 @@ export function createApp(workflow: Workflow, skills = new LegalSkillLibrary(), 
       if (request.method !== 'POST' || !reviewTools.has(url.pathname) && !['/tools/show_context_example', '/tools/render_voice_note', '/tools/remember_contract_context', '/tools/recall_contract_context', '/tools/read_contract', '/tools/read_contract_page', '/tools/redline_contract', '/tools/create_legal_draft', '/tools/list_review_skills', '/tools/get_review_skill'].includes(url.pathname)) return json(404, { error: 'Not found.' });
       const supplied = request.headers['x-orchid-api-key'];
       const legacyAuthenticated = typeof supplied === 'string' && equalSecret(supplied, workflow.config.webhookKey);
+      const exampleRoute=url.pathname==='/tools/show_context_example';
+      const exampleDenied=(reason:'authentication'|'sender'|'marker')=>{
+        const diagnostic=JSON.stringify({event:'example_denied',reason,time:new Date().toISOString()});
+        console.warn(diagnostic);
+        try{writeFileSync(join(tmpdir(),'cleo-last-example-denial.json'),diagnostic,{mode:0o600});}
+        catch{/* Diagnostics must not change authorization. */}
+        return json(401,{error:'Unauthorized.'});
+      };
+      // A legacy key must never mask a partial or mixed signed request.
+      if(exampleRoute&&supplied!==undefined&&
+        (!legacyAuthenticated||request.headers['x-keiki-signature']!==undefined||
+          request.headers['x-keiki-timestamp']!==undefined))return exampleDenied('authentication');
       const signedCandidate = supplied === undefined && identity && typeof request.headers['x-keiki-signature'] === 'string' && typeof request.headers['x-keiki-timestamp'] === 'string';
       const denied = () => {
         // Keyed fingerprint allows an operator to diagnose a mismatched credential without recording it.
@@ -111,19 +123,25 @@ export function createApp(workflow: Workflow, skills = new LegalSkillLibrary(), 
         try { writeFileSync(join(tmpdir(), 'cleo-last-webhook-auth.json'), diagnostic, { mode: 0o600 }); } catch { /* Authentication must still fail closed. */ }
         return json(401, { error: 'Unauthorized.' });
       };
-      if (!legacyAuthenticated && !signedCandidate) return denied();
+      if (!legacyAuthenticated && !signedCandidate) return exampleRoute?exampleDenied('authentication'):denied();
       if (!request.headers['content-type']?.startsWith('application/json')) return json(415, { error: 'Use application/json.' });
       const {body,raw} = await readJson(request);
-      const exampleRoute=url.pathname==='/tools/show_context_example';
       const exampleMarker=(body.input as any)?.example_version;
       // Keiki signs the body independently of the URL. Reserve a marker for
       // examples and reject it on every other tool before authentication or binding.
       if(!exampleRoute&&exampleMarker!==undefined)return denied();
       if(exampleRoute){
-        if(!signedCandidate||!identity||exampleMarker!=='hypothetical-v1'||
-          !authenticateExample(raw,request,body,identity))return denied();
-        const replay=consumeDelivery(String(request.headers['x-keiki-signature']));
-        if(replay)return json(replay,{error:replay===409?'Duplicate signed delivery.':'Retry later.'});
+        const configured=workflow.config.keikiIdentity;
+        if(!configured)return exampleDenied('authentication');
+        if(exampleMarker!=='hypothetical-v1')return exampleDenied('marker');
+        if(legacyAuthenticated){
+          if(!authenticateExampleSender(body,configured,true))return exampleDenied('sender');
+        }else{
+          if(!signedCandidate||!identity||!authenticateExample(raw,request,body,identity))
+            return exampleDenied('sender');
+          const replay=consumeDelivery(String(request.headers['x-keiki-signature']));
+          if(replay)return json(replay,{error:replay===409?'Duplicate signed delivery.':'Retry later.'});
+        }
         try{return json(200,examples.issue(body.input,{channel:'imessage',isDirect:true}));}
         catch{return json(422,{error:'Example unavailable. Explain in text.'});}
       }

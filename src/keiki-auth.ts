@@ -42,6 +42,12 @@ export function authenticateKeikiTool(raw:string,request:IncomingMessage,body:To
 export function authenticateExample(raw:string,request:IncomingMessage,body:ToolRequest,
   identity:{secret:string;agentId:string;line:string}) {
   if(!verifySignedToolBody(raw,request,identity.secret))return false;
+  return authenticateExampleSender(body,identity,true);
+}
+
+// Authentication is performed by the caller. Sparse envelopes are allowed only
+// for this anonymous example tool after successful webhook authentication.
+export function authenticateExampleSender(body:ToolRequest,identity:{agentId:string;line:string},allowSparse=false) {
   const c=body?.context as any,ch=c?.channel;
   if(!identity.agentId||!identity.line||c?.agentId!==identity.agentId||!ch||typeof ch!=='object'||
     c.preflight||c.internal||c.heldBack||c.silent||ch.isDirect===false||
@@ -58,7 +64,7 @@ export function authenticateExample(raw:string,request:IncomingMessage,body:Tool
     !(/^\+[1-9]\d{7,14}$/.test(handle)||/^[A-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Z0-9-]+(?:\.[A-Z0-9-]+)+$/i.test(handle)))return false;
   if(ch.channel!=='sms'&&ch.channel!=='imessage')return false;
   const sparse=ch.channel==='sms'&&Object.keys(ch).every(k=>k==='channel'||k==='userId');
-  if(sparse)return true;
+  if(sparse)return allowSparse;
   if(ch.isDirect!==true||ch.provider!==undefined&&!['photon','blooio'].includes(ch.provider)||
     ch.teamId!==undefined&&ch.teamId!==identity.line||
     ch.gateway!==undefined&&ch.gateway!==identity.line)return false;
