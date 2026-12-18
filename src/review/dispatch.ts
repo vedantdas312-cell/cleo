@@ -65,7 +65,7 @@ export class Dispatch {
         -- Append to one conversation in order, even during a retry. Evidence can still run in parallel.
         AND NOT (j.kind='memory' AND (j.ref LIKE 'client/%' OR j.ref LIKE 'output/%') AND EXISTS (
           SELECT FROM cr_jobs prior WHERE prior.matter=j.matter AND prior.kind='memory'
-          AND (prior.ref LIKE 'client/%' OR prior.ref LIKE 'output/%') AND prior.state IN ('running','pending','budget')
+          AND (prior.ref LIKE 'client/%' OR prior.ref LIKE 'output/%') AND prior.state IN ('running','pending','budget','blocked')
           AND (prior.created,prior.id)<(j.created,j.id)))
         ORDER BY CASE WHEN kind='notice' THEN 0
           WHEN kind='memory' AND (ref LIKE 'client/%' OR ref LIKE 'output/%') THEN 1

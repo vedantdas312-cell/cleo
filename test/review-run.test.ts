@@ -27,11 +27,11 @@ test('Drive context is available before a report, without restarting analysis fo
     return Response.json({id:body.id,status:'queued'});
   });
   const review=Object.assign(Object.create(Review.prototype),{db,memory}) as Review;
-  const style={matter_id:m.id,answer:'Use two bullets',request_id:'1',output_only:true};
+  const style={matter_id:m.id,answer:'Use two bullets',request_id:'1',output_only:true,output_scope:'answer'};
   await review.tool('owner','review_answer',style);
   await review.tool('owner','review_answer',style);
   assert.equal((await db.owned('owner',m.id)).revision,m.revision);
-  await assert.rejects(review.tool('owner','review_answer',{...style,output_only:false}),/already in use/);
+  await assert.rejects(review.tool('owner','review_answer',{...style,output_only:false,output_scope:undefined}),/already in use/);
   await review.tool('owner','review_answer',{matter_id:m.id,answer:'No adoption yet',request_id:'2'});
   assert.deepEqual((await db.owned('owner',m.id)).answers,['No adoption yet']);
   const recall={matter_id:m.id,recall_context:true};
@@ -57,6 +57,62 @@ test('Drive context is available before a report, without restarting analysis fo
   assert.equal(sent.length,2);assert.equal(sent[0].id,sent[1].id);
   assert.ok(sent.every(b=>b.taskType==='memory'&&b.date));
   assert.equal((await pool.query("SELECT FROM cr_jobs WHERE state<>'done'")).rowCount,0);
+  await assert.rejects(review.tool('owner','review_answer',{...style,request_id:'no-scope',output_scope:undefined}),/scope/);
+  await assert.rejects(review.tool('owner','review_answer',{...style,output_scope:'draft'}),/already in use/);
+  await assert.rejects(review.tool('owner','review_answer',{...style,request_id:'bad',output_only:false}),/scope/);
+  assert.equal(result.recent_client_messages[0].output_scope,'answer');
+  assert.equal(result.recent_client_messages[1].output_scope,null);
+  assert.equal(JSON.parse(sent[0].content).output_scope,'answer');
+});
+test('a blocked draft turn holds later corrections until ordered replay, not unrelated evidence',{skip:!database},async t=>{
+  const ns='blocked_'+randomUUID().replaceAll('-','');
+  const root=new Pool({connectionString:database});
+  await root.query('CREATE SCHEMA '+ns);
+  const pool=new Pool({connectionString:database,options:'-c search_path='+ns});
+  t.after(async()=>{await pool.end();await root.query('DROP SCHEMA '+ns+' CASCADE');await root.end();});
+  await pool.query(intakeSchema);await pool.query(schema);
+  const db=new Ledger(pool,true);
+  const m=await db.create('owner','Compare the worksheets','start',false);
+  const review=Object.assign(Object.create(Review.prototype),{db}) as Review;
+  const style={matter_id:m.id,request_id:'draft-1',answer:'Use one paragraph',output_only:true,output_scope:'draft'};
+  await review.tool('owner','review_answer',style);
+  await db.finish('owner',m.id,'Corrected total is proposed','clarify-1');
+  const {rows:[blocked]}=await pool.query("UPDATE cr_jobs SET state='blocked',attempts=3 WHERE ref LIKE 'output/%' RETURNING id,ref");
+  await pool.query("INSERT INTO cr_jobs(id,matter,revision,kind,ref) VALUES($1,$2,0,'memory','objective')",[randomUUID(),m.id]);
+  const posted:any[]=[];
+  const memory=new Supermemory('test',async(_,options)=>{
+    const body=JSON.parse(String(options?.body));
+    posted.push(JSON.parse(body.content));
+    return Response.json({id:body.id,status:'queued'});
+  });
+  const unexpected=()=>{throw Error('Only memory jobs should run');};
+  const runner=new Runner(db,{memory,review:unexpected,analyze:unexpected,extract:unexpected,notify:unexpected,verify:unexpected});
+  const callbacks:Array<{id:string;lease:string}>=[];
+  const dispatch=new Dispatch(pool,runner,{TRIGGER_SECRET_KEY:'mock',CLEO_TASK_SECRET:'s'.repeat(32)},async(_,init)=>{
+    callbacks.push(JSON.parse(String(init?.body)).payload);
+    return Response.json({id:'scheduled'});
+  });
+  const next=async()=>{
+    await dispatch.tick();
+    assert.equal(callbacks.length,1);
+    const job=callbacks.shift()!;
+    await runner.run(job.id,job.lease);
+    return job.id;
+  };
+  await next();
+  assert.equal(posted[0].originalObjective,m.objective);
+  await dispatch.tick();assert.equal(callbacks.length,0);
+  await assert.rejects(review.tool('owner','review_answer',{...style,answer:'Changed'}),/already in use/);
+  await review.tool('owner','review_answer',style);
+  await review.tool('owner','review_answer',style);
+  assert.equal(await next(),blocked.id);
+  assert.equal(posted[1].output_scope,'draft');
+  assert.equal(posted[1].text,style.answer);
+  await next();
+  assert.equal(posted[2].text,'Corrected total is proposed');
+  const jobs=await pool.query("SELECT ref,attempts FROM cr_jobs WHERE state='done' AND id=$1",[blocked.id]);
+  assert.deepEqual(jobs.rows,[{ref:blocked.ref,attempts:4}]);
+  assert.equal((await pool.query('SELECT FROM cr_events')).rowCount,2);
 });
 test('private review, replay, worker recovery, late amendment, verification and memory', {skip:!database},async t=>{
   const ns='review_'+randomUUID().replaceAll('-','');

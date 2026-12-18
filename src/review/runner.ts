@@ -117,13 +117,14 @@ export class Runner {
       if(ref.startsWith('client/')||ref.startsWith('output/')){
         const output=ref.startsWith('output/');
         const position=output?0:Number(ref.slice(7));
-        const {rows:[event]}=await pool.query(`SELECT answer,created FROM cr_events WHERE matter=$1
+        const {rows:[event]}=await pool.query(`SELECT answer,created,output_scope FROM cr_events WHERE matter=$1
           AND output_id IS NOT DISTINCT FROM $2::uuid ORDER BY created,event OFFSET $3 LIMIT 1`,
           [m.id,output?ref.slice(7):null,position]);
         const statement=output?event?.answer:m.answers[position];
         if(!statement)throw Error('Missing client statement.');
         const at=event?.answer===statement?event.created?.toISOString():undefined;
         const context={role:'user',text:statement,at,event:job.id,sequence:output?undefined:position+1,
+          output_scope:output?event.output_scope:undefined,
           status:output?'Output preference only':'Client statement, not documentary proof'};
         await svc.memory.add(ns,conversationId(ns),JSON.stringify(context),'client_context',at);
         return async()=>({submitted:1});
