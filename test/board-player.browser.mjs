@@ -91,7 +91,12 @@ test('blocked autoplay keeps the board blank until a tap outside the prompt',asy
   await page.getByRole('button',{name:'Tap anywhere to start'}).waitFor();
   await page.click('summary');
   await page.click('summary');
-  await page.evaluate(()=>document.querySelector('[data-start]').click());
+  await page.evaluate(async()=>{
+    for (const selector of ['[data-start]','[data-voice]','[data-replay]','[data-pause]'])
+      document.querySelector(selector).dispatchEvent(new MouseEvent('click',{bubbles:true}));
+    await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+  });
+  assert.equal(await page.locator('[data-start]').isVisible(),true);
   assert.equal(await page.locator('svg.chalk g').count(),0);
   assert.equal(await page.locator('[data-caption]').textContent(),'');
   assert.equal(await page.locator('.controls').isVisible(),false);
@@ -104,6 +109,18 @@ test('blocked autoplay keeps the board blank until a tap outside the prompt',asy
   assert.deepEqual(posts,[0,1,2,3,4]);
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),390);
   if(process.env.BOARD_CAPTURE)await page.screenshot({path:process.env.BOARD_CAPTURE+'/approval.png',fullPage:true});
+});
+test('the start surface matches the SVG in portrait and short landscape',async t=>{
+  const {page,posts}=await open(t,data,true);
+  await page.locator('[data-start]').waitFor();
+  for(const [width,height] of [[390,844],[844,390]]) {
+    await page.setViewportSize({width,height});
+    const board=await page.locator('svg.chalk').boundingBox();
+    const prompt=await page.locator('[data-start]').boundingBox();
+    for(const key of ['x','y','width','height'])assert.ok(Math.abs(board[key]-prompt[key])<1,key);
+    assert.equal(await page.locator('[data-start]').evaluate(el=>getComputedStyle(el).textTransform),'none');
+  }
+  assert.deepEqual(posts,[]);
 });
 test('a touchscreen tap on the blank board starts speech and drawing together',async t=>{
   const {page,posts}=await open(t,data,true);
@@ -120,7 +137,15 @@ test('keyboard activation starts a blocked board once',async t=>{
   const {page,posts}=await open(t,data,true);
   const start=page.getByRole('button',{name:'Tap anywhere to start'});
   await start.waitFor();
+  const gate=Promise.withResolvers();
+  await page.route('**/narration',async route=>{await gate.promise;await route.fallback();});
   await start.press('Enter');
+  try {
+    assert.equal(await page.locator('[data-board-player]:focus').count(),1);
+    await page.locator('[data-voice]').waitFor();
+    await page.keyboard.press('Tab');
+    assert.equal(await page.locator('[data-voice]:focus').count(),1);
+  } finally { gate.resolve(); }
   await page.getByText('Step 1 of 4',{exact:true}).waitFor();
   assert.equal(posts.filter(n=>n===0).length,1);
 });

@@ -325,12 +325,20 @@ if ('IntersectionObserver' in window) {
   window.addEventListener('resize', checkView);
   requestAnimationFrame(checkView);
 }
-voice.addEventListener('click', () => controller ? mute() : start());
-replay.addEventListener('click', () => {
+function trustedControl(event) {
+  return event.isTrusted && !expired && !controls.hidden && !event.currentTarget.disabled;
+}
+voice.addEventListener('click', event => {
+  if (trustedControl(event)) controller ? mute() : start();
+});
+replay.addEventListener('click', event => {
+  if (!trustedControl(event)) return;
   if (clips.length === beats.length) return start();
   stop(); elapsed = 0; status.textContent = ''; runSilent();
 });
-pause.addEventListener('click', togglePause);
+pause.addEventListener('click', event => {
+  if (trustedControl(event)) togglePause();
+});
 
 document.addEventListener('visibilitychange', visibility);
 document.addEventListener('prerenderingchange', visibility);
@@ -341,6 +349,7 @@ document.addEventListener('click', event => {
   const checking = autoplay && controls.hidden && controller;
   if (!event.isTrusted || expired || !(waiting || checking) || !foreground() || !visible || !inView()) return;
   if (!prompt.contains(event.target) && event.target.closest('details,button,a,input,select,textarea')) return;
+  if (event.detail === 0 && prompt.contains(event.target)) root.focus({preventScroll:true});
   start();
 });
 setTimeout(expire, Math.max(0, deadline - Date.now()));
