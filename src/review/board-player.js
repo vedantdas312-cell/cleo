@@ -4,6 +4,9 @@ const root = document.querySelector('[data-board-player]');
 if (!root) throw new Error('Board player root is missing');
 
 const find = selector => root.querySelector(selector);
+const prompt = find('[data-start]');
+const controls = find('.controls');
+let waiting = false;
 const voice = find('[data-voice]');
 const pause = find('[data-pause]');
 const replay = find('[data-replay]');
@@ -175,10 +178,20 @@ async function unlock(automatic) {
   startup.abort();
 }
 
+function requestTap() {
+  stop();
+  waiting = true;
+  prompt.hidden = false;
+  controls.hidden = true;
+  status.textContent = '';
+}
+
 async function start(automatic = false) {
   if (expired || suspending || !foreground()) return;
   if (Date.now() >= deadline) return expire();
   opened = true;
+  waiting = false;
+  prompt.hidden = true;
   stop();
   autoplay = automatic;
   controller = new AbortController();
@@ -189,19 +202,26 @@ async function start(automatic = false) {
   replay.disabled = true;
   status.textContent = '';
   elapsed = 0;
-  runSilent();
+  renderer.reset();
+  delete root.dataset.step;
+  caption.textContent = '';
   try {
     await unlock(automatic);
     if (signal.aborted) return;
-    if (!audible()) return mute();
-    // Audio focus can disappear even before the first clip is ready.
-    // Abort the pending request or source and continue drawing silently.
+    if (automatic && !audible()) return requestTap();
+    controls.hidden = false;
+    if (!audible()) return unavailable();
+    // Draw with the first audio frame. Continue silently if audio focus is lost.
     context.onstatechange = () => {
       if (!signal.aborted && !paused && context.state !== 'running') mute();
     };
     play(0, signal);
   } catch {
-    if (!signal.aborted) mute();
+    if (!signal.aborted) {
+      if (automatic) return requestTap();
+      controls.hidden = false;
+      unavailable();
+    }
   }
 }
 
@@ -255,6 +275,7 @@ function runSilent() {
   silent(performance.now());
 }
 function mute() {
+  controls.hidden = false;
   if (playing && cueClock) elapsed = starts[Number(root.dataset.step)] + Math.min(drawingTime, cueClock());
   stop();
   status.textContent = '';
@@ -280,7 +301,10 @@ function visibility(event) {
   if (Date.now() >= deadline) return expire();
   if (event?.type === 'pagehide' || event?.type === 'blur' || !foreground() || (autoplay && !visible)) {
     if (playing && !paused) togglePause();
-    else if (!playing && controller) mute();
+    else if (!playing && controller) {
+      if (autoplay && controls.hidden) requestTap();
+      else mute();
+    }
   } else if (visible && !opened && inView()) {
     start(true);
   } else if (visible && drawing) {
@@ -301,15 +325,31 @@ if ('IntersectionObserver' in window) {
   window.addEventListener('resize', checkView);
   requestAnimationFrame(checkView);
 }
-voice.addEventListener('click', () => controller ? mute() : start());
-replay.addEventListener('click', () => {
+function trustedControl(event) {
+  return event.isTrusted && !expired && !controls.hidden && !event.currentTarget.disabled;
+}
+voice.addEventListener('click', event => {
+  if (trustedControl(event)) controller ? mute() : start();
+});
+replay.addEventListener('click', event => {
+  if (!trustedControl(event)) return;
   if (clips.length === beats.length) return start();
   stop(); elapsed = 0; status.textContent = ''; runSilent();
 });
-pause.addEventListener('click', togglePause);
+pause.addEventListener('click', event => {
+  if (trustedControl(event)) togglePause();
+});
 
 document.addEventListener('visibilitychange', visibility);
 document.addEventListener('prerenderingchange', visibility);
 for (const name of ['pageshow', 'pagehide', 'focus', 'blur']) window.addEventListener(name, visibility);
-find('.controls').hidden = Boolean(preview);
+// A native button handles keyboard and assistive activation. Accept a tap
+// elsewhere too, but never start speech from transcript navigation or scripts.
+document.addEventListener('click', event => {
+  const checking = autoplay && controls.hidden && controller;
+  if (!event.isTrusted || expired || !(waiting || checking) || !foreground() || !visible || !inView()) return;
+  if (!prompt.contains(event.target) && event.target.closest('details,button,a,input,select,textarea')) return;
+  if (event.detail === 0 && prompt.contains(event.target)) root.focus({preventScroll:true});
+  start();
+});
 setTimeout(expire, Math.max(0, deadline - Date.now()));
