@@ -4130,6 +4130,42 @@
       "status": "available",
       "legalAccuracy": "not-validated; verify current authority and user playbook",
       "files": [{"path":"skills/legal/cleo/teya-client-scope/SKILL.md","sha256":"b9f9cb4f3ca00b694ac20bdc7a58d4650f630c494c8c621c8da66f18fbafdb67","bytes":3974}]
+    },
+    {
+      "id": "cooley-series-seed-equity",
+      "name": "Series Seed equity financing review",
+      "description": "Review a Delaware Series Seed preferred equity packet, reconcile documents and capitalization, and flag bracketed choices and discrepancies without treating precedent as agreed. Use for preferred-stock seed financing, not convertible notes.",
+      "jurisdiction": "United States; source forms designed for Delaware companies",
+      "language": "English",
+      "license": "CC0-1.0",
+      "sourceRepository": "CooleyLLP/seriesseed",
+      "sourceRevision": "0d705f2b0704ddf01a6aa450a762eb9251b2085f",
+      "sourcePath": "equity/ (workflow is original; upstream forms are CC0 reference only)",
+      "author": "Cleo (original workflow; source forms by CooleyLLP and Series Seed contributors)",
+      "path": "skills/legal/cleo/cooley-series-seed-equity/SKILL.md",
+      "supportingFiles": [],
+      "requiresUserTemplate": false,
+      "status": "available-reference; source documents checked per request",
+      "legalAccuracy": "not-validated; verify current law, documents and counsel positions",
+      "files": [{"path":"skills/legal/cleo/cooley-series-seed-equity/SKILL.md","sha256":"39f365fd1a5108d4eea820c2242a66652382dd14fb65f6917929e5e99f371e9a","bytes":3202}]
+    },
+    {
+      "id": "cooley-series-seed-notes",
+      "name": "Series Seed convertible note review",
+      "description": "Review the Cooley Series Seed convertible promissory note package, compare note and term sheet, reconcile conversion and capitalization mechanics, and flag bracketed choices without treating precedent as agreed. Use for convertible notes, not priced equity.",
+      "jurisdiction": "United States; source forms designed for Delaware companies",
+      "language": "English",
+      "license": "CC0-1.0",
+      "sourceRepository": "CooleyLLP/seriesseed",
+      "sourceRevision": "0d705f2b0704ddf01a6aa450a762eb9251b2085f",
+      "sourcePath": "notes/ (workflow is original; upstream forms are CC0 reference only)",
+      "author": "Cleo (original workflow; source forms by CooleyLLP and Series Seed contributors)",
+      "path": "skills/legal/cleo/cooley-series-seed-notes/SKILL.md",
+      "supportingFiles": [],
+      "requiresUserTemplate": false,
+      "status": "available-reference; source documents checked per request",
+      "legalAccuracy": "not-validated; verify current law, documents and counsel positions",
+      "files": [{"path":"skills/legal/cleo/cooley-series-seed-notes/SKILL.md","sha256":"b39e883202e10105a3f73d1dc88be4325409c800a0d86631c535a4ff77a9dac7","bytes":2800}]
     }
   ]
 }
