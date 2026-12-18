@@ -34,11 +34,18 @@ function draw(step, elapsed) {
 
 let frame, context, source, controller;
 let playing = false, paused = false, expired = false;
-let opened = false, visible = false, elapsed = 0, last;
+let opened = false, visible = false, autoplay = false, elapsed = 0, last;
+const diagram = find('.chalk') || find('.experiment');
+function inView() {
+  // IntersectionObserver can lag behind a scroll by a frame.
+  const box = diagram.getBoundingClientRect();
+  return box.top < innerHeight && box.bottom > 0 && box.left < innerWidth && box.right > 0;
+}
 const preview = document.querySelector('meta[name="teya-preview"]');
 const foreground = () => !preview && !document.prerendering && document.visibilityState === 'visible'
   && window.top === window && document.hasFocus();
-const audible = () => foreground() && !paused && context.state === 'running' && Date.now() < deadline;
+const audible = () => foreground() && (!autoplay || (visible && inView()))
+  && !paused && context.state === 'running' && Date.now() < deadline;
 const clips = [];
 let upcoming;
 function show(step, clock) {
@@ -57,6 +64,7 @@ function show(step, clock) {
 function stop() {
   controller?.abort();
   controller = undefined;
+  autoplay = false;
   upcoming = undefined;
   drawing = false;
   cancelAnimationFrame(frame);
@@ -184,6 +192,7 @@ async function start(automatic = false) {
   if (Date.now() >= deadline) return expire();
   opened = true;
   stop();
+  autoplay = automatic;
   controller = new AbortController();
   const { signal } = controller;
   resumeCue = undefined;
@@ -208,6 +217,7 @@ async function togglePause() {
   if (Date.now() >= deadline) return expire();
   const { signal } = controller;
   paused = !paused;
+  if (!paused) autoplay = false; // Explicit Resume, possibly below the diagram.
   pause.textContent = paused ? 'Resume' : 'Pause';
   status.textContent = paused ? 'Paused.' : 'Resuming…';
   try {
@@ -273,10 +283,10 @@ function silent(now) {
 function visibility(event) {
   last = undefined;
   if (Date.now() >= deadline) return expire();
-  if (event?.type === 'pagehide' || event?.type === 'blur' || !foreground()) {
+  if (event?.type === 'pagehide' || event?.type === 'blur' || !foreground() || (autoplay && !visible)) {
     if (playing && !paused) togglePause();
     else if (!playing && controller) mute();
-  } else if (visible && !opened) {
+  } else if (visible && !opened && inView()) {
     start(true);
   } else if (visible && drawing) {
     cancelAnimationFrame(frame);
@@ -300,10 +310,12 @@ if ('IntersectionObserver' in window) {
     visible = entry.isIntersecting && entry.intersectionRatio > 0;
     visibility();
   });
-  observer.observe(find('.chalk') || find('.experiment'));
+  observer.observe(diagram);
 } else {
-  visible = true;
-  requestAnimationFrame(visibility);
+  const checkView = () => { visible = inView(); visibility(); };
+  window.addEventListener('scroll', checkView, { passive: true });
+  window.addEventListener('resize', checkView);
+  requestAnimationFrame(checkView);
 }
 voice.addEventListener('click', () => controller ? mute() : start());
 replay.addEventListener('click', () => start());

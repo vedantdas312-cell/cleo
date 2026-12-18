@@ -61,6 +61,12 @@ async function open(t, { blocked, initial, reduce, preview } = {}) {
     window.posts = [];
     window.fetch = (...args) => {
       window.posts.push([window.contexts.at(-1)?.state, document.visibilityState, document.prerendering]);
+      if (state === 'fetching') {
+        return new Promise((_,reject) => args[1].signal.addEventListener('abort', () => {
+          window.cancelled = true;
+          reject(new Error('aborted'));
+        }));
+      }
       return send(...args);
     };
     window.paths = new Set();
@@ -135,6 +141,23 @@ test('slow device startup only posts once the context reports running', async t 
   assert.deepEqual(requests,[0,1]);
   assert.deepEqual(await page.evaluate(()=>window.posts),Array(2).fill(['running','visible',false]));
 });
+
+for (const initial of ['starting','fetching']) {
+  test('scrolling away cancels automatic audio while ' + initial, async t => {
+    const {page,requests} = await open(t,{initial});
+    await page.waitForFunction(mode => mode === 'starting' ? window.contexts.length : window.posts.length, initial);
+    await page.evaluate(() => {
+      document.body.style.paddingBottom = '150vh';
+      window.scrollTo(0, document.body.scrollHeight);
+    });
+    await page.getByText('Unmute Teya (AI voice)').waitFor();
+    if (initial === 'fetching') assert.equal(await page.evaluate(()=>window.cancelled),true);
+    await page.evaluate(() => window.scrollTo(0,0));
+    await page.waitForFunction(() => document.querySelector('[data-step="1"]'));
+    assert.equal(await page.evaluate(()=>window.posts.length),initial === 'starting' ? 0 : 1);
+    assert.deepEqual(requests,[]);
+  });
+}
 
 test('external suspension releases the audio clock without retrying', async t => {
   const {page,requests,state} = await open(t);
