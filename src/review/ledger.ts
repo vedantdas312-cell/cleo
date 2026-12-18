@@ -199,6 +199,20 @@ export class Ledger {
       return retried.rowCount??0;
     });
   }
+  // Called with the matter locked. Pre-upgrade reviews could have answers
+  // without jobs until the first report. Materialize that prefix before any
+  // new turn is dispatchable, retaining event times and numeric tie order.
+  async backfillClientTurns(q:PoolClient,m:Matter) {
+    if(!m.answers.length)return;
+    await q.query(`WITH history AS (
+        SELECT created,row_number() OVER (ORDER BY created,event)-1 AS n
+        FROM cr_events WHERE matter=$1 AND output_id IS NULL
+      )
+      INSERT INTO cr_jobs(id,matter,revision,kind,ref,created)
+      SELECT gen_random_uuid(),$1,0,'memory','client/'||i,COALESCE(h.created,now())
+      FROM generate_series(0,$2::int-1) AS turns(i) LEFT JOIN history h ON h.n=i
+      ON CONFLICT (matter,revision,kind,ref) DO NOTHING`,[m.id,m.answers.length]);
+  }
   // Only an authenticated new turn or a validated replay can reopen a failed
   // conversation. Preserve the job, attempt count and past budget reservations.
   private async retryConversationHead(q:PoolClient,id:string) {
@@ -217,6 +231,7 @@ export class Ledger {
         if(outputOnly ? scope!=='answer'&&scope!=='draft'&&scope!=='both' : scope!==undefined)
           throw new DocumentError('Specify output_scope only for preferences: answer, draft or both.');
         if(outputOnly&&!this.memoryEnabled)throw new DocumentError('Supermemory is not configured. Preference not saved.');
+        if(this.memoryEnabled)await this.backfillClientTurns(q,m);
         const outputId=outputOnly?randomUUID():null;
         const added=await q.query('INSERT INTO cr_events(matter,event,answer,output_id,output_scope,created) VALUES($1,$2,$3,$4,$5,clock_timestamp()) ON CONFLICT DO NOTHING',[id,event,answer,outputId,scope??null]);
         if (!added.rowCount) {

@@ -147,6 +147,39 @@ test('a blocked draft turn holds later corrections until ordered replay, not unr
   assert.deepEqual(jobs.rows,[{ref:blocked.ref,attempts:4}]);
   assert.equal((await pool.query('SELECT FROM cr_events')).rowCount,2);
 });
+test('a pre-report correction includes unqueued historical answers before and after report backfill',{skip:!database},async t=>{
+  const ns='legacy_'+randomUUID().replaceAll('-','');
+  const root=new Pool({connectionString:database});
+  await root.query('CREATE SCHEMA '+ns);
+  const pool=new Pool({connectionString:database,options:'-c search_path='+ns});
+  t.after(async()=>{await pool.end();await root.query('DROP SCHEMA '+ns+' CASCADE');await root.end();});
+  await pool.query(intakeSchema);await pool.query(schema);
+  const legacy=new Ledger(pool);
+  const matter=await legacy.create('owner','Compare the worksheets','start',false);
+  const id=matter.id;
+  await legacy.finish('owner',id,'Original worksheet','z');
+  await legacy.finish('owner',id,'First correction','a');
+  await pool.query("UPDATE cr_events SET created='2026-01-01T10:00:00Z' WHERE matter=$1",[id]);
+  const db=new Ledger(pool,true);
+  await db.finish('owner',id,'Use replacement','new');
+  const m=await db.owned('owner',id);
+  const sent:string[]=[];
+  const unexpected=()=>{throw Error('Unexpected service');};
+  const runner=new Runner(db,{memory:{add:async(_,__,text)=>{sent.push(text);return {};}},
+    review:unexpected,analyze:unexpected,extract:unexpected,notify:unexpected,verify:unexpected});
+  const {rows:[latest]}=await pool.query("SELECT * FROM cr_jobs WHERE ref='client/2'");
+  await runner.prepare(latest,m);
+  const report=await runner.prepare({...latest,kind:'report',ref:'preliminary'},m);
+  await db.tx(q=>report(q,m));
+  await runner.prepare(latest,m);
+  const texts=(s:string)=>s.split('\n').map(line=>JSON.parse(line).text);
+  assert.deepEqual(texts(sent[1]),m.answers);
+  assert.deepEqual(texts(sent[0]),m.answers);
+  assert.equal(sent[0],sent[1]);
+  const jobs=await pool.query("SELECT ref,created FROM cr_jobs WHERE matter=$1 AND kind='memory' ORDER BY ref",[id]);
+  assert.equal(jobs.rowCount,3);
+  for(const row of jobs.rows.slice(0,2))assert.equal(row.created.toISOString(),'2026-01-01T10:00:00.000Z');
+});
 test('private review, replay, worker recovery, late amendment, verification and memory', {skip:!database},async t=>{
   const ns='review_'+randomUUID().replaceAll('-','');
   const root=new Pool({connectionString:database});

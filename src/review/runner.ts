@@ -214,9 +214,7 @@ export class Runner {
       return async(q,current)=>{
         const {rows:[stats]}=await q.query(`SELECT count(*)::int AS findings,count(*) FILTER(WHERE result->>'verified'='true')::int AS verified
         FROM cr_jobs WHERE matter=$1 AND revision=$2 AND state='done' AND kind='verify'`,[m.id,m.revision]);
-        // Backfill older matters only. The unique job key deduplicates already queued turns.
-        if(svc.memory)for(let i=0;i<current.answers.length;i++)
-          await this.ledger.enqueue(q,{...current,revision:0},'memory','client/'+i);
+        if(svc.memory)await this.ledger.backfillClientTurns(q,current);
         if(current.updates) await this.ledger.enqueue(q,current,'notice','reviewed');
         return {...stats,...published};
       };
