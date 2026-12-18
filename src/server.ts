@@ -10,7 +10,8 @@ import { createServer, type IncomingMessage } from 'node:http';
 import { DocumentError } from './docx.ts';
 import { Workflow, equalSecret, type ToolRequest } from './workflow.ts';
 import { LegalSkillLibrary } from './legal-skills.ts';
-import {authenticateKeikiTool,verifyKeikiIdentity} from './keiki-auth.ts';
+import { voiceConversation } from './speech/conversation.ts';
+import {authenticateKeikiTool,verifyKeikiIdentity,verifyKeikiToolSignature} from './keiki-auth.ts';
 import { serveLanding } from './landing.ts';
 
 async function readJson(request: IncomingMessage): Promise<{body: ToolRequest; raw: string}> {
@@ -103,8 +104,11 @@ export function createApp(workflow: Workflow, skills = new LegalSkillLibrary(), 
       if (!legacyAuthenticated && !signedCandidate) return denied();
       if (!request.headers['content-type']?.startsWith('application/json')) return json(415, { error: 'Use application/json.' });
       const {body,raw} = await readJson(request);
+      const voiceRequest = url.pathname === '/tools/render_voice_note';
       if (!legacyAuthenticated) {
-        if (!(identity&&authenticateKeikiTool(raw,request,body,identity,workflow))) return denied();
+        if (!identity || !(voiceRequest
+          ? verifyKeikiToolSignature(raw, request, identity)
+          : authenticateKeikiTool(raw, request, body, identity, workflow))) return denied();
         const signature=String(request.headers['x-keiki-signature']), now=Date.now();
         for(const [key,until] of deliveries){
           if(until>=now) break;
@@ -113,6 +117,20 @@ export function createApp(workflow: Workflow, skills = new LegalSkillLibrary(), 
         if(deliveries.has(signature))return json(409,{error:'Duplicate signed delivery.'});
         if(deliveries.size>=50000)return json(503,{error:'Retry later.'});
         deliveries.set(signature,now+600000);
+      }
+      // Voice consumes only a script. Never register a group or a resumed turn
+      // as a private sender, or reuse voice eligibility for any other tool.
+      if (voiceRequest) {
+        const conversation = identity && voiceConversation(body?.context, identity);
+        if (!conversation || request.headers['x-orchid-internal'] === 'true')
+          return json(403, { error: 'A valid iMessage conversation is required.' });
+        if (!voice) return json(503, { error: 'Voice is unavailable. Reply once in text.' });
+        const input = body.input as { spoken?: unknown } | undefined;
+        try { return json(200, await voice.render(input?.spoken, conversation, workflow.config.publicUrl)); }
+        catch (error) {
+          if (error instanceof VoiceError) return json(422, { error: error.message });
+          return json(503, { error: 'Voice generation failed. Reply once in text.' });
+        }
       }
       try { await workflow.registerSender(body); }
       catch (error) {
@@ -129,26 +147,12 @@ export function createApp(workflow: Workflow, skills = new LegalSkillLibrary(), 
       }
       // Only after webhook authentication and sender verification. Keiki labels
       // direct iMessage worker turns as sms on the pinned iMessage gateway.
-      // Keep plain SMS without that gateway out of voice, cards and approvals.
+      // Keep plain SMS without that gateway out of cards and approvals.
       const source = body.context?.channel;
       const context = identity && typeof source === 'object' && source?.channel === 'sms' &&
         source.isDirect === true && source.gateway === identity.line
         ? { ...body.context, channel: { ...source, channel: 'imessage' } }
         : body.context;
-      if (url.pathname === '/tools/render_voice_note') {
-        const channel = context?.channel;
-        if (!identity || !channel || typeof channel !== 'object' || channel.channel !== 'imessage' ||
-            channel.isDirect !== true || context.preflight)
-          return json(403, { error: 'A verified direct iMessage is required.' });
-        if (!voice) return json(503, { error: 'Voice is unavailable. Reply once in text.' });
-        const owner = workflow.owner(body);
-        const input = body.input as { spoken?: unknown } | undefined;
-        try { return json(200, await voice.render(input?.spoken, owner, workflow.config.publicUrl)); }
-        catch (error) {
-          if (error instanceof VoiceError) return json(422, { error: error.message });
-          return json(503, { error: 'Voice generation failed. Reply once in text.' });
-        }
-      }
       if (reviewTools.has(url.pathname)) {
         if (!review) return json(200,{status:'not_configured',instruction:'Private review is unavailable. Do not request confidential uploads in chat.'});
         if (!body.input || typeof body.input!=='object' || Array.isArray(body.input)) return json(400,{error:'Expected review input.'});

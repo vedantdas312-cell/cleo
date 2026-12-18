@@ -21,7 +21,6 @@ export function encodeNote(pcm: Buffer) {
 export class VoiceNotes {
   private clips = new Map<string, { bytes: Buffer; expires: number }>();
   private busy = new Set<string>();
-  private recent = new Map<string, number>();
   private generate: (s: string) => Promise<Buffer>;
   constructor(generate: (s: string) => Promise<Buffer>) { this.generate = generate; }
 
@@ -29,16 +28,13 @@ export class VoiceNotes {
     return key ? new VoiceNotes(async spoken => encodeNote(await record(spoken, key))) : undefined;
   }
 
-  async render(input: unknown, owner: string, base: string) {
+  async render(input: unknown, conversation: string, base: string) {
     if (typeof input !== 'string' || input.trim().length < 4 || input.length > 420 ||
         input.trim().split(/\s+/).length > 65 || /[\p{Cc}\p{Cf}]|https?:|www\.|@/iu.test(input) ||
         !/\p{L}/u.test(input)) throw new VoiceError('Use short plain speech without links or addresses.');
-    const now = Date.now();
-    for (const [id, until] of this.recent) if (until <= now) this.recent.delete(id);
-    if (this.busy.has(owner) || this.recent.has(owner) || this.busy.size >= 3 || this.clips.size + this.busy.size >= 32 ||
-        this.recent.size >= 32) throw new VoiceError('Voice is busy. Reply once in text.');
-    this.recent.set(owner, now + 30_000);
-    this.busy.add(owner);
+    if (this.busy.has(conversation) || this.busy.size >= 3 || this.clips.size + this.busy.size >= 32)
+      throw new VoiceError('Voice is busy. Reply once in text.');
+    this.busy.add(conversation);
     try {
       const bytes = await this.generate(input.trim());
       if (bytes.length < 1024 || bytes.length > 1024 * 1024 || bytes.toString('ascii', 4, 8) !== 'ftyp')
@@ -48,8 +44,8 @@ export class VoiceNotes {
       setTimeout(() => this.clips.delete(path), 180_000).unref();
       const filename = 'teya-' + randomBytes(8).toString('hex') + '.m4a';
       return { download_url: new URL(path, base).href, filename, voice: true,
-        instruction: 'Download privately using download_url. Call send_file once with this exact filename and voice=true in the same direct iMessage. No caption, attachment fallback, link or resend.' };
-    } finally { this.busy.delete(owner); }
+        instruction: 'Download privately with download_url using the exact filename. Worker returns the saved sandbox path privately to the front agent. Only the front agent calls send_file once with that path and voice=true in this same iMessage chat. No caption, attachment fallback, link or resend.' };
+    } finally { this.busy.delete(conversation); }
   }
 
   get(path: string) {

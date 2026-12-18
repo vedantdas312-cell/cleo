@@ -106,6 +106,12 @@ test('Keiki receives ordered voice preferences before delegation and retains saf
   assert.match(rules[3], /text for a typed message.*after audio/);
   assert.match(routing, /Pass the chosen format.*worker.*Only for a selected native voice reply.*no voice permission/);
   assert.doesNotMatch(routing, /When asked for audio or a voice note|explicit format request always wins|sends a voice note, delegate immediately/i);
+  assert.match(routing, /including groups.*Never use private chats/);
+  assert.match(routing, /worker uses render_voice_note and download_url.*returns the saved sandbox path.*Only the front agent calls send_file once.*voice=true in the same chat/);
+  assert.match(instructions, /worker must return the saved sandbox path.*never call send_file or reply.*Only the front agent calls send_file once/);
+  assert.match(instructions, /proactive voice updates in verified direct chats only/);
+  assert.match(current.tools.find(t => t.name === 'render_voice_note').description,
+    /Only the front agent calls send_file with voice=true in this same direct or group iMessage/);
   assert.match(instructions, /never opts the client into future updates or approves an action/);
   assert.match(instructions, /Only for a selected native voice reply.*render_voice_note once/);
   assert.match(instructions, /figures, deadlines, document links.*separate text/);

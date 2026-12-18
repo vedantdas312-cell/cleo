@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHmac } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { EventEmitter, once } from 'node:events';
 import type { RealtimeSession } from '@openai/agents/realtime';
@@ -58,7 +59,7 @@ test('one isolated recording uses the companion profile, sends only the script, 
   }
 });
 
-test('rejects unsafe scripts, repeated renders, silence and expired clips', async t => {
+test('rejects unsafe scripts, concurrent duplicates, silence and expired clips without a cooldown', async t => {
   let n = 0;
   const notes = new VoiceNotes(async () => { n++; return encodeNote(pcm); });
   assert.equal(VoiceNotes.withKey(''), undefined);
@@ -67,17 +68,30 @@ test('rejects unsafe scripts, repeated renders, silence and expired clips', asyn
   }
   assert.equal(n,0);
   assert.throws(() => encodeNote(Buffer.alloc(48000)), /silent/);
-  const clip = await notes.render(spoken, 'a', 'https://example.org');
+  const first = notes.render(spoken, 'a', 'https://example.org');
+  await assert.rejects(notes.render(spoken,'a','https://example.org'), /busy/);
+  const clip = await first;
   const path = new URL(clip.download_url).pathname;
   assert.ok(notes.get(path));
-  await assert.rejects(notes.render(spoken,'a','https://example.org'), /busy/);
-  assert.equal(n,1);
+  const next = await notes.render(spoken,'a','https://example.org');
+  assert.notEqual(next.download_url,clip.download_url);
+  assert.equal(n,2);
   const now = Date.now();
   t.mock.method(Date,'now',()=>now + 181000);
   assert.equal(notes.get(path), undefined);
 });
 
-test('direct iMessage only, internal download and real audio encode and decode without a provider call', async t => {
+test('failed generation allows an immediate retry', async () => {
+  let attempts = 0;
+  const notes = new VoiceNotes(async () => {
+    if (++attempts === 1) throw new Error('interrupted');
+    return encodeNote(pcm);
+  });
+  await assert.rejects(notes.render(spoken,'a','https://example.org'), /interrupted/);
+  assert.equal((await notes.render(spoken,'a','https://example.org')).voice,true);
+});
+
+test('direct iMessage, internal download and real audio encode and decode without a provider call', async t => {
   const identity = {agentId:'test',line:'line'};
   const dir = mkdtempSync(join(tmpdir(), 'teya-note-'));
   const store = new LocalStore(join(dir, 'test.sqlite'));
@@ -117,7 +131,7 @@ test('direct iMessage only, internal download and real audio encode and decode w
   assert.equal(reply.status,200);
   const clip = await reply.json();
   assert.equal(clip.voice,true);
-  assert.match(clip.instruction,/voice=true/);
+  assert.match(clip.instruction,/Worker returns the saved sandbox path.*Only the front agent calls send_file once.*voice=true/);
   assert.deepEqual(scripts,[spoken,spoken]);
   const path = new URL(clip.download_url).pathname;
   assert.match(path,/^\/speech\/[\w-]{32}\.m4a$/);
@@ -128,9 +142,63 @@ test('direct iMessage only, internal download and real audio encode and decode w
   const decoded = execFileSync('ffmpeg',['-v','error','-xerror','-i','pipe:0','-f','s16le','pipe:1'],
     { input:Buffer.from(await result.arrayBuffer()) });
   assert.ok(decoded.length >= pcm.length && decoded.some(b=>b!==0));
-  // The legacy channel and the worker resolve to the same owner and rate limit.
-  const repeated = await post();
-  assert.equal(repeated.status,422);
-  assert.match((await repeated.json()).error, /busy/);
-  assert.equal(scripts.length,2);
+  assert.equal((await post()).status,200);
+  assert.equal(scripts.length,3);
+});
+
+test('group and resumed voice requests cannot register senders or use private tools', async t => {
+  const identity = {agentId:'test', line:'line'};
+  const secret = 's'.repeat(32), webhookKey = 'w'.repeat(32);
+  const dir = mkdtempSync(join(tmpdir(), 'teya-routing-'));
+  const store = new LocalStore(join(dir, 'test.sqlite'));
+  const workflow = new Workflow(store,{webhookKey,downloadSecret:'d'.repeat(32),
+    publicUrl:'https://example.org',attachmentOrigins:['https://example.org'],keikiIdentity:identity});
+  const audio = await encodeNote(pcm);
+  let renders = 0;
+  const voice = new VoiceNotes(async () => { renders++; return audio; });
+  const server = createApp(workflow,undefined,undefined,secret,voice);
+  server.listen(0,'127.0.0.1'); await once(server,'listening');
+  t.after(() => { server.close(); store.db.close(); rmSync(dir, {recursive:true, force:true}); });
+  const base = 'http://127.0.0.1:' + (server.address() as {port:number}).port + '/tools/';
+  const phone = '+15555550199', appleId = 'user@example.org';
+  const direct = {channel:'sms',userId:phone};
+  const group = {...direct,provider:'photon',gateway:identity.line,channelId:'room',isDirect:false};
+  const room = {phone:'imsg:chat:room',channel:group};
+  const resumed = {phone,channel:direct};
+  const apple = {phone:appleId,channel:{...direct,userId:appleId}};
+  const request = (context:object, signed:boolean, signingKey=secret) => {
+    const body = JSON.stringify({input:{spoken},context:{agentId:identity.agentId,...context}});
+    const stamp = String(Date.now());
+    const headers = {'content-type':'application/json',...(signed ? {
+      'x-keiki-timestamp':stamp,
+      'x-keiki-signature':'sha256='+createHmac('sha256',signingKey).update(stamp+'.'+body).digest('hex'),
+    } : {'x-orchid-api-key':webhookKey})};
+    return (tool='render_voice_note') => fetch(base+tool,{method:'POST',headers,body});
+  };
+
+  assert.equal((await request(room,true,'wrong')()).status,401);
+  for (const context of [
+    {...room,internal:true}, {...room,preflight:true}, {...room,agentId:'wrong'},
+    {...room,channel:direct}, {...resumed,channel:group}, {...resumed,channel:{...direct,channelId:'room'}},
+    {...resumed,channel:{...direct,userId:appleId}}, {...resumed,channel:{...direct,isDirect:false}},
+    {...resumed,channel:{...direct,channel:'api'}}, {...resumed,channel:{...direct,isDirect:'true'}},
+    ...[{channelId:undefined},{channelId:''},{gateway:'other'},{gateway:undefined},{provider:'unknown'},
+      {userId:undefined},{isDirect:true},{isDirect:undefined},{teamId:'other'}]
+      .map(patch => ({...room,channel:{...group,...patch}})),
+  ]) assert.equal((await request(context,false)()).status,403);
+  assert.equal(renders,0);
+
+  for (const context of [room,resumed,apple,{phone,channel:{...direct,gateway:identity.line}}]) {
+    for (const signed of [false,true]) {
+      const send = request(context,signed);
+      assert.equal((await send()).status,200);
+      if (signed) assert.equal((await send()).status,409);
+      for (const tool of ['read_contract','recall_contract_context','open_review','review_updates','review_invitation']) {
+        assert.equal((await request(context,signed)(tool)).status,signed ? 401 : 422);
+      }
+    }
+    const owner = workflow.ownerForSender(context.phone);
+    assert.equal(await store.getSender(owner,identity.agentId,identity.line),undefined);
+  }
+  assert.equal(renders,8);
 });

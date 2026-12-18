@@ -20,15 +20,18 @@ export function verifyKeikiIdentity(input:{rawBody:string;timestamp:string;signa
 
 export function authenticateKeikiTool(raw:string,request:IncomingMessage,body:ToolRequest,
   identity:{secret:string;agentId:string;line:string},workflow:Workflow){
-    // Same documented signing algorithm as the identity callback. The unique
-    // configured agent secret authenticates the sender; ChannelEnvelope is
-    // platform-stamped, outside the model's input object.
-    const timestamp = request.headers['x-keiki-timestamp'], signature = request.headers['x-keiki-signature'];
-    if (!identity.agentId || !identity.line || identity.secret.length < 32 || typeof timestamp !== 'string' ||
-      typeof signature !== 'string' || !/^\d+$/.test(timestamp) || !/^sha256=[a-f0-9]{64}$/.test(signature)) return false;
-    const instant = Number(timestamp) < 1e12 ? Number(timestamp) * 1000 : Number(timestamp);
-    if (!Number.isFinite(instant) || Math.abs(Date.now() - instant) > 300000) return false;
-    const expected = createHmac('sha256', identity.secret).update(timestamp + '.' + raw).digest();
-    if (!timingSafeEqual(expected, Buffer.from(signature.slice(7), 'hex'))) return false;
-    try { verifiedKeikiSender(body,identity); workflow.owner(body); return true; } catch { return false; }
+  if (!verifyKeikiToolSignature(raw, request, identity)) return false;
+  try { verifiedKeikiSender(body,identity); workflow.owner(body); return true; } catch { return false; }
+}
+
+// Authenticating the delivery does not grant access to a private account.
+export function verifyKeikiToolSignature(raw: string, request: IncomingMessage,
+  identity: { secret: string; agentId: string; line: string }) {
+  const timestamp = request.headers['x-keiki-timestamp'], signature = request.headers['x-keiki-signature'];
+  if (!identity.agentId || !identity.line || identity.secret.length < 32 || typeof timestamp !== 'string' ||
+    typeof signature !== 'string' || !/^\d+$/.test(timestamp) || !/^sha256=[a-f0-9]{64}$/.test(signature)) return false;
+  const instant = Number(timestamp) < 1e12 ? Number(timestamp) * 1000 : Number(timestamp);
+  if (!Number.isFinite(instant) || Math.abs(Date.now() - instant) > 300000) return false;
+  const expected = createHmac('sha256', identity.secret).update(timestamp + '.' + raw).digest();
+  return timingSafeEqual(expected, Buffer.from(signature.slice(7), 'hex'));
 }
