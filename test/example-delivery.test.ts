@@ -86,19 +86,34 @@ test('a missing write scope restores ordinary reply with the same link and answe
   assert.ok(!('unlock_code' in page));
 });
 
+test('a matching definitive rejection hands the original link back once without a second POST',async()=>{
+  for(const status of [201,502]){
+    const {calls,delivery}=provider(()=>Response.json({conversationId,status:'rejected',operationId:'op'},{status}));
+    const page=example();
+    const first=await delivery.deliver(request,identity,page);
+    assert.equal(first,page);
+    assert.equal(first.delivery,'front');
+    assert.match(first.answer,/20% to 16%/);
+    assert.equal(await delivery.deliver(request,identity,example()),page);
+    assert.equal(calls.filter(c=>c.method==='POST').length,1);
+  }
+});
+
 test('ambiguous receipts never cause a duplicate, a false delivery or a leaked link',async()=>{
   for(const send of [
     ()=>{throw Error('private data');},
     ()=>new Response(null,{status:503}),
     ()=>Response.json({conversationId:'wrong',status:'accepted',operationId:'op'},{status:201}),
     ()=>Response.json({conversationId,status:'queued',operationId:'op'},{status:202}),
-    ()=>Response.json({conversationId,status:'rejected',operationId:'op'},{status:201}),
+    ()=>Response.json({conversationId:'wrong',status:'rejected',operationId:'op'},{status:201}),
+    ()=>Response.json({conversationId,status:'rejected',code:'send_blocked',operationId:'op'},{status:502}),
+    ()=>Response.json({conversationId,status:'delivery_unknown',operationId:'op'},{status:202}),
     ()=>Response.json({conversationId,status:'accepted',operationId:'op'},{status:202})
   ]){
     const {calls,delivery}=provider(send);
     for(let i=0;i<2;i++){
       const out=await delivery.deliver(request,identity,example());
-      assert.ok('delivery' in out&&['unknown','queued','rejected'].includes(out.delivery));
+      assert.ok('delivery' in out&&['unknown','queued'].includes(out.delivery));
       assert.ok(!('delivered' in out)&&!('web_url' in out));
       assert.match(out.answer,/16%/);
       assert.doesNotMatch(JSON.stringify(out),/private data/);

@@ -8,7 +8,7 @@ type Page = ReturnType<ExamplePages['issue']>;
 type Instant = Extract<Page, {access:'instant'}>;
 type Result = Instant | {
   access: 'instant'; answer: string;
-  delivery: 'accepted' | 'queued' | 'unknown' | 'rejected';
+  delivery: 'accepted' | 'queued' | 'unknown';
   delivered?: string; instruction: string;
 };
 
@@ -74,16 +74,19 @@ export class ExampleDelivery {
       // Only a definitive capability failure can fall back to in-thread reply.
       // An accepted, queued or ambiguous request must never expose another URL.
       if ([401,403,404].includes(response.status)) return page;
-      if (![201,202].includes(response.status)) return unknown;
+      if (![201,202,502].includes(response.status)) return unknown;
       const receipt = await response.json();
       if (receipt.conversationId !== conversationId || typeof receipt.operationId !== 'string' ||
           !receipt.operationId.trim()) return unknown;
+      // Only a definitive non-send for this exact destination permits handoff.
+      // Never route around a guard, opt-out or other explicit policy restriction.
+      if (receipt.status === 'rejected' && !receipt.code && !receipt.providerCode) return page;
+      if (response.status === 502) return unknown;
       if (receipt.status === 'accepted' && response.status === 201) {
         return {...base,delivery:'accepted',delivered:'Standalone 15-minute ownership walkthrough link (no code).',
           instruction:'The provider accepted the standalone link. Send only answer in the chosen format. No second link or code.'};
       }
-      if (receipt.status === 'queued' || receipt.status === 'rejected')
-        return {...unknown,delivery:receipt.status};
+      if (receipt.status === 'queued') return {...unknown,delivery:'queued'};
       return unknown;
     } catch { return unknown; }
   }
