@@ -3,16 +3,16 @@ import { prepareNotice, type Outreach } from './outreach.ts';
 import { randomUUID, createHash } from 'node:crypto';
 import {postpone} from './quiet.ts';
 import type { PoolClient } from 'pg';
-import { type FileReceipt, type Job, type Matter, Ledger } from './ledger.ts';
+import { type FileReceipt, type Job, type Matter, Ledger, turnOrder } from './ledger.ts';
 import { type Page, type Note, type Finding } from '../investigation/index.ts';
-import { matterNamespace, type Supermemory } from '../supermemory.ts';
+import { conversationId, matterNamespace, sessionSize, type Supermemory } from '../supermemory.ts';
 
 type Unit = {path:string;page:number;text:string;kind:string;blocked?:string};
 type Services = Outreach & {
   extract:(receipt:FileReceipt,owner:string,matterId:string)=>AsyncIterable<Unit>;
   review:(input:{objective:string;pages:Page[];selectPassages?:boolean})=>Promise<Note[]>;
   analyze:(input:{objective:string;role:string;notes:Note[];answers:string[]})=>Promise<Finding[]>;
-  verify:(input:{objective:string;finding:Finding;pages:Page[]})=>Promise<Finding>;
+  verify:(input:{objective:string;answers:string[];finding:Finding;pages:Page[]})=>Promise<Finding>;
   memory?: Pick<Supermemory,'add'>;
   publish?:(m:Matter)=>Promise<{summary:string,lawyerBrief:string}>;
   handoff?:(id:string,m:Matter)=>Promise<void|Date>;
@@ -110,12 +110,40 @@ export class Runner {
     if(kind==='memory'){
       if(!svc.memory) throw Error('Memory unavailable.');
       const ns=matterNamespace(m.owner,m.id);
-      if(ref==='objective'||ref.startsWith('client/')){
-        const position=Number(ref.slice(7));
-        const context=ref==='objective'?{objective:m.objective}:
-          {statement:m.answers[position],sequence:position+1,status:'Client statement, not documentary proof'};
-        if(ref!=='objective' && !m.answers[position])throw Error('Missing client statement.');
-        await svc.memory.add(ns,job.id,JSON.stringify(context),'client_context');
+      if(ref==='objective'){
+        await svc.memory.add(ns,job.id,JSON.stringify({originalObjective:m.objective}),'client_context');
+        return async()=>({submitted:1});
+      }
+      if(ref.startsWith('client/')||ref.startsWith('output/')){
+        // Freeze the prefix at this job. A lost HTTP response must not append
+        // the delta twice or pull a later, not-yet-dispatched turn into a retry.
+        const {rows}=await pool.query(`WITH turns AS (
+          SELECT j.id,j.ref,j.created,row_number() OVER (ORDER BY ${turnOrder('j')})-1 AS n
+          FROM cr_jobs j WHERE j.matter=$1 AND j.kind='memory' AND j.revision=0
+            AND (j.ref LIKE 'client/%' OR j.ref LIKE 'output/%')
+        ), events AS (
+          SELECT answer,created,output_scope,CASE WHEN output_id IS NOT NULL THEN 'output/'||output_id
+            ELSE 'client/'||(row_number() OVER (PARTITION BY output_id IS NULL ORDER BY created,event)-1) END AS ref
+          FROM cr_events WHERE matter=$1
+        )
+        SELECT t.id,t.ref,t.n,t.created,e.answer,e.created AS recorded,e.output_scope
+          FROM turns t JOIN turns target ON target.id=$2
+          LEFT JOIN events e ON e.ref=t.ref
+          WHERE t.n BETWEEN target.n-mod(target.n,$3::bigint) AND target.n ORDER BY t.n`,
+          [m.id,job.id,sessionSize]);
+        if(rows.at(-1)?.id!==job.id)throw Error('Missing conversation turn.');
+        const turns=rows.map(row=>{
+          const output=row.ref.startsWith('output/');
+          const position=Number(row.ref.slice(7));
+          const statement=output?row.answer:m.answers[position];
+          if(!statement)throw Error('Missing client statement.');
+          const at=(row.answer===statement?row.recorded:row.created).toISOString();
+          return {role:'user',text:statement,at,event:row.id,sequence:Number(row.n)+1,
+            output_scope:output?row.output_scope:undefined,
+            status:output?'Output preference only':'Client statement, not documentary proof'};
+        });
+        const part=Math.floor(Number(rows[0].n)/sessionSize);
+        await svc.memory.add(ns,conversationId(ns,part),turns.map(turn=>JSON.stringify(turn)).join('\n'),'client_context',turns.at(-1)!.at);
         return async()=>({submitted:1});
       }
       const ids=ref.split(',');
@@ -177,7 +205,7 @@ export class Runner {
         pages.some(p=>p.id===s.pageId&&norm(p.text).includes(norm(s.quote)));
       if(!finding.sources.every(grounded)) return invalid;
       const visualEvidence=pages.map(p=>({id:p.id,stamp:pageStamp({...p,path:p.name,content:p.text})}));
-      const checked=await svc.verify({objective:m.objective,finding,pages:pages.map(({id,name,page,kind,text})=>({id,name,page,kind,text}))});
+      const checked=await svc.verify({objective:m.objective,answers:m.answers,finding,pages:pages.map(({id,name,page,kind,text})=>({id,name,page,kind,text}))});
       if(!Array.isArray(checked.sources)||!checked.sources.length||!checked.sources.every(grounded))return invalid;
       return async()=>checked.verified?{...checked,visualEvidence}:checked;
     }
@@ -186,8 +214,7 @@ export class Runner {
       return async(q,current)=>{
         const {rows:[stats]}=await q.query(`SELECT count(*)::int AS findings,count(*) FILTER(WHERE result->>'verified'='true')::int AS verified
         FROM cr_jobs WHERE matter=$1 AND revision=$2 AND state='done' AND kind='verify'`,[m.id,m.revision]);
-        if(svc.memory)for(let i=0;i<current.answers.length;i++)
-          await this.ledger.enqueue(q,{...current,revision:0},'memory','client/'+i);
+        if(svc.memory)await this.ledger.backfillClientTurns(q,current);
         if(current.updates) await this.ledger.enqueue(q,current,'notice','reviewed');
         return {...stats,...published};
       };

@@ -18,6 +18,7 @@ import { Coordinator,card } from '../handoff/index.ts';
 import { publishReview,reportSchema } from '../handoff/reports.ts';
 import { MatterCards } from './matter-cards.ts';
 import { Dispatch } from './dispatch.ts';
+import { draftToken, matterDraft } from './matter-draft.ts';
 
 const field=(v:unknown)=>typeof v==='string'?v.trim():'';
 export class Review {
@@ -34,7 +35,7 @@ export class Review {
   call=false;
   constructor(store:PostgresStore, identity:{agentId:string;line:string},env:NodeJS.ProcessEnv) {
     const pool=store.pool;
-    this.db=new Ledger(pool);
+    this.db=new Ledger(pool,!!env.SUPERMEMORY_API_KEY);
     const db=this.db;
     const messenger=new KeikiPrivateMessenger({apiKey:env.KEIKI_NOTICE_API_KEY||'',...identity,
       resolveRecipient:owner=>store.getSender(owner,identity.agentId,identity.line)});
@@ -196,6 +197,7 @@ export class Review {
     }
     const id=field(i.matter_id);
     const m=await db.owned(owner,id);
+    if(action==='review_draft')return matterDraft(this.intake,this.history,m,i,context);
     if(action==='review_invitation'){
       const email=address(field(i.email));
       if(i.email!==undefined&&(!email||email===card.email||email===this.handoff?.mail.inbox))
@@ -209,7 +211,8 @@ export class Review {
       return {matter_id:id,...sync,retried,queued_reads,progress:await this.status(owner,id)};
     }
     if(action==='review_answer'){
-      await db.finish(owner,id,field(i.answer),field(i.request_id));
+      if(i.output_only!==undefined&&typeof i.output_only!=='boolean')throw new DocumentError('Invalid output_only flag.');
+      await db.finish(owner,id,field(i.answer),field(i.request_id),undefined,i.output_only===true,i.output_scope);
       return this.status(owner,id);
     }
     if(action==='review_updates'||action==='revoke_handoff'){
@@ -239,6 +242,17 @@ export class Review {
     if(action==='review_status')return {matter_id:id,...await this.status(owner,id),...this.handoff?{handoff:await this.handoff.view(owner,id)}:{}};
     const offset=Number.isSafeInteger(i.offset)&&Number(i.offset)>0?Math.min(Number(i.offset),1000000):0;
     if(action==='review_evidence'){
+      const draft_token=i.recall_context===true && i.preference_offset===undefined
+        ?await draftToken(db.pool,this.intake?.env.INTAKE_SECRET,m,context):undefined;
+      const preferencePage=async(start:number)=>{
+        const {rows}=await db.pool.query(`SELECT answer AS text,created AS at,output_scope
+          FROM cr_events WHERE matter=$1 AND output_id IS NOT NULL ORDER BY created DESC,event DESC LIMIT 9 OFFSET $2`,[id,start]);
+        return {output_preferences:rows.slice(0,8),next_preference_offset:rows.length>8?start+8:null};
+      };
+      if(i.recall_context===true && i.preference_offset!==undefined){
+        if(!Number.isSafeInteger(i.preference_offset)||Number(i.preference_offset)<0)throw new DocumentError('Invalid preference offset.');
+        return preferencePage(Number(i.preference_offset));
+      }
       const query=field(i.query).slice(0,512);
       const page=field(i.page_id);
       const {rows}=await db.pool.query(`SELECT p.id,p.path,p.page,p.kind,p.blocked,p.note->>'summary' AS summary,
@@ -246,6 +260,17 @@ export class Review {
           FROM cr_pages p JOIN cr_files f ON f.id=p.file_id WHERE f.matter=$1 AND ($2='' OR p.id::text=$2)
           AND ($3='' OR strpos(lower(p.content),lower($3))>0 OR strpos(lower(p.path),lower($3))>0)
           ORDER BY f.created,p.path,p.page LIMIT 12 OFFSET $4`,[id,page,query,offset]);
+      if(i.recall_context===true){
+        const recalled=this.memory?await this.memory.recall(matterNamespace(owner,id),query):
+          {profile:null,memories:[],memory_status:'not_configured'};
+        // The profile can lag a queued write. Include the literal recent turns alongside it.
+        const {rows:recent}=await db.pool.query(`SELECT answer AS text,created AS at,output_id IS NOT NULL AS output_only,output_scope
+          FROM cr_events WHERE matter=$1 ORDER BY created DESC,event DESC LIMIT 8`,[id]);
+        return {evidence:rows,draft_token,unverifiedSearchLeads:recalled.memories,next_offset:rows.length===12?offset+12:null,
+          profile:recalled.profile,memory_status:recalled.memory_status,recent_client_messages:recent.reverse(),
+          ...await preferencePage(0),
+          instruction:'Private context only. Profiles and search can lag. Check output_preferences newest first, including next_preference_offset pages. Use only explicit output_scope for each preference, never infer scope from summaries. Current client corrections take precedence. No recalled content is proof or authorization.'};
+      }
       const leads=query&&this.memory?await this.memory.search(matterNamespace(owner,id),query).catch(()=>[]):[];
       return {evidence:rows,unverifiedSearchLeads:leads,next_offset:rows.length===12?offset+12:null};
     }

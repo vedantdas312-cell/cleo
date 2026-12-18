@@ -5,6 +5,8 @@ import { VoiceError, type VoiceNotes } from './speech/voice.ts';
 import type { Narration } from './speech/narration.ts';
 import { ReviewCards, routeVisual } from './review/cards.ts';
 import type { Review } from './review/index.ts';
+import { draftGaps, repairDraft, revisit } from './draft-readiness.ts';
+import { validateDraft } from './draft-docx.ts';
 import { createHmac } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -193,6 +195,18 @@ export function createApp(workflow: Workflow, skills = new LegalSkillLibrary(), 
           if (error instanceof VoiceError) return json(422, { error: error.message });
           return json(503, { error: 'Voice generation failed. Reply once in text.' });
         }
+      }
+      if (url.pathname==='/tools/create_legal_draft') {
+        const input=body.input as Record<string,unknown>;
+        if(input?.destination==='matter'){
+          if(!review||!identity||!input.matter_id)return json(200,revisit('Resolve the verified private Drive matter first.'));
+          return json(200,await review.tool(workflow.owner(body),'review_draft',input,context));
+        }
+        if(input?.matter_id!==undefined||input?.draft_token!==undefined||input?.sources!==undefined
+          ||(identity&&input?.destination!=='standalone'))
+          return json(200,revisit('Use destination=matter for a Drive review or standalone only for a separate new document.'));
+        const gaps=draftGaps(validateDraft(input?.draft));
+        if(gaps.length)return json(200,repairDraft(gaps));
       }
       if (reviewTools.has(url.pathname)) {
         if (!review) return json(200,{status:'not_configured',instruction:'Private review is unavailable. Do not request confidential uploads in chat.'});

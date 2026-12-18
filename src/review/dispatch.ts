@@ -1,4 +1,5 @@
 import { budgetPolicy,reserve } from './budget.ts';
+import { turnOrder } from './ledger.ts';
 import type { Pool } from 'pg';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { equalSecret } from '../workflow.ts';
@@ -62,7 +63,14 @@ export class Dispatch {
         ), pick AS (
         SELECT id FROM cr_jobs j WHERE EXISTS (SELECT FROM cr_matters m WHERE m.id=j.matter AND j.revision IN (0,m.revision)) AND (state='pending' OR ($2::boolean AND state='budget')) AND due<=now() AND (until_at IS NULL OR until_at<now())
         AND (NOT $3::boolean OR kind<>'extract' OR id=(SELECT id FROM next_scan))
-        ORDER BY CASE WHEN kind='notice' THEN 0 WHEN kind='memory' THEN 2 ELSE 1 END,created,id
+        -- Append to one conversation in order, even during a retry. Evidence can still run in parallel.
+        AND NOT (j.kind='memory' AND (j.ref LIKE 'client/%' OR j.ref LIKE 'output/%') AND EXISTS (
+          SELECT FROM cr_jobs prior WHERE prior.matter=j.matter AND prior.kind='memory'
+          AND (prior.ref LIKE 'client/%' OR prior.ref LIKE 'output/%') AND prior.state IN ('running','pending','budget','blocked')
+          AND ${turnOrder('prior')}<${turnOrder('j')}))
+        ORDER BY CASE WHEN kind='notice' THEN 0
+          WHEN kind='memory' AND (ref LIKE 'client/%' OR ref LIKE 'output/%') THEN 1
+          WHEN kind='memory' THEN 3 ELSE 2 END,created,id
         LIMIT $1 FOR UPDATE SKIP LOCKED)
         UPDATE cr_jobs SET state='pending',until_at=now()+interval '5 minutes', lease=gen_random_uuid()
         FROM pick WHERE cr_jobs.id=pick.id RETURNING cr_jobs.id,lease,kind,matter`,[available,!!this.policy,this.singleScanner]);

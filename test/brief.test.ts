@@ -104,7 +104,7 @@ test('a share count cannot substantiate a deadline, new currency, share class or
   }
 });
 
-test('accepts sourced units and selects older answers that fit after a larger one is skipped',async()=>{
+test('accepts sourced units without reviving an old answer across an omitted correction',async()=>{
   const answers=['Earlier short answer','X'.repeat(2200),...Array(5).fill('Y'.repeat(2200))];
   const findings=[{...issue,id:'F1',citations:[{location:'Agreement',quote:'Deliver thirty (30) shares within 30 business days.'}]}];
   const item={...proposal,refs:['F1'],proposedClause:'The Company shall deliver thirty (30) shares within 30 business days.'};
@@ -113,8 +113,9 @@ test('accepts sourced units and selects older answers that fit after a larger on
     used=JSON.parse(JSON.parse(String(init?.body)).messages[1].content).answers;
     return response(item);
   });
-  assert.deepEqual(used,[answers[0],...answers.slice(2)]);
-  assert.match(result.scope,/6 of 7 client responses/);
+  assert.deepEqual(used,answers.slice(2));
+  assert.match(result.scope,/5 of 7 client responses/);
+  assert.match(result.scope,/only partially checked/);
   assert.equal(result.items[0].proposedClause,item.proposedClause);
   const held=await synthesize(matter,findings,env,async()=>response({...item,
     proposedClause:'Deliver thirty (30) shares within 30 calendar days.'}));
