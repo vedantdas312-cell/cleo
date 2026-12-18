@@ -113,6 +113,18 @@ test('preview never opens audio', async t => {
   assert.deepEqual(requests,[]);
 });
 
+test('external suspension releases the audio clock without retrying', async t => {
+  const {page,requests,state} = await open(t);
+  await page.getByText('Step 1 of 3').waitFor();
+  await page.evaluate(() => window.contexts[0].suspend());
+  await page.getByRole('button',{name:/Unmute/}).waitFor();
+  await state('hidden');
+  await state('visible');
+  await page.waitForFunction(() => document.querySelector('[data-step="1"]'));
+  assert.deepEqual(requests,[0,1]);
+  assert.equal(await page.evaluate(()=>window.contexts[0].state),'suspended');
+});
+
 test('hidden and prerender defer, reduced motion stays static, expiry closes audio', async t => {
   const {page,requests,state} = await open(t,{initial:'hidden',reduce:true});
   await page.waitForTimeout(250);

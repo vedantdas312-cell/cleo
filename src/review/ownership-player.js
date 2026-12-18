@@ -154,7 +154,14 @@ function unavailable() {
 
 let resumeCue, cueClock;
 async function unlock(automatic) {
-  context ??= new AudioContext();
+  if (!context) {
+    context = new AudioContext();
+    // Audio focus can disappear independently of page visibility. A frozen
+    // Web Audio clock must not leave the drawing or Mute control stuck.
+    context.onstatechange = () => {
+      if (playing && !paused && context.state !== 'running') mute();
+    };
+  }
   if (context.state === 'running') return;
   // A policy-blocked resume can stay pending indefinitely. Don't queue it
   // on open: a later unrelated gesture must never turn narration on.
