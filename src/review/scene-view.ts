@@ -2,7 +2,7 @@ import type { Lesson, Scene, Citation } from './scene.ts';
 import { screen } from './card-layout.ts';
 
 import { safe, amounts, shares, wording, calendarArt, artStyles } from './teaching.ts';
-const styles=artStyles+`
+export const styles=artStyles+`
 .reader h1{font-size:clamp(29px,9vw,40px);line-height:1.07;margin-top:12px}
 .reader .stage{margin:18px 0}.reader .impact{font-size:16px;line-height:1.4;padding-top:12px;border-top:1px solid var(--line)}.reader .impact small{display:block;color:#ffcb78;font-size:14px;line-height:1.45;margin-top:8px}.reader .assumption{font-size:15px;margin-bottom:12px}.reader .stage details{margin-top:8px}.reader .stage .sheet small:before{background:#62edba}.reader .stage .sheet.focus small:before{background:#ffd363}.reader .stage .sheet.focus mark{background:#ffd36330;border-color:#ffd363}
 .reader .sheet p{white-space:pre-line;font-size:16px}
@@ -53,7 +53,7 @@ function calculationLine(line:string) {
   const body=parts.length===2?'<strong>'+safe(parts[0])+'</strong>'+safe(parts[1]):safe(line);
   return '<div class="ledger-line">'+body+'</div>';
 }
-function draw(s:Scene,refs:Citation[],index:number) {
+function draw(s:Scene,refs:Citation[],index:number,example=false) {
   switch(s.kind){
     case 'passages': return s.sources.map((v,i)=>
       (i?'<div class="callout">Compare this wording</div>':'')+
@@ -73,7 +73,7 @@ function draw(s:Scene,refs:Citation[],index:number) {
     case 'effect': {
       const art=wording(refs);
       if(art)return art+'<div class="impact">'+safe(s.text)+'<small>'+safe(s.caveat)+'</small></div>';
-      return `<article class="sheet"><small>Preliminary reading</small><p>${safe(s.text)}</p></article>
+      return `<article class="sheet"><small>${example?'Example':'Preliminary reading'}</small><p>${safe(s.text)}</p></article>
       <div class="callout">What could change that?</div>
       <article class="sheet focus"><p>${safe(s.caveat)}</p></article>`;
     }
@@ -81,24 +81,24 @@ function draw(s:Scene,refs:Citation[],index:number) {
       `<article class="sheet focus"><small>Next step</small><p>${safe(s.action)}</p></article>`;
   }
 }
-export function renderLesson(lesson:Lesson) {
+export function renderLesson(lesson:Lesson,example=false) {
   const {scenes}=lesson;
   const refs=scenes.flatMap(s=>s.kind==='passages'?s.sources:[]);
   const show=scenes.map((_,i)=>`#beat${i}:checked~.beat${i}{display:block}`).join('');
-  return screen('Document walkthrough',`<div class="lesson reader" role="group" aria-label="Preliminary review">
-    <div class="terms">${labels[lesson.topic]} · Preliminary review</div><h1>${safe(lesson.title)}</h1>
+  return screen(example?'Example walkthrough':'Document walkthrough',`<div class="lesson reader" role="group" aria-label="${example?'Illustrative example':'Preliminary review'}">
+    <div class="terms">${labels[lesson.topic]} · ${example?'Illustrative example':'Preliminary review'}</div><h1>${safe(lesson.title)}</h1>
     ${scenes.map((s,i)=>`<input class="step" type="radio" name="beat" id="beat${i}" aria-label="${i+1}. ${names[s.kind]}" ${i?'':'checked'}>`).join('')}
     ${scenes.map((s,i)=>{
       const next=(i+1)%scenes.length;
-      return `<section class="scene beat${i}"><div class="stage">${draw(s,refs,i)}</div>
+      return `<section class="scene beat${i}"><div class="stage">${draw(s,refs,i,example)}</div>
         <div class="nav">${i?`<label for="beat${i-1}">Back</label>`:'<span></span>'}
         <span class="index">${i+1} / ${scenes.length}</span>
         <label for="beat${next}">${next?names[scenes[next].kind]:'Start again'} →</label></div>
       </section>`;
     }).join('')}
-    <details><summary>Check the sources <span>＋</span></summary>
-    ${refs.map(s=>`<div class="source"><b>${location(s,true)}</b>“${safe(s.quote)}”</div>`).join('')}</details>
-    <p class="small">This explains one finding. Check the full documents and any amendments with counsel before relying on it.</p>
+    ${example?'':`<details><summary>Check the sources <span>＋</span></summary>
+    ${refs.map(s=>`<div class="source"><b>${location(s,true)}</b>“${safe(s.quote)}”</div>`).join('')}</details>`}
+    <p class="small">${example?'This is a hypothetical illustration. Check the actual agreement and assumptions.':'This explains one finding. Check the full documents and any amendments with counsel before relying on it.'}</p>
     </div>`,styles+show);
 }
 
@@ -108,5 +108,8 @@ export function unlockPage(wrong=false) {
     ${wrong?'<p role="alert">That code didn’t match. Check the latest message.</p>':''}
     <form method="post" class="unlock"><label for="pin">8-digit code</label>
       <input id="pin" type="text" name="pin" inputmode="numeric" pattern="[0-9]{8}" maxlength="8" autocomplete="one-time-code" required>
-      <button class="primary">Open walkthrough</button></form>`,styles);
+      <button class="primary">Open walkthrough</button></form>`,styles)
+    // The form needs a non-null Origin on navigation POST. Send only the
+    // origin as referrer, never the private walkthrough path or code.
+    .replace('<head>','<head><meta name="referrer" content="strict-origin">');
 }

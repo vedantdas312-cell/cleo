@@ -111,7 +111,7 @@ test('Keiki receives ordered voice preferences before delegation and retains saf
   assert.match(instructions, /worker must return the saved sandbox path.*never call send_file or reply.*Only the front agent calls send_file once/);
   assert.match(instructions, /proactive voice updates in verified direct chats only/);
   assert.match(current.tools.find(t => t.name === 'render_voice_note').description,
-    /Only the front agent calls send_file with voice=true in this same direct or group iMessage/);
+    /Only the front agent calls send_file once with that path and voice=true in this same direct or group iMessage/);
   assert.match(instructions, /never opts the client into future updates or approves an action/);
   assert.match(instructions, /Only for a selected native voice reply.*render_voice_note once/);
   assert.match(instructions, /figures, deadlines, document links.*separate text/);

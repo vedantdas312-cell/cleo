@@ -131,7 +131,10 @@ test('direct iMessage, internal download and real audio encode and decode withou
   assert.equal(reply.status,200);
   const clip = await reply.json();
   assert.equal(clip.voice,true);
-  assert.match(clip.instruction,/Worker returns the saved sandbox path.*Only the front agent calls send_file once.*voice=true/);
+  assert.match(clip.instruction,/voice=true in the same direct or group iMessage/);
+  assert.match(clip.instruction,/worker downloads privately/);
+  assert.match(clip.instruction,/Only the front calls send_file once/);
+  assert.match(clip.instruction,/saved sandbox path privately/);
   assert.deepEqual(scripts,[spoken,spoken]);
   const path = new URL(clip.download_url).pathname;
   assert.match(path,/^\/speech\/[\w-]{32}\.m4a$/);
@@ -177,8 +180,15 @@ test('group and resumed voice requests cannot register senders or use private to
   };
 
   assert.equal((await request(room,true,'wrong')()).status,401);
+  const legacy = {'content-type':'application/json','x-orchid-api-key':webhookKey};
+  const voicePost = (input:object, headers:Record<string,string>) =>
+    fetch(base+'render_voice_note',{method:'POST',headers:{...legacy,...headers},
+      body:JSON.stringify({input,context:{agentId:identity.agentId,...room}})});
+  assert.equal((await voicePost({spoken,example_version:'hypothetical-v1'},{})).status,401);
+  assert.equal((await voicePost({spoken},{'x-keiki-signature':'invalid'})).status,401);
+  assert.equal((await voicePost({spoken},{'x-orchid-internal':'true'})).status,403);
   for (const context of [
-    {...room,internal:true}, {...room,preflight:true}, {...room,agentId:'wrong'},
+    {...room,heldBack:true}, {...room,silent:true}, {...room,internal:true}, {...room,preflight:true}, {...room,agentId:'wrong'},
     {...room,channel:direct}, {...resumed,channel:group}, {...resumed,channel:{...direct,channelId:'room'}},
     {...resumed,channel:{...direct,userId:appleId}}, {...resumed,channel:{...direct,isDirect:false}},
     {...resumed,channel:{...direct,channel:'api'}}, {...resumed,channel:{...direct,isDirect:'true'}},
