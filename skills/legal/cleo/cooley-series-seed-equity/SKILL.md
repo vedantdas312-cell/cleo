@@ -1,7 +1,7 @@
 # Series Seed Equity Financing Review
 
 ## Provenance and scope
-Original Cleo review workflow for Delaware Series Seed preferred equity financing. Uses the public CooleyLLP/seriesseed repository as a reference only; it is not a Cooley GO generator or legal advice. Repository revision: `0d705f2b0704ddf01a6aa450a762eb9251b2085f`. README identifies both equity and note materials as CC0 1.0; this workflow does not reproduce the forms. Review the pinned [equity release notes](https://github.com/CooleyLLP/seriesseed/blob/0d705f2b0704ddf01a6aa450a762eb9251b2085f/equity/RELEASENOTES.md) and source documents directly when needed.
+Original Cleo review workflow for Delaware Series Seed preferred equity financing. Uses actual CC0-1.0 CooleyLLP/seriesseed equity materials at revision `0d705f2b0704ddf01a6aa450a762eb9251b2085f`, bundled as separately hash-checked references: the equity term sheet and its release notes. The [pinned repository README](https://github.com/CooleyLLP/seriesseed/blob/0d705f2b0704ddf01a6aa450a762eb9251b2085f/README.md) applies CC0-1.0 to all documents in the repository. This is not a Cooley GO generator or legal advice. The loaded reference text is not the client’s actual negotiated packet; obtain and check the executed agreement and transaction records independently.
 
 ## Intake and procedure
 1. Confirm this is preferred-stock equity, not a convertible note, SAFE, priced-round variant, or another instrument. Confirm Delaware incorporation from evidence; otherwise flag scope mismatch and do not treat the precedent as governing.

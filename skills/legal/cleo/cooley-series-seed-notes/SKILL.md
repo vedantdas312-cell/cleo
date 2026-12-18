@@ -1,7 +1,7 @@
 # Series Seed Convertible Note Review
 
 ## Provenance and scope
-Original Cleo review workflow for the public Cooley Series Seed convertible promissory note package, not the Cooley GO generator or legal advice. Repository revision: `0d705f2b0704ddf01a6aa450a762eb9251b2085f`. The pinned README states all repository documents are CC0 1.0 and separately describes the notes package; review the [notes release notes](https://github.com/CooleyLLP/seriesseed/blob/0d705f2b0704ddf01a6aa450a762eb9251b2085f/notes/RELEASENOTES.md) and source documents directly. No Cooley GO template is included.
+Original Cleo review workflow for the Delaware Series Seed convertible promissory note package. Uses actual CC0-1.0 CooleyLLP/seriesseed notes materials at revision `0d705f2b0704ddf01a6aa450a762eb9251b2085f`, bundled as separately hash-checked references: the notes term sheet and its release notes. The [pinned repository README](https://github.com/CooleyLLP/seriesseed/blob/0d705f2b0704ddf01a6aa450a762eb9251b2085f/README.md) applies CC0-1.0 to all documents in the repository. This is not a Cooley GO generator or legal advice. The loaded reference text is not the client’s executed note or actual negotiated packet; obtain and check those independently. No Cooley GO content is included.
 
 ## Intake and procedure
 1. Confirm the instrument is a convertible promissory note. Do not route a priced preferred equity investment here. Confirm company jurisdiction and flag that the source package was designed for Delaware companies.

@@ -101,3 +101,39 @@ test('folded descriptions fail closed when source bytes no longer match their ma
   await writeFile(path, tampered);
   await assert.rejects(localLibrary.list({ query: draftId }), /Skill content changed/);
 });
+
+test('natural-language financing and client-scope searches prioritize the correct catalog IDs', async () => {
+  for (const [query, expected] of [
+    ['convertible note', 'cooley-series-seed-notes'],
+    ['cooley series seed notes', 'cooley-series-seed-notes'],
+    ['series seed preferred equity', 'cooley-series-seed-equity'],
+    ['client scoping', 'teya-client-scope'],
+  ]) {
+    const { skills } = await library.list({ query });
+    assert.equal(skills[0]?.id, expected, query);
+  }
+  assert.notEqual((await library.list({ query: 'convertible note' })).skills[0]?.id, 'cooley-series-seed-equity');
+  assert.notEqual((await library.list({ query: 'series seed preferred equity' })).skills[0]?.id, 'cooley-series-seed-notes');
+  assert.notEqual((await library.list({ query: 'client scoping' })).skills[0]?.id, 'cooley-series-seed-equity');
+});
+
+test('Tucuxi workflow excerpts load selectively by exact approved IDs', async () => {
+  const license = await readFile(join(library.root, 'skills/legal/vendor/tucuxi/public-reasoning-mapper/LICENSE'), 'utf8');
+  const notice = await readFile(join(library.root, 'skills/legal/vendor/tucuxi/public-reasoning-mapper/NOTICE.txt'), 'utf8');
+  assert.match(license, /Apache License[\s\S]*Version 2\.0/);
+  assert.match(notice, /Copyright \(C\) 2026 Tucuxi, Inc\./);
+  for (const id of [
+    'urp-mc12-depth-calibration',
+    'urp-ip4-information-sufficiency-calibration',
+    'urp-sp2-information-gap-analysis',
+  ]) {
+    const skill = await library.get({ skill_id: id });
+    assert.equal(skill.id, id);
+    assert.equal(skill.license, 'Apache-2.0');
+    assert.equal(skill.source.revision, 'af13186164e7211bb199c708b26778d22bab8c45');
+    assert.equal(skill.references.length, 1);
+    assert.ok(skill.references[0].content.includes('Tucuxi, Inc.'));
+  }
+  const { skills } = await library.list({ query: 'when to stop investigating' });
+  assert.equal(skills[0]?.id, 'urp-ip4-information-sufficiency-calibration');
+});

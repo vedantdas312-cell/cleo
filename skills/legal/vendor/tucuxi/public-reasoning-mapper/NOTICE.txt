@@ -1,0 +1,8 @@
+ReasoningMapper
+Copyright (C) 2026 Tucuxi, Inc.
+
+This product is licensed under the Apache License, Version 2.0 (see the upstream LICENSE file).
+
+Source repository: https://github.com/Tucuxi-Inc/PublicReasoningMapper
+Pinned revision: af13186164e7211bb199c708b26778d22bab8c45
+Selected skill source files are identified individually in the approved skill catalog. The selected text is distributed under Apache-2.0. No upstream software or runtime code is included.

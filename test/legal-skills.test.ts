@@ -69,6 +69,38 @@ test('drafting sources retain licences, template scope and integration limitatio
   await assert.rejects(library.get({ skill_id: 'anthropic-general-signature-request' }), /approved workflow/);
 });
 
+test('client scoping explicitly stops on cancellation and avoids repeated clarification loops', async () => {
+  const skill = await new LegalSkillLibrary().get({ skill_id: 'teya-client-scope' });
+  const text = skill.references[0].content;
+  assert.match(text, /blanket cancellation stops all work, further analysis, drafting, generation and delivery immediately/i);
+  assert.match(text, /cancellation scoped to a named task, document, or issue stops that entire named scope/i);
+  assert.doesNotMatch(text, /Do not stop unaffected work/);
+  assert.match(text, /Do not loop or repeat settled questions/i);
+  assert.match(text, /provide the useful qualified partial answer and ask one focused question\/source request/i);
+  assert.match(text, /For missing evidence or a genuinely unresolved choice, continue only independent work/i);
+});
+
+test('Cooley financing skills retrieve only their own hash-verified CC0 forms and release notes', async () => {
+  const library = new LegalSkillLibrary();
+  const equity = await library.get({ skill_id: 'cooley-series-seed-equity' });
+  assert.equal(equity.license, 'CC0-1.0');
+  assert.equal(equity.references.length, 3);
+  assert.ok(equity.references.some(r => r.path.endsWith('/equity/Series Seed - Term Sheet.md')
+    && r.content.includes('TERMS FOR PRIVATE PLACEMENT OF SERIES SEED PREFERRED STOCK')));
+  assert.ok(equity.references.some(r => r.path.endsWith('/equity/RELEASENOTES.md')
+    && r.content.includes('About Square Brackets: Optional or Alternative Language')));
+  assert.ok(!equity.references.some(r => r.path.includes('/notes/')));
+
+  const notes = await library.get({ skill_id: 'cooley-series-seed-notes' });
+  assert.equal(notes.license, 'CC0-1.0');
+  assert.equal(notes.references.length, 3);
+  assert.ok(notes.references.some(r => r.path.endsWith('/notes/Series Seed Notes - Term Sheet.md')
+    && r.content.includes('TERM SHEET FOR CONVERTIBLE PROMISSORY NOTE FINANCING')));
+  assert.ok(notes.references.some(r => r.path.endsWith('/notes/RELEASENOTES.md')
+    && r.content.includes('These documents were designed for companies incorporated in the State of Delaware')));
+  assert.ok(!notes.references.some(r => r.path.includes('/equity/')));
+});
+
 test('skill HTTP routes require webhook authentication and valid local iMessage context', async t => {
   const config = { webhookKey: 'test-only-webhook-key-123456', downloadSecret: 'test-only-signing-secret-123456789012',
     publicUrl: 'https://cleo.example', localOnly: true, attachmentOrigins: ['https://media.example'] };
@@ -92,5 +124,13 @@ test('skill HTTP routes require webhook authentication and valid local iMessage 
   const body = await result.json();
   assert.ok(body.boundaries.some((s: string) => s.includes('Private fallbacks')));
   assert.ok(body.references[0].content.includes('paragraphId'));
+  const search = await post('list_review_skills', { input: { query: 'convertible note' }, context });
+  assert.equal((await search.json()).skills[0].id, 'cooley-series-seed-notes');
+  const retrieved = await post('get_review_skill', { input: { skill_id: 'cooley-series-seed-notes' }, context });
+  assert.equal(retrieved.status, 200);
+  const note = await retrieved.json();
+  assert.equal(note.id, 'cooley-series-seed-notes');
+  assert.equal(note.references.length, 3);
+  assert.ok(note.references.some((r: { path: string }) => r.path.endsWith('/notes/Series Seed Notes - Term Sheet.md')));
   assert.equal((await post('get_review_skill', { input: { skill_id: '../../.env' }, context })).status, 422);
 });
