@@ -63,7 +63,10 @@ export async function serve(request, env, load = fetch) {
   // A separate capability namespace. Never forward cookies, user text, or
   // review PINs here. Only the server can choose what the voice reads.
   const instant = /^\/examples\/[A-Za-z0-9_-]{43}(\/narration)?$/.exec(pathname);
-  if (instant?.[1]) {
+  const privateAudio = /^\/walk\/([A-Za-z0-9_-]{43})\/narration$/.exec(pathname);
+  if (instant?.[1] || privateAudio) {
+    // A non-billable release probe, independent of backend health and token validity.
+    if (request.method==='HEAD') return new Response(null,{status:405,headers:{...privacy,'X-Teya-Board':'cues-0-5'}});
     if (!post) return reject(405);
     if (request.headers.get('Origin') !== site || request.headers.get('Content-Type') !== 'application/json') return reject(403);
     const reader = request.body?.getReader();
@@ -75,13 +78,23 @@ export async function serve(request, env, load = fetch) {
       if (body.length + value.length > 32) { await reader.cancel(); return reject(413); }
       body += String.fromCharCode(...value);
     }
-    if (!/^\{"cue":[012]\}$/.test(body)) return reject(400);
+    if (!/^\{"cue":[0-5]\}$/.test(body)) return reject(400);
+    const cueHeaders = {Origin:site,'Content-Type':'application/json'};
+    if (privateAudio) {
+      // Only this walkthrough's own unlock cookie may cross the gateway.
+      const hash = await crypto.subtle.digest('SHA-256',new TextEncoder().encode(privateAudio[1]));
+      const key = '__Host-teya-' + Array.from(new Uint8Array(hash).slice(0,10),b=>b.toString(16).padStart(2,'0')).join('') + '=';
+      const cookie = (request.headers.get('Cookie') || '').split(/;\s*/).find(c=>c.startsWith(key));
+      if (!cookie || !/^[\w-]{43}$/.test(cookie.slice(key.length))) return reject(403);
+      cueHeaders.Cookie = cookie;
+      cueHeaders.Origin = server;
+    }
     const audio = await load(server + pathname, {
-      method:'POST', headers:{Origin:site,'Content-Type':'application/json'}, body,
+      method:'POST', headers:cueHeaders, body,
       redirect:'manual', cache:'no-store'
     });
     if (audio.status !== 200 || audio.headers.get('Content-Type') !== 'audio/wav')
-      return reject([404,410,429,503].includes(audio.status) ? audio.status : 502);
+      return reject([400,403,404,410,429,503].includes(audio.status) ? audio.status : 502);
     return new Response(audio.body, {headers:{...privacy, 'Content-Type':'audio/wav'}});
   }
   if (instant && post) return reject(405);

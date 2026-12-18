@@ -1,0 +1,40 @@
+import { createHash } from 'node:crypto';
+import { existsSync, readFileSync } from 'node:fs';
+import { screen } from './card-layout.ts';
+import { styles } from './scene-view.ts';
+import { safe } from './teaching.ts';
+import type { Board } from './board-script.ts';
+
+const bundled = new URL('./board-player.bundle.js', import.meta.url);
+const player = existsSync(bundled) ? readFileSync(bundled,'utf8') :
+  await (await import('./build-player.ts')).buildPlayer('board');
+const hash = createHash('sha256').update(player).digest('base64');
+const policy = `default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-${hash}'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
+const css = styles + `
+.board .chalk{max-height:58svh;margin:16px auto 0;touch-action:pan-y}
+.board .teach{min-height:4.15em;text-wrap:pretty}
+.board .controls:not([hidden]){display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.board button{margin:0;min-height:44px;background:var(--rail);color:var(--ink);border:1px solid var(--line);font:500 15px var(--type)}
+.board button.primary{grid-column:1/-1;background:var(--blue);color:var(--paper)}
+.board button:disabled{opacity:.42}
+.board button:focus-visible{outline:2px solid var(--ink)}
+.board .small{margin-top:10px}
+.board [data-status]:empty{display:none}`;
+
+export function renderBoard(board:Board,expires:number) {
+  const script = safe(JSON.stringify(board));
+  const html = screen('Example walkthrough',`<div class="lesson reader board" role="group" aria-label="Illustrative example" data-board-player data-expires="${expires}">
+    <div class="terms">Illustrative example · AI voice</div>
+    <svg class="chalk" viewBox="0 0 360 420" role="img" aria-label="Teya’s drawing. Full explanation below."></svg>
+    <p class="teach" data-caption aria-live="polite"></p>
+    <div class="controls" hidden><button type="button" class="primary" data-voice>Unmute Teya (AI voice)</button>
+      <button type="button" data-pause disabled>Pause</button><button type="button" data-replay disabled>Replay</button>
+    </div>
+    <p class="small" role="status" data-status></p>
+    <details><summary>Read the explanation <span>＋</span></summary>
+    ${board.beats.map(({line})=>'<p class="teach">'+safe(line)+'</p>').join('')}</details>
+    <p class="small">Hypothetical illustration. Check the actual terms and assumptions.</p>
+    <div hidden data-script>${script}</div>
+  </div>`,css);
+  return {html:html.replace('</body>',()=>'<script>'+player+'</script></body>'),policy};
+}
