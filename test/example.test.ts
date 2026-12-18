@@ -1,0 +1,49 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { ExamplePages, exampleLesson } from '../src/review/example.ts';
+
+const sample={topic:'ownership',title:'Leaving after two years',steps:[
+  {outcome:'If vesting is monthly over four years, half may have vested after two years.',assumption:'Assumes a completed cliff and no special exit terms.'},
+  {outcome:'The remaining half may lapse on departure.',assumption:'Check the actual vesting and leaver terms.'}
+],question:'Does the agreement change treatment for a good leaver?',next:'Check the vesting schedule and departure terms.'};
+test('contextual example uses bounded hypothetical scenes',()=>{
+  const lesson=exampleLesson(sample);
+  assert.equal(lesson.topic,'ownership');
+  assert.equal(lesson.scenes.length,3);
+  assert.throws(()=>exampleLesson({...sample,steps:[]}));
+  assert.throws(()=>exampleLesson({...sample,title:'x'.repeat(121)}));
+  assert.throws(()=>exampleLesson({...sample,topic:'unknown'}));
+});
+test('private links require direct channel and carry separate code',()=>{
+  const pages=new ExamplePages('https://example.test');
+  assert.throws(()=>pages.issue(sample,{channel:'imessage',isDirect:false}));
+  assert.throws(()=>pages.issue(sample,{channel:'sms',isDirect:true}));
+  const result=pages.issue(sample,{channel:'imessage',isDirect:true});
+  assert.match(result.web_url,/^https:\/\/pages\.teyalaw\.com\/walk\/[A-Za-z0-9_-]{43}$/);
+  assert.match(result.unlock_code,/^\d{8}$/);
+  assert.ok(!result.web_url.includes(result.unlock_code));
+});
+test('routing guidance recognizes meaning and preserves simple replies',async()=>{
+  const {readFile}=await import('node:fs/promises');
+  const prompt=await readFile(new URL('../config/cleo-instructions.md',import.meta.url),'utf8');
+  for(const phrase of ['meaning, not exact phrases','first questions','leaving after two years','Do not use emojis','show_context_example'])
+    assert.ok(prompt.includes(phrase),phrase);
+});
+
+test('dilution shows holder change upfront and preserves small differences',()=>{
+  const base={topic:'ownership',title:'Example',steps:[{outcome:'Ownership may fall.',assumption:'No new shares.'}],
+    question:'Any allocation?',next:'Check terms.'};
+  const calc=(holding:number,existing:number,added:number)=>{
+    const scene=exampleLesson({...base,dilution:{holding,existing,added}}).scenes[0];
+    assert.equal(scene.kind,'calculation');
+    if(scene.kind!=='calculation')throw Error('Missing calculation');
+    return scene.condition;
+  };
+  assert.match(calc(100,1000,250),/10% to 8%/);
+  assert.match(calc(1,3,1),/≈ 33.33% to 25%/);
+  const tiny=calc(1,1000000000,1);
+  const labels=tiny.match(/from (.+?) to (.+?)\. This assumes/);
+  assert.ok(labels);assert.notEqual(labels[1],labels[2]);
+  assert.doesNotMatch(calc(1000000000,1000000000,1),/100% to 100%/);
+  assert.throws(()=>calc(4,3,1));
+});

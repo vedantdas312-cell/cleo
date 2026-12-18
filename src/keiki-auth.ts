@@ -18,17 +18,49 @@ export function verifyKeikiIdentity(input:{rawBody:string;timestamp:string;signa
   return {owner,phone:body.sender.userId};
 }
 
+function verifySignedToolBody(raw:string,request:IncomingMessage,secret:string) {
+  const timestamp=request.headers['x-keiki-timestamp'],signature=request.headers['x-keiki-signature'];
+  if(secret.length<32||typeof timestamp!=='string'||!/^\d+$/.test(timestamp)||
+    typeof signature!=='string'||!/^sha256=[a-f0-9]{64}$/.test(signature))return false;
+  const instant=Number(timestamp)<1e12?Number(timestamp)*1000:Number(timestamp);
+  if(!Number.isFinite(instant)||Math.abs(Date.now()-instant)>300000)return false;
+  const expected=createHmac('sha256',secret).update(timestamp+'.'+raw).digest();
+  return timingSafeEqual(expected,Buffer.from(signature.slice(7),'hex'));
+}
+
 export function authenticateKeikiTool(raw:string,request:IncomingMessage,body:ToolRequest,
   identity:{secret:string;agentId:string;line:string},workflow:Workflow){
     // Same documented signing algorithm as the identity callback. The unique
     // configured agent secret authenticates the sender; ChannelEnvelope is
     // platform-stamped, outside the model's input object.
-    const timestamp = request.headers['x-keiki-timestamp'], signature = request.headers['x-keiki-signature'];
-    if (!identity.agentId || !identity.line || identity.secret.length < 32 || typeof timestamp !== 'string' ||
-      typeof signature !== 'string' || !/^\d+$/.test(timestamp) || !/^sha256=[a-f0-9]{64}$/.test(signature)) return false;
-    const instant = Number(timestamp) < 1e12 ? Number(timestamp) * 1000 : Number(timestamp);
-    if (!Number.isFinite(instant) || Math.abs(Date.now() - instant) > 300000) return false;
-    const expected = createHmac('sha256', identity.secret).update(timestamp + '.' + raw).digest();
-    if (!timingSafeEqual(expected, Buffer.from(signature.slice(7), 'hex'))) return false;
+    if(!identity.agentId||!identity.line||!verifySignedToolBody(raw,request,identity.secret))return false;
     try { verifiedKeikiSender(body,identity); workflow.owner(body); return true; } catch { return false; }
+}
+
+// This route creates anonymous hypothetical examples only. It never binds or
+// looks up an account, and its signed payload cannot authorize another tool.
+export function authenticateExample(raw:string,request:IncomingMessage,body:ToolRequest,
+  identity:{secret:string;agentId:string;line:string}) {
+  if(!verifySignedToolBody(raw,request,identity.secret))return false;
+  const c=body?.context as any,ch=c?.channel;
+  if(!identity.agentId||!identity.line||c?.agentId!==identity.agentId||!ch||typeof ch!=='object'||
+    c.preflight||c.internal||c.heldBack||c.silent||ch.isDirect===false||
+    Object.hasOwn(ch,'channelId'))return false;
+  // Inspect routing fields only. A direct chat can legitimately have a chatId.
+  const routingKeys=['conversationId','conversationKey','chatId','chatKey','channelId','groupId','groupKey','gateway','teamId','userId'];
+  const isGroup=(r:any)=>r&&typeof r==='object'&&(
+    Object.hasOwn(r,'channelId')||Object.hasOwn(r,'groupId')||Object.hasOwn(r,'groupKey')||
+    r.isGroup===true||r.isGroupChat===true||r.isDm===false||r.isDirect===false||
+    routingKeys.some(k=>typeof r[k]==='string'&&/^imsg:chat:/i.test(r[k])));
+  if(isGroup(ch)||isGroup(c)||isGroup(c.conversation)||isGroup(ch.addressing))return false;
+  const handle=ch.userId;
+  if(typeof handle!=='string'||handle!==c.phone||
+    !(/^\+[1-9]\d{7,14}$/.test(handle)||/^[A-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Z0-9-]+(?:\.[A-Z0-9-]+)+$/i.test(handle)))return false;
+  if(ch.channel!=='sms'&&ch.channel!=='imessage')return false;
+  const sparse=ch.channel==='sms'&&Object.keys(ch).every(k=>k==='channel'||k==='userId');
+  if(sparse)return true;
+  if(ch.isDirect!==true||ch.provider!==undefined&&!['photon','blooio'].includes(ch.provider)||
+    ch.teamId!==undefined&&ch.teamId!==identity.line||
+    ch.gateway!==undefined&&ch.gateway!==identity.line)return false;
+  return ch.gateway===identity.line||ch.provider==='photon'&&ch.gateway===undefined&&ch.teamId===identity.line;
 }

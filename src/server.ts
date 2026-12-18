@@ -1,3 +1,4 @@
+import { ExamplePages } from './review/example.ts';
 import { cardPolicy } from './review/card-layout.ts';
 import { VoiceError, type VoiceNotes } from './speech/voice.ts';
 import { ReviewCards, routeVisual } from './review/cards.ts';
@@ -10,7 +11,7 @@ import { createServer, type IncomingMessage } from 'node:http';
 import { DocumentError } from './docx.ts';
 import { Workflow, equalSecret, type ToolRequest } from './workflow.ts';
 import { LegalSkillLibrary } from './legal-skills.ts';
-import {authenticateKeikiTool,verifyKeikiIdentity} from './keiki-auth.ts';
+import {authenticateKeikiTool,authenticateExample,verifyKeikiIdentity} from './keiki-auth.ts';
 import { serveLanding } from './landing.ts';
 
 async function readJson(request: IncomingMessage): Promise<{body: ToolRequest; raw: string}> {
@@ -29,8 +30,17 @@ export function createApp(workflow: Workflow, skills = new LegalSkillLibrary(), 
   // Keiki signs the body and timestamp, independent of the route. Consume a
   // signed delivery once across all tools on this process. Private decisions are
   // also consumed durably in PostgreSQL, including across restarts.
+  const examples = new ExamplePages(new URL(workflow.config.publicUrl).origin);
   const cards = new ReviewCards(workflow.config.publicUrl,workflow.config.downloadSecret);
   const deliveries = new Map<string,number>();
+  const consumeDelivery=(signature:string)=>{
+    const now=Date.now();
+    for(const [key,until] of deliveries){if(until>=now)break;deliveries.delete(key);}
+    if(deliveries.has(signature))return 409;
+    if(deliveries.size>=50000)return 503;
+    deliveries.set(signature,now+600000);
+    return 0;
+  };
   const reviewTools = new Set(['/tools/open_review', '/tools/review_invitation', '/tools/revoke_handoff', '/tools/review_uploads', '/tools/review_status', '/tools/review_findings', '/tools/show_review_card', '/tools/review_evidence', '/tools/review_answer', '/tools/review_updates']);
   const server = createServer(async (request, response) => {
     response.setHeader('Cache-Control', 'no-store');
@@ -53,6 +63,7 @@ export function createApp(workflow: Workflow, skills = new LegalSkillLibrary(), 
           channel:{channel:'imessage',provider:'photon',teamId:identity.line,userId:verified.phone,isDirect:true}}});
         return json(200,{userId:verified.owner,role:'owner',scopes:['cleo:contracts'],ttlSeconds:0});
       }
+      if (await examples.handle(request,response,url)) return;
       if (review && await review.handle(request,response,url)) return;
       if ((request.method === 'GET' || request.method === 'HEAD') && url.pathname.startsWith('/speech/')) {
         const bytes = voice?.get(url.pathname);
@@ -87,7 +98,7 @@ export function createApp(workflow: Workflow, skills = new LegalSkillLibrary(), 
         const {body} = await readJson(request);
         return json(200,await workflow.desktopContext(url.pathname.slice('/desktop/'.length),body.input));
       }
-      if (request.method !== 'POST' || !reviewTools.has(url.pathname) && !['/tools/render_voice_note', '/tools/remember_contract_context', '/tools/recall_contract_context', '/tools/read_contract', '/tools/read_contract_page', '/tools/redline_contract', '/tools/create_legal_draft', '/tools/list_review_skills', '/tools/get_review_skill'].includes(url.pathname)) return json(404, { error: 'Not found.' });
+      if (request.method !== 'POST' || !reviewTools.has(url.pathname) && !['/tools/show_context_example', '/tools/render_voice_note', '/tools/remember_contract_context', '/tools/recall_contract_context', '/tools/read_contract', '/tools/read_contract_page', '/tools/redline_contract', '/tools/create_legal_draft', '/tools/list_review_skills', '/tools/get_review_skill'].includes(url.pathname)) return json(404, { error: 'Not found.' });
       const supplied = request.headers['x-orchid-api-key'];
       const legacyAuthenticated = typeof supplied === 'string' && equalSecret(supplied, workflow.config.webhookKey);
       const signedCandidate = supplied === undefined && identity && typeof request.headers['x-keiki-signature'] === 'string' && typeof request.headers['x-keiki-timestamp'] === 'string';
@@ -103,16 +114,23 @@ export function createApp(workflow: Workflow, skills = new LegalSkillLibrary(), 
       if (!legacyAuthenticated && !signedCandidate) return denied();
       if (!request.headers['content-type']?.startsWith('application/json')) return json(415, { error: 'Use application/json.' });
       const {body,raw} = await readJson(request);
+      const exampleRoute=url.pathname==='/tools/show_context_example';
+      const exampleMarker=(body.input as any)?.example_version;
+      // Keiki signs the body independently of the URL. Reserve a marker for
+      // examples and reject it on every other tool before authentication or binding.
+      if(!exampleRoute&&exampleMarker!==undefined)return denied();
+      if(exampleRoute){
+        if(!signedCandidate||!identity||exampleMarker!=='hypothetical-v1'||
+          !authenticateExample(raw,request,body,identity))return denied();
+        const replay=consumeDelivery(String(request.headers['x-keiki-signature']));
+        if(replay)return json(replay,{error:replay===409?'Duplicate signed delivery.':'Retry later.'});
+        try{return json(200,examples.issue(body.input,{channel:'imessage',isDirect:true}));}
+        catch{return json(422,{error:'Example unavailable. Explain in text.'});}
+      }
       if (!legacyAuthenticated) {
         if (!(identity&&authenticateKeikiTool(raw,request,body,identity,workflow))) return denied();
-        const signature=String(request.headers['x-keiki-signature']), now=Date.now();
-        for(const [key,until] of deliveries){
-          if(until>=now) break;
-          deliveries.delete(key);
-        }
-        if(deliveries.has(signature))return json(409,{error:'Duplicate signed delivery.'});
-        if(deliveries.size>=50000)return json(503,{error:'Retry later.'});
-        deliveries.set(signature,now+600000);
+        const replay=consumeDelivery(String(request.headers['x-keiki-signature']));
+        if(replay)return json(replay,{error:replay===409?'Duplicate signed delivery.':'Retry later.'});
       }
       try { await workflow.registerSender(body); }
       catch (error) {
