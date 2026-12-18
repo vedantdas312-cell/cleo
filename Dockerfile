@@ -6,7 +6,7 @@ RUN npm ci --ignore-scripts
 COPY web ./web
 RUN npm run web:build
 COPY src/review ./src/review
-RUN node --input-type=module -e "import {buildPlayer} from './src/review/build-player.ts'; import {writeFileSync} from 'node:fs'; writeFileSync('/app/player.js', await buildPlayer())"
+RUN node --input-type=module -e "import {buildPlayer} from './src/review/build-player.ts'; import {writeFileSync} from 'node:fs'; writeFileSync('/app/player.js', await buildPlayer()); writeFileSync('/app/board.js', await buildPlayer('board'))"
 
 FROM node:24-bookworm-slim
 WORKDIR /app
@@ -16,6 +16,7 @@ COPY web/package.json ./web/package.json
 RUN npm ci --omit=dev --ignore-scripts --workspaces=false
 COPY src ./src
 COPY --from=landing /app/player.js ./src/review/ownership-player.bundle.js
+COPY --from=landing /app/board.js ./src/review/board-player.bundle.js
 COPY --from=landing /app/dist/landing ./dist/landing
 COPY skills ./skills
 COPY scripts/start.ts ./scripts/
