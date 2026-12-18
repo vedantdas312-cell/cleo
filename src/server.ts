@@ -1,3 +1,4 @@
+import { ExamplePages } from './review/example.ts';
 import { cardPolicy } from './review/card-layout.ts';
 import { VoiceError, type VoiceNotes } from './speech/voice.ts';
 import { ReviewCards, routeVisual } from './review/cards.ts';
@@ -29,6 +30,7 @@ export function createApp(workflow: Workflow, skills = new LegalSkillLibrary(), 
   // Keiki signs the body and timestamp, independent of the route. Consume a
   // signed delivery once across all tools on this process. Private decisions are
   // also consumed durably in PostgreSQL, including across restarts.
+  const examples = new ExamplePages(new URL(workflow.config.publicUrl).origin);
   const cards = new ReviewCards(workflow.config.publicUrl,workflow.config.downloadSecret);
   const deliveries = new Map<string,number>();
   const reviewTools = new Set(['/tools/open_review', '/tools/review_invitation', '/tools/revoke_handoff', '/tools/review_uploads', '/tools/review_status', '/tools/review_findings', '/tools/show_review_card', '/tools/review_evidence', '/tools/review_answer', '/tools/review_updates']);
@@ -53,6 +55,7 @@ export function createApp(workflow: Workflow, skills = new LegalSkillLibrary(), 
           channel:{channel:'imessage',provider:'photon',teamId:identity.line,userId:verified.phone,isDirect:true}}});
         return json(200,{userId:verified.owner,role:'owner',scopes:['cleo:contracts'],ttlSeconds:0});
       }
+      if (await examples.handle(request,response,url)) return;
       if (review && await review.handle(request,response,url)) return;
       if ((request.method === 'GET' || request.method === 'HEAD') && url.pathname.startsWith('/speech/')) {
         const bytes = voice?.get(url.pathname);
@@ -87,7 +90,7 @@ export function createApp(workflow: Workflow, skills = new LegalSkillLibrary(), 
         const {body} = await readJson(request);
         return json(200,await workflow.desktopContext(url.pathname.slice('/desktop/'.length),body.input));
       }
-      if (request.method !== 'POST' || !reviewTools.has(url.pathname) && !['/tools/render_voice_note', '/tools/remember_contract_context', '/tools/recall_contract_context', '/tools/read_contract', '/tools/read_contract_page', '/tools/redline_contract', '/tools/create_legal_draft', '/tools/list_review_skills', '/tools/get_review_skill'].includes(url.pathname)) return json(404, { error: 'Not found.' });
+      if (request.method !== 'POST' || !reviewTools.has(url.pathname) && !['/tools/show_context_example', '/tools/render_voice_note', '/tools/remember_contract_context', '/tools/recall_contract_context', '/tools/read_contract', '/tools/read_contract_page', '/tools/redline_contract', '/tools/create_legal_draft', '/tools/list_review_skills', '/tools/get_review_skill'].includes(url.pathname)) return json(404, { error: 'Not found.' });
       const supplied = request.headers['x-orchid-api-key'];
       const legacyAuthenticated = typeof supplied === 'string' && equalSecret(supplied, workflow.config.webhookKey);
       const signedCandidate = supplied === undefined && identity && typeof request.headers['x-keiki-signature'] === 'string' && typeof request.headers['x-keiki-timestamp'] === 'string';
@@ -135,6 +138,14 @@ export function createApp(workflow: Workflow, skills = new LegalSkillLibrary(), 
         source.isDirect === true && source.gateway === identity.line
         ? { ...body.context, channel: { ...source, channel: 'imessage' } }
         : body.context;
+      if (url.pathname === '/tools/show_context_example') {
+        if (!signedCandidate || !identity || !context || context.preflight ||
+            typeof source !== 'object' || source?.isDirect !== true ||
+            !['sms','imessage'].includes(source.channel ?? '') || source.gateway !== identity.line || 'channelId' in source)
+          return json(403,{error:'Verified direct iMessage required.'});
+        try { return json(200,examples.issue(body.input,context.channel)); }
+        catch { return json(422,{error:'Example unavailable. Explain in text.'}); }
+      }
       if (url.pathname === '/tools/render_voice_note') {
         const channel = context?.channel;
         if (!identity || !channel || typeof channel !== 'object' || channel.channel !== 'imessage' ||

@@ -53,7 +53,7 @@ function calculationLine(line:string) {
   const body=parts.length===2?'<strong>'+safe(parts[0])+'</strong>'+safe(parts[1]):safe(line);
   return '<div class="ledger-line">'+body+'</div>';
 }
-function draw(s:Scene,refs:Citation[],index:number) {
+function draw(s:Scene,refs:Citation[],index:number,example=false) {
   switch(s.kind){
     case 'passages': return s.sources.map((v,i)=>
       (i?'<div class="callout">Compare this wording</div>':'')+
@@ -73,7 +73,7 @@ function draw(s:Scene,refs:Citation[],index:number) {
     case 'effect': {
       const art=wording(refs);
       if(art)return art+'<div class="impact">'+safe(s.text)+'<small>'+safe(s.caveat)+'</small></div>';
-      return `<article class="sheet"><small>Preliminary reading</small><p>${safe(s.text)}</p></article>
+      return `<article class="sheet"><small>${example?'Example':'Preliminary reading'}</small><p>${safe(s.text)}</p></article>
       <div class="callout">What could change that?</div>
       <article class="sheet focus"><p>${safe(s.caveat)}</p></article>`;
     }
@@ -81,24 +81,24 @@ function draw(s:Scene,refs:Citation[],index:number) {
       `<article class="sheet focus"><small>Next step</small><p>${safe(s.action)}</p></article>`;
   }
 }
-export function renderLesson(lesson:Lesson) {
+export function renderLesson(lesson:Lesson,example=false) {
   const {scenes}=lesson;
   const refs=scenes.flatMap(s=>s.kind==='passages'?s.sources:[]);
   const show=scenes.map((_,i)=>`#beat${i}:checked~.beat${i}{display:block}`).join('');
-  return screen('Document walkthrough',`<div class="lesson reader" role="group" aria-label="Preliminary review">
-    <div class="terms">${labels[lesson.topic]} · Preliminary review</div><h1>${safe(lesson.title)}</h1>
+  return screen(example?'Example walkthrough':'Document walkthrough',`<div class="lesson reader" role="group" aria-label="${example?'Illustrative example':'Preliminary review'}">
+    <div class="terms">${labels[lesson.topic]} · ${example?'Illustrative example':'Preliminary review'}</div><h1>${safe(lesson.title)}</h1>
     ${scenes.map((s,i)=>`<input class="step" type="radio" name="beat" id="beat${i}" aria-label="${i+1}. ${names[s.kind]}" ${i?'':'checked'}>`).join('')}
     ${scenes.map((s,i)=>{
       const next=(i+1)%scenes.length;
-      return `<section class="scene beat${i}"><div class="stage">${draw(s,refs,i)}</div>
+      return `<section class="scene beat${i}"><div class="stage">${draw(s,refs,i,example)}</div>
         <div class="nav">${i?`<label for="beat${i-1}">Back</label>`:'<span></span>'}
         <span class="index">${i+1} / ${scenes.length}</span>
         <label for="beat${next}">${next?names[scenes[next].kind]:'Start again'} →</label></div>
       </section>`;
     }).join('')}
-    <details><summary>Check the sources <span>＋</span></summary>
-    ${refs.map(s=>`<div class="source"><b>${location(s,true)}</b>“${safe(s.quote)}”</div>`).join('')}</details>
-    <p class="small">This explains one finding. Check the full documents and any amendments with counsel before relying on it.</p>
+    ${example?'':`<details><summary>Check the sources <span>＋</span></summary>
+    ${refs.map(s=>`<div class="source"><b>${location(s,true)}</b>“${safe(s.quote)}”</div>`).join('')}</details>`}
+    <p class="small">${example?'This is a hypothetical illustration. Check the actual agreement and assumptions.':'This explains one finding. Check the full documents and any amendments with counsel before relying on it.'}</p>
     </div>`,styles+show);
 }
 
