@@ -59,6 +59,11 @@ test('interactive requests require a tool result before the front replies',async
   const config=JSON.parse(await readFile(new URL('../config/cleo-skill-tools.json',import.meta.url),'utf8'));
   const description=config.tools.find((t:any)=>t.name==='show_context_example').description;
   assert.match(description,/Call this tool before answering/);
+  assert.match(section,/first questions even when the client has not asked for an example/);
+  assert.match(section,/front must delegate via task/);
+  assert.match(section,/Respect an explicit request to skip visuals/);
+  assert.match(description,/ordinary first questions/);
+  assert.match(description,/requests for text only or no visuals/);
   assert.match(description,/actual web_url/);
   assert.match(section,/ordinary reply tool/);
   assert.match(section,/Never call send_widget/);
