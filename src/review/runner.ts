@@ -12,7 +12,7 @@ type Services = Outreach & {
   extract:(receipt:FileReceipt,owner:string,matterId:string)=>AsyncIterable<Unit>;
   review:(input:{objective:string;pages:Page[];selectPassages?:boolean})=>Promise<Note[]>;
   analyze:(input:{objective:string;role:string;notes:Note[];answers:string[]})=>Promise<Finding[]>;
-  verify:(input:{objective:string;finding:Finding;pages:Page[]})=>Promise<Finding>;
+  verify:(input:{objective:string;answers:string[];finding:Finding;pages:Page[]})=>Promise<Finding>;
   memory?: Pick<Supermemory,'add'>;
   publish?:(m:Matter)=>Promise<{summary:string,lawyerBrief:string}>;
   handoff?:(id:string,m:Matter)=>Promise<void|Date>;
@@ -205,7 +205,7 @@ export class Runner {
         pages.some(p=>p.id===s.pageId&&norm(p.text).includes(norm(s.quote)));
       if(!finding.sources.every(grounded)) return invalid;
       const visualEvidence=pages.map(p=>({id:p.id,stamp:pageStamp({...p,path:p.name,content:p.text})}));
-      const checked=await svc.verify({objective:m.objective,finding,pages:pages.map(({id,name,page,kind,text})=>({id,name,page,kind,text}))});
+      const checked=await svc.verify({objective:m.objective,answers:m.answers,finding,pages:pages.map(({id,name,page,kind,text})=>({id,name,page,kind,text}))});
       if(!Array.isArray(checked.sources)||!checked.sources.length||!checked.sources.every(grounded))return invalid;
       return async()=>checked.verified?{...checked,visualEvidence}:checked;
     }

@@ -95,6 +95,54 @@ test('resuming Drive transfer probes acknowledged offset and verifies the pinned
   assert.equal(attempts,1);
 });
 
+test('a follow-up draft stays private through transfer, checks the final turn and recovers by ID',async t=>{
+  const vault=new Vault(driveEnv,{client:'client@example.com',uploads:'uploads'});
+  const bytes=Buffer.from('bytes');
+  const file={id:'output',driveId:'doc',sharedDrive:'shared',matterFolder:'room',folder:'drafts',
+    sha256:hash(bytes),name:'result.docx',mime:'application/vnd.openxmlformats-officedocument.wordprocessingml.document',size:bytes.length};
+  Object.assign(vault,{access:{token:'synthetic',email,until:Date.now()+60_000}});
+  t.mock.method(vault,'folder',async()=>'drafts');
+  let parent='',uploads=0,restricted=true,lost=false;
+  const moves:string[]=[];
+  t.mock.method(globalThis,'fetch',async(url:string|URL|Request,init:RequestInit={})=>{
+    assert.ok(url instanceof URL);
+    if(url.pathname.endsWith('/permissions'))return Response.json({permissions:[
+      {type:'user',emailAddress:email,role:'organizer'},
+      ...(!restricted||parent==='drafts'&&url.pathname.endsWith('/doc/permissions')?[{type:'user',emailAddress:'client@example.com',role:'reader'}]:[])]});
+    if(init.method==='POST'){
+      assert.deepEqual(JSON.parse(String(init.body)).parents,['shared']);
+      uploads++;
+      return new Response(null,{headers:{Location:'https://www.googleapis.com/upload/drive/v3/files?upload_id=test'}});
+    }
+    if(init.method==='PUT'){parent='shared';return new Response(null);}
+    assert.equal(url.pathname,'/drive/v3/files/doc');
+    if(init.method==='PATCH'){
+      assert.equal(url.searchParams.get('removeParents'),parent);
+      parent=url.searchParams.get('addParents')!;
+      moves.push(parent);
+      if(lost){lost=false;throw Error('move response lost');}
+      return Response.json({id:'doc'});
+    }
+    return parent?Response.json({id:'doc',driveId:'shared',parents:[parent],headRevisionId:'rev',
+      size:bytes.length,sha256Checksum:file.sha256,trashed:false}):new Response(null,{status:404});
+  });
+  const release=(current:()=>Promise<boolean>)=>vault.releaseDraft(file,async()=>bytes,current);
+  restricted=false;
+  await assert.rejects(release(async()=>true));assert.equal(uploads,0);
+  restricted=true;
+  await assert.rejects(release(async()=>false));
+  assert.equal(parent,'shared');assert.deepEqual(moves,[]);
+  await assert.rejects(release(async()=>parent==='shared'));
+  assert.deepEqual(moves,['drafts','shared']);
+  lost=true;
+  await assert.rejects(release(async()=>true),/move response lost/);
+  assert.equal(parent,'shared');
+  assert.equal(await release(async()=>true),'rev');
+  assert.equal(await release(async()=>true),'rev');
+  assert.equal(parent,'drafts');assert.equal(uploads,1);
+  assert.deepEqual(moves,['drafts','shared','drafts','shared','drafts']);
+});
+
 test('Drive refuses mismatched OAuth identity before provisioning or listing any workspace',async t=>{
   const vault = new Vault(driveEnv);
   const calls:string[] = [];

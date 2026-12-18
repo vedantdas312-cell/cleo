@@ -66,6 +66,15 @@ and no unsupported fact or legal judgment is presented as established. Provide a
 concern explaining any failed check, otherwise null. Ask one question only if needed to
 resolve a material uncertainty, otherwise null. Do not repair or silently replace a claim.`;
 
+function clientContext(answers:string[]) {
+  // Keep the latest contiguous window. Never skip a large correction and
+  // accidentally reinstate an older instruction from before it.
+  let remaining=12_000, start=answers.length;
+  while(start>0 && answers[start-1].length<=remaining)remaining-=answers[--start].length;
+  return {answers:answers.slice(start),...(start?{omittedEarlierAnswers:start,
+    contextLimit:'Earlier client statements are missing. Do not treat silence as withdrawal. Limit conclusions to documentary support and identify decisions requiring the earlier record.'}:{})};
+}
+
 function pageIndex(pages: Page[]): Map<string, string> {
   const index = new Map<string, string>();
   for (const page of pages) {
@@ -141,14 +150,14 @@ export class Investigator {
 
   async analyze(input: { objective: string; role: string; notes: Note[]; answers: string[] }): Promise<Finding[]> {
     const { objective, role, notes, answers } = input;
-    const instructions = await specialistInstructions(role);
+    const instructions = await specialistInstructions(role) + '\nThe objective is the starting brief. Apply explicit client corrections in order only to what they change. Client accounts are not evidence. Check dependent terms and practical consequences. Ask only a specific unresolved question that changes the outcome, explaining why.';
     if (!notes.length) return [];
     const index = new Map(notes.map(item => [item.pageId, item.quotes]));
     if (index.size !== notes.length || notes.some(item => !item.pageId.trim() || !item.quotes.length)) {
       throw new Error('Incomplete or ambiguous investigation notes.');
     }
     const { findings } = await request(this.fetchImpl, this.#apiKey, this.verifier, 'specialist_findings',
-      record({ findings: list(report) }), instructions + '\n' + calculationInstructions, { objective, notes, answers });
+      record({ findings: list(report) }), instructions + '\n' + calculationInstructions, { objective, notes, ...clientContext(answers) });
     return findings.map(item => {
       const resolved = resolveSources(item.sources, index);
       if (!resolved.length || resolved.length !== item.sources.length) return {
@@ -167,9 +176,9 @@ export class Investigator {
     });
   }
 
-  async verify(input: { objective: string; finding: Finding; pages: Page[] }): Promise<Finding> {
+  async verify(input: { objective: string; answers?: string[]; finding: Finding; pages: Page[] }): Promise<Finding> {
     // Both passes must see the same evidence even if the caller changes its objects.
-    const { objective, pages, finding: candidate } = structuredClone(input);
+    const { objective, pages, finding: candidate, answers=[] } = structuredClone(input);
     delete candidate.verified;
     const plan=candidate.calculationPlan;
     delete candidate.calculationPlan;
@@ -195,8 +204,14 @@ export class Investigator {
       return { conclusion: item.conclusion + withCalculations(item), limitation: item.limitation, sources: item.sources };
     });
     const corroboration = observations.flatMap(item => item.sources);
+    // Keep the first reading blind to client assertions. Reconcile only afterwards.
+    const context=clientContext(answers);
     const result = await request(this.fetchImpl, this.#apiKey, this.verifier, 'challenge_finding',
-      challenge, reconcile, { objective, pages, observations, gaps: blind.gaps, candidate });
+      challenge, reconcile + '\nUse client corrections chronologically to interpret the original objective, not as evidence. Verify against original pages. When a correction changes the result, revise or qualify the conclusion. If context is incomplete, flag the gap instead of guessing.',
+      { objective, pages, observations, gaps: blind.gaps, candidate, ...context });
+    // Documentary verification is not verification of the full client brief.
+    // Always surface this limitation even if the challenge returns "supported".
+    if(context.omittedEarlierAnswers)candidate.counterpoint+='\nClient instructions only partially checked. Reconcile the '+context.omittedEarlierAnswers+' earlier client statement(s) in the instructions register before relying on this recommendation.';
     if (result.citations.length !== candidate.sources.length || result.citations.some((item, i) =>
       item.pageId !== candidate.sources[i].pageId || !originalQuote([candidate.sources[i].quote], item.quote))) {
       throw new Error('Incomplete investigation citation check.');
