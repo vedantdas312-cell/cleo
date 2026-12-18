@@ -4,6 +4,10 @@ import {quietHours,type Quiet} from './quiet.ts';
 import { DocumentError } from '../docx.ts';
 
 export const roles = ['transaction','finance','IP','chronology','contradictions'] as const;
+// Older report backfills assigned every client/N job the same transaction
+// timestamp. Numeric N, not a random job UUID, breaks those ties everywhere.
+export const turnOrder=(alias:'prior'|'j')=>
+  `(${alias}.created,COALESCE(substring(${alias}.ref from '^client/([0-9]+)$')::int,-1),${alias}.id)`;
 export type FileReceipt = {driveId:string; name:string; location?:string; size:number; sha256:string; mime:string};
 export type Job = {id:string; matter:string; revision:number; kind:string; ref:string; attempts:number; lease:string};
 export type Matter = {id:string; owner:string; revision:number; objective:string; sealed:boolean; answers:string[]; updates:boolean; history_start?:string;preferences_changed?:Date;share_epoch?:number;consent_epoch?:number; voice_notes?:boolean; call_once?:boolean; quiet?:Quiet|null};
@@ -68,6 +72,9 @@ CREATE TABLE IF NOT EXISTS cr_events (
  matter uuid NOT NULL REFERENCES cr_matters ON DELETE CASCADE, event text NOT NULL, answer text NOT NULL, created timestamptz DEFAULT now(),
  PRIMARY KEY(matter,event)
 );
+-- Non-null only for presentation requests. They never enter the factual answers array.
+ALTER TABLE cr_events ADD COLUMN IF NOT EXISTS output_id uuid;
+ALTER TABLE cr_events ADD COLUMN IF NOT EXISTS output_scope text CHECK (output_scope IN ('answer','draft','both'));
 CREATE TABLE IF NOT EXISTS cr_receipts (
  matter uuid NOT NULL REFERENCES cr_matters ON DELETE CASCADE, file_id uuid NOT NULL REFERENCES cr_files ON DELETE CASCADE,
  drive_id text NOT NULL, metadata jsonb NOT NULL, created timestamptz DEFAULT now(), PRIMARY KEY(matter,drive_id)
@@ -76,7 +83,8 @@ CREATE TABLE IF NOT EXISTS cr_receipts (
 
 export class Ledger {
   pool: Pool;
-  constructor(pool:Pool) { this.pool=pool; }
+  memoryEnabled:boolean;
+  constructor(pool:Pool,memoryEnabled=false) { this.pool=pool;this.memoryEnabled=memoryEnabled; }
   async tx<T>(fn:(q:PoolClient)=>Promise<T>) {
     const q=await this.pool.connect();
     try { await q.query('BEGIN'); const r=await fn(q); await q.query('COMMIT'); return r; }
@@ -99,7 +107,7 @@ export class Ledger {
     return rows[0];
   }
   async enqueue(q:PoolClient,m:Matter,kind:string,ref:string) {
-    await q.query('INSERT INTO cr_jobs(id,matter,revision,kind,ref) VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING',
+    await q.query('INSERT INTO cr_jobs(id,matter,revision,kind,ref,created) VALUES($1,$2,$3,$4,$5,clock_timestamp()) ON CONFLICT DO NOTHING',
       [randomUUID(),m.id,m.revision,kind,ref]);
   }
   async setUpdates(owner:string,id:string,enabled:unknown,voiceNotes?:unknown,callOnce?:unknown,quiet?:unknown,revision?:number,epoch?:unknown) {
@@ -191,17 +199,54 @@ export class Ledger {
       return retried.rowCount??0;
     });
   }
-  async finish(owner:string,id:string,answer?:string,event?:string,db?:PoolClient) {
+  // Called with the matter locked. Pre-upgrade reviews could have answers
+  // without jobs until the first report. Materialize that prefix before any
+  // new turn is dispatchable, retaining event times and numeric tie order.
+  async backfillClientTurns(q:PoolClient,m:Matter) {
+    if(!m.answers.length)return;
+    await q.query(`WITH history AS (
+        SELECT created,row_number() OVER (ORDER BY created,event)-1 AS n
+        FROM cr_events WHERE matter=$1 AND output_id IS NULL
+      )
+      INSERT INTO cr_jobs(id,matter,revision,kind,ref,created)
+      SELECT gen_random_uuid(),$1,0,'memory','client/'||i,COALESCE(h.created,now())
+      FROM generate_series(0,$2::int-1) AS turns(i) LEFT JOIN history h ON h.n=i
+      ON CONFLICT (matter,revision,kind,ref) DO NOTHING`,[m.id,m.answers.length]);
+  }
+  // Only an authenticated new turn or a validated replay can reopen a failed
+  // conversation. Preserve the job, attempt count and past budget reservations.
+  private async retryConversationHead(q:PoolClient,id:string) {
+    await q.query(`UPDATE cr_jobs SET state='pending',lease=NULL,until_at=NULL,due=now()
+      WHERE state='blocked' AND id=(
+        SELECT id FROM cr_jobs j WHERE matter=$1 AND revision=0 AND kind='memory'
+          AND (ref LIKE 'client/%' OR ref LIKE 'output/%')
+          AND state IN ('running','pending','budget','blocked')
+        ORDER BY ${turnOrder('j')} LIMIT 1)`,[id]);
+  }
+  async finish(owner:string,id:string,answer?:string,event?:string,db?:PoolClient,outputOnly=false,scope?:unknown) {
     const seal=async(q:PoolClient)=>{
       const m=await this.owned(owner,id,q,true);
       if (answer!==undefined) {
-        if (!event || !answer.trim() || answer.length>2500 || m.answers.length>=100) throw new DocumentError('Invalid clarification.');
-        const added=await q.query('INSERT INTO cr_events(matter,event,answer) VALUES($1,$2,$3) ON CONFLICT DO NOTHING',[id,event,answer]);
+        if (!event || !answer.trim() || answer.length>2500) throw new DocumentError('Invalid clarification.');
+        if(outputOnly ? scope!=='answer'&&scope!=='draft'&&scope!=='both' : scope!==undefined)
+          throw new DocumentError('Specify output_scope only for preferences: answer, draft or both.');
+        if(outputOnly&&!this.memoryEnabled)throw new DocumentError('Supermemory is not configured. Preference not saved.');
+        if(this.memoryEnabled)await this.backfillClientTurns(q,m);
+        const outputId=outputOnly?randomUUID():null;
+        const added=await q.query('INSERT INTO cr_events(matter,event,answer,output_id,output_scope,created) VALUES($1,$2,$3,$4,$5,clock_timestamp()) ON CONFLICT DO NOTHING',[id,event,answer,outputId,scope??null]);
         if (!added.rowCount) {
-          const prior=await q.query('SELECT answer FROM cr_events WHERE matter=$1 AND event=$2',[id,event]);
-          if (prior.rows[0]?.answer!==answer) throw new DocumentError('Clarification ID already in use.');
+          const {rows:[prior]}=await q.query('SELECT answer,output_id,output_scope FROM cr_events WHERE matter=$1 AND event=$2',[id,event]);
+          if (prior?.answer!==answer || !!prior.output_id!==outputOnly || prior.output_scope!==(scope??null))
+            throw new DocumentError('Clarification ID already in use.');
+          if(this.memoryEnabled)await this.retryConversationHead(q,id);
           return;
         }
+        if(this.memoryEnabled){
+          await this.retryConversationHead(q,id);
+          await this.enqueue(q,{...m,revision:0},'memory',outputId?'output/'+outputId:'client/'+m.answers.length);
+        }
+        if(outputOnly)return;
+        if(m.answers.length>=100)throw new DocumentError('Invalid clarification.');
         m.answers.push(answer);
         await this.advance(q,m);
       } else if (!m.sealed) {

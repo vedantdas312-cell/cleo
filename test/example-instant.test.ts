@@ -47,6 +47,13 @@ test('Pages routes one-click ownership without PIN, browser text or preview char
   assert.equal(markup.headers.get('set-cookie'),null);
   assert.match(markup.headers.get('cache-control')!,/no-store/);
   const html = await markup.text();
+  assert.match(html,/<meta name="teya-preview"/);
+  for (const headers of [new Headers({'Sec-Purpose':'prefetch'}), new Headers({Purpose:'preview'})]) {
+    assert.match(await (await page(url,{headers})).text(),/<meta name="teya-preview"/);
+  }
+  assert.doesNotMatch(await (await page(url)).text(),/<meta name="teya-preview"/);
+  assert.match(html,/Unmute Teya \(AI voice\)/);
+  assert.doesNotMatch(html,/Hear Teya/i);
   assert.match(html,/20 of 100/);
   assert.match(html,/16%/);
   assert.match(html,/id="issueA" class="choice start" checked/);

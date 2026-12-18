@@ -336,6 +336,53 @@ export class Vault {
 
   async transfer(file: Upload & Omit<Stored, 'revision'>, block: ReadBlock, sealed: string | null, save: (value: string) => Promise<void>) {
     await this.folder(file.sharedDrive,file.folder,false,file.matterFolder);
+    return this.uploadBytes(file,block,sealed,save);
+  }
+
+  // Only for a newly allocated, unpublished output, serialized by intake_outputs.
+  // The shared drive root admits the service principal alone, unlike a matter folder.
+  async releaseDraft(file: Upload & Omit<Stored,'revision'>, block:ReadBlock, current:()=>Promise<boolean>){
+    const root=file.sharedDrive;
+    configured(file.matterFolder && this.scope?.client && !this.scope.lawyer && file.folder!==root);
+    await this.privateAccess(root,true);
+    const staged={...file,folder:root,matterFolder:undefined};
+    const existing=await this.inspect(root,file.driveId,true);
+    const visible=existing?.parents?.[0]===file.folder;
+    const revision=visible?await this.check(file):await this.uploadBytes(staged,block,null,async()=>{});
+    configured(revision);
+    const move=async(from:string,to:string)=>{
+      const params=new URLSearchParams({supportsAllDrives:'true',removeParents:id(from),addParents:id(to),fields:'id'});
+      const result=await this.request(api+'/'+id(file.driveId)+'?'+params,{
+        method:'PATCH',headers:{'Content-Type':'application/json'},body:'{}'});
+      checkDriveResponse(result);
+    };
+    let exposed=visible;
+    try{
+      if(!visible)await this.privateAccess(file.driveId,true);
+      await this.folder(root,file.folder,false,file.matterFolder);
+      configured(await current());
+      if(!visible){
+        exposed=true; // a lost response may still mean the move succeeded
+        await move(root,file.folder);
+      }
+      configured(await this.check({...file,revision}) && await current());
+      return revision;
+    }catch(error){
+      if(exposed){
+        // Never move another file, changed content, or a previously published output.
+        const info=await this.inspect(root,file.driveId);
+        if(info.parents?.[0]===file.folder){
+          configured(await this.check({...file,revision}));
+          await move(file.folder,root);
+        }
+        configured(await this.check({...staged,revision}));
+        await this.privateAccess(file.driveId,true);
+      }
+      throw error;
+    }
+  }
+
+  private async uploadBytes(file: Upload & Omit<Stored, 'revision'>, block: ReadBlock, sealed: string | null, save: (value: string) => Promise<void>) {
     const existing = await this.check(file, true);
     if (existing) return existing;
     let uri = sealed ? this.open(sealed, file.driveId) : '';

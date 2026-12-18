@@ -46,6 +46,8 @@ export async function createDraftDocx(value: unknown) {
     <w:style w:type="paragraph" w:styleId="DraftLabel"><w:name w:val="Draft Label"/><w:basedOn w:val="Normal"/><w:pPr><w:keepNext/><w:spacing w:after="240"/></w:pPr><w:rPr><w:sz w:val="20"/></w:rPr></w:style>
     <w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:basedOn w:val="Normal"/><w:pPr><w:keepNext/><w:keepLines/><w:outlineLvl w:val="0"/><w:spacing w:before="200" w:after="100"/></w:pPr><w:rPr><w:b/><w:sz w:val="26"/></w:rPr></w:style>
   </w:styles>`);
+  // Stable bytes allow the private Drive publisher to resume an interrupted write.
+  for (const entry of Object.values(zip.files)) entry.date = new Date('2000-01-01T00:00:00Z');
   const bytes = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
   const actual = (await inspectDocx(bytes)).paragraphs.map(p => p.text);
   if (JSON.stringify(actual) !== JSON.stringify(paragraphs.map(p => p.text))) throw new Error('Generated draft text did not round-trip.');
