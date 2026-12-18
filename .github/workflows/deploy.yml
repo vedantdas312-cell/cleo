@@ -57,7 +57,7 @@ jobs:
           CLEO_DEPLOY_COMMIT: ${{ steps.target.outputs.commit }}
         run: node scripts/sync-keiki.mjs --check
       - name: Require compatible Pages routes before activating board lessons
-        if: steps.target.outputs.deploy == 'true' && github.event_name == 'workflow_run'
+        if: steps.target.outputs.deploy == 'true' && steps.target.outputs.board == 'true'
         run: node scripts/check-board-worker.mjs
       - name: Deploy or verify the unchanged backend for prompt-only releases
         id: backend
