@@ -165,9 +165,18 @@ async function unlock(automatic) {
   if (context.state === 'running') return;
   // A policy-blocked resume can stay pending indefinitely. Don't queue it
   // on open: a later unrelated gesture must never turn narration on.
-  const timeout = new Promise(resolve => setTimeout(resolve, automatic ? 180 : 500));
-  if (automatic) await timeout;
-  else await Promise.race([context.resume(), timeout]);
+  const timeout = new Promise(resolve => setTimeout(resolve, automatic ? 350 : 500));
+  if (!automatic) return Promise.race([context.resume(), timeout]);
+  // Give a permitted but still starting device one bounded window. Once
+  // Unmute appears, no later state change may start speech on its own.
+  const startup = new AbortController();
+  const ready = new Promise(resolve => {
+    context.addEventListener('statechange', () => {
+      if (context.state === 'running') resolve();
+    }, { signal: startup.signal });
+  });
+  await Promise.race([ready, timeout]);
+  startup.abort();
 }
 
 async function start(automatic = false) {
@@ -202,7 +211,14 @@ async function togglePause() {
   pause.textContent = paused ? 'Resume' : 'Pause';
   status.textContent = paused ? 'Paused.' : 'Resuming…';
   try {
-    if (paused) return await context.suspend();
+    if (paused) {
+      // Don't offer Resume until suspend settles. That keeps resume() in
+      // the actual button gesture even after a rapid background/return.
+      pause.disabled = true;
+      await context.suspend();
+      if (!signal.aborted) pause.disabled = false;
+      return;
+    }
     await unlock(false);
     if (signal.aborted || paused) return;
     if (!audible()) return mute();

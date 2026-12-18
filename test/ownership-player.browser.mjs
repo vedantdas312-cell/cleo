@@ -44,7 +44,18 @@ async function open(t, { blocked, initial, reduce, preview } = {}) {
     Object.defineProperty(document,'prerendering',{get:()=>window.mode === 'prerender'});
     window.contexts = [];
     window.AudioContext = class extends AudioContext {
-      constructor() { super(); window.contexts.push(this); }
+      constructor() {
+        super();
+        window.contexts.push(this);
+        if (state === 'starting') {
+          this.starting = true;
+          setTimeout(() => {
+            this.starting = false;
+            this.dispatchEvent(new Event('statechange'));
+          }, 230);
+        }
+      }
+      get state() { return this.starting ? 'suspended' : super.state; }
     };
     const send = window.fetch;
     window.posts = [];
@@ -81,9 +92,14 @@ test('visible open draws, speaks in order, pauses and replays from cache', async
   await page.getByText('Explanation complete.').waitFor();
   await page.getByText('Replay').click();
   await page.getByText('Step 1 of 3').waitFor();
+  await page.evaluate(() => {
+    const audio = window.contexts[0], suspend = audio.suspend.bind(audio);
+    audio.suspend = () => new Promise(resolve => { window.finishPause = () => resolve(suspend()); });
+  });
   await state('hidden');
-  await page.waitForFunction(() => window.contexts[0].state === 'suspended');
   await state('visible');
+  assert.ok(await page.getByText('Resume',{exact:true}).isDisabled());
+  await page.evaluate(() => window.finishPause());
   await page.getByText('Resume',{exact:true}).click();
   await page.getByText('Explanation complete.').waitFor();
   assert.deepEqual(requests,[0,1,2]);
@@ -111,6 +127,13 @@ test('preview never opens audio', async t => {
   await page.waitForTimeout(350);
   assert.equal(await page.evaluate(()=>window.contexts.length),0);
   assert.deepEqual(requests,[]);
+});
+
+test('slow device startup only posts once the context reports running', async t => {
+  const {page,requests} = await open(t,{initial:'starting'});
+  await page.getByText('Step 1 of 3').waitFor();
+  assert.deepEqual(requests,[0,1]);
+  assert.deepEqual(await page.evaluate(()=>window.posts),Array(2).fill(['running','visible',false]));
 });
 
 test('external suspension releases the audio clock without retrying', async t => {
