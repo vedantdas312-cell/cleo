@@ -72,8 +72,26 @@ test('signed contextual example opens through Pages and survives replay',async()
     assert.deepEqual(schema.input_schema.properties.example_version.enum,['hypothetical-v1']);
     assert.ok(schema.input_schema.required.includes('example_version'));
     assert.match(schema.description,/web link/);
+    const legacyPost=(ctx:any,key='synthetic-webhook-key-for-tests',extra:Record<string,string>={})=>
+      fetch(base+'/tools/show_context_example',{method:'POST',body:JSON.stringify({input,context:ctx}),
+        headers:{'content-type':'application/json','x-orchid-api-key':key,...extra}});
+    assert.equal((await legacyPost(context)).status,200,'pinned legacy direct envelope');
+    assert.equal((await legacyPost({...context,channel:{channel:'imessage',provider:'photon',
+      teamId:identity.line,isDirect:true,userId:phone}})).status,200,'legacy photon line');
+    assert.equal((await legacyPost(context,'wrong-key')).status,401);
+    assert.equal((await legacyPost(context,undefined,{'x-keiki-signature':'bad'})).status,401);
+    assert.equal((await legacyPost(context,undefined,{'x-keiki-timestamp':'123'})).status,401);
+    assert.equal((await legacyPost({...context,channel:{channel:'sms',userId:phone}})).status,200,'legacy sparse example');
+    for(const channel of [{channel:'sms',userId:phone,provider:'photon'},{channel:'sms',userId:phone,isDirect:false},{...context.channel,isDirect:false},
+      {...context.channel,channelId:'group'},{...context.channel,chatId:'imsg:chat:123'},
+      {...context.channel,gateway:'wrong-line'},{...context.channel,userId:'+15555550101'},
+      {...context.channel,provider:'unknown'}])
+      assert.equal((await legacyPost({...context,channel})).status,401);
+    assert.equal((await legacyPost({...context,preflight:true})).status,401);
+    assert.equal((await legacyPost({...context,internal:true})).status,401);
     const response=await fetch(base+'/tools/show_context_example',{method:'POST',body,headers});
     assert.equal(response.status,200);
+    assert.equal((await fetch(base+'/tools/show_context_example',{method:'POST',body,headers})).status,409,'signed replay');
     const {web_url,unlock_code}=await response.json();
     const load=async(url:string,init:RequestInit)=>fetch(base+new URL(url).pathname,init);
     const initial=await serve(new Request(web_url),{},load);
