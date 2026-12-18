@@ -56,7 +56,7 @@ export class ExamplePages {
     const id=token(),pin=String(randomInt(10000000,100000000));
     this.entries.set(id,{lesson,pin:digest(pin),expires:now+900000,failures:0});
     return {web_url:'https://pages.teyalaw.com'+'/walk/'+id,unlock_code:pin,
-      instruction:'Send web_url alone in the original direct conversation, then unlock_code in a separate private text. Explain the example briefly. This is hypothetical, not a document finding.'};
+      instruction:'Front agent must use ordinary reply to send the exact web_url alone in the original direct conversation, then unlock_code in a separate private text, then a short explanation. Never use send_widget, a presentation or an app URL. This is hypothetical, not a document finding.'};
   }
   async handle(req:IncomingMessage,res:ServerResponse,url:URL) {
     if(!url.pathname.startsWith('/walk/'))return false;
