@@ -1,4 +1,5 @@
 import { budgetPolicy,reserve } from './budget.ts';
+import { turnOrder } from './ledger.ts';
 import type { Pool } from 'pg';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { equalSecret } from '../workflow.ts';
@@ -66,7 +67,7 @@ export class Dispatch {
         AND NOT (j.kind='memory' AND (j.ref LIKE 'client/%' OR j.ref LIKE 'output/%') AND EXISTS (
           SELECT FROM cr_jobs prior WHERE prior.matter=j.matter AND prior.kind='memory'
           AND (prior.ref LIKE 'client/%' OR prior.ref LIKE 'output/%') AND prior.state IN ('running','pending','budget','blocked')
-          AND (prior.created,prior.id)<(j.created,j.id)))
+          AND ${turnOrder('prior')}<${turnOrder('j')}))
         ORDER BY CASE WHEN kind='notice' THEN 0
           WHEN kind='memory' AND (ref LIKE 'client/%' OR ref LIKE 'output/%') THEN 1
           WHEN kind='memory' THEN 3 ELSE 2 END,created,id

@@ -21,9 +21,12 @@ test('Drive context is available before a report, without restarting analysis fo
   const db=new Ledger(pool,true);
   const m=await db.create('owner','Compare the worksheets','start',false);
   const sent:any[]=[];
+  let lost:string|undefined;
   const memory=new Supermemory('test',async(url,options)=>{
     if(String(url).endsWith('/profile'))return Response.json({profile:{static:[],dynamic:[],buckets:{preferences:[{memory:'Use two bullets'}]}}});
-    const body=JSON.parse(String(options?.body));sent.push(body);
+    const body=JSON.parse(String(options?.body));
+    if(sent.length===1 && !lost){lost=String(options?.body);throw Error('response lost after acceptance');}
+    sent.push(body);
     return Response.json({id:body.id,status:'queued'});
   });
   const review=Object.assign(Object.create(Review.prototype),{db,memory}) as Review;
@@ -47,13 +50,18 @@ test('Drive context is available before a report, without restarting analysis fo
     callbacks.push(JSON.parse(String(init?.body)).payload);
     return Response.json({id:'scheduled'});
   });
-  for(let i=0;i<2;i++){
+  for(let i=0;i<3;i++){
     await dispatch.tick();
     assert.equal(callbacks.length,1);
     const job=callbacks.shift()!;
     await runner.run(job.id,job.lease);
+    if(i===1){
+      assert.ok(lost);
+      assert.equal((await pool.query("UPDATE cr_jobs SET due=now() WHERE id=$1 AND state='pending' AND attempts=1",[job.id])).rowCount,1);
+    }
   }
-  assert.deepEqual(sent.map(b=>JSON.parse(b.content).text),['Use two bullets','No adoption yet']);
+  assert.equal(JSON.stringify(sent[1]),lost);
+  assert.deepEqual(sent[1].content.split('\n').map((line:string)=>JSON.parse(line).text),['Use two bullets','No adoption yet']);
   assert.equal(sent.length,2);assert.equal(sent[0].id,sent[1].id);
   assert.ok(sent.every(b=>b.taskType==='memory'&&b.date));
   assert.equal((await pool.query("SELECT FROM cr_jobs WHERE state<>'done'")).rowCount,0);
@@ -63,6 +71,31 @@ test('Drive context is available before a report, without restarting analysis fo
   assert.equal(result.recent_client_messages[0].output_scope,'answer');
   assert.equal(result.recent_client_messages[1].output_scope,null);
   assert.equal(JSON.parse(sent[0].content).output_scope,'answer');
+  for(let i=0;i<9;i++)await db.finish('owner',m.id,'Clarification '+i,'extra-'+i);
+  const after=await review.tool('owner','review_evidence',recall) as any;
+  assert.equal(after.recent_client_messages.length,8);
+  assert.deepEqual(after.output_preferences.map((r:any)=>[r.output_scope,r.text]),[['answer','Use two bullets']]);
+  // Previously all client/N rows in a backfill were created in one transaction.
+  // Give the newer turns smaller UUIDs so random-ID order is demonstrably wrong.
+  await pool.query(`UPDATE cr_jobs SET created=now()+interval '1 second',
+    id=('00000000-0000-0000-0000-'||lpad((100-substring(ref from 8)::int)::text,12,'0'))::uuid
+    WHERE kind='memory' AND ref LIKE 'client/%' AND state='pending'`);
+  for(let i=0;i<9;i++){
+    await dispatch.tick();assert.equal(callbacks.length,1);
+    const job=callbacks.shift()!;await runner.run(job.id,job.lease);
+    const lines=sent.at(-1).content.split('\n');
+    assert.equal(JSON.parse(lines.at(-1)).text,'Clarification '+i);
+  }
+  for(let i=0;i<8;i++)await review.tool('owner','review_answer',{...style,output_scope:'draft',request_id:'draft-'+i,answer:'Revision '+i});
+  const recent=await review.tool('owner','review_evidence',recall) as any;
+  assert.equal(recent.next_preference_offset,8);
+  assert.ok(recent.output_preferences.every((r:any)=>r.output_scope==='draft'));
+  const page={...recall,preference_offset:recent.next_preference_offset};
+  await assert.rejects(review.tool('other','review_evidence',page));
+  const earlier=await review.tool('owner','review_evidence',page) as any;
+  assert.equal(earlier.next_preference_offset,null);
+  assert.equal(earlier.output_preferences[0].output_scope,'answer');
+  assert.equal(earlier.output_preferences[0].text,style.answer);
 });
 test('a blocked draft turn holds later corrections until ordered replay, not unrelated evidence',{skip:!database},async t=>{
   const ns='blocked_'+randomUUID().replaceAll('-','');
@@ -82,7 +115,7 @@ test('a blocked draft turn holds later corrections until ordered replay, not unr
   const posted:any[]=[];
   const memory=new Supermemory('test',async(_,options)=>{
     const body=JSON.parse(String(options?.body));
-    posted.push(JSON.parse(body.content));
+    posted.push(JSON.parse(body.content.split('\n').at(-1)));
     return Response.json({id:body.id,status:'queued'});
   });
   const unexpected=()=>{throw Error('Only memory jobs should run');};

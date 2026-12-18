@@ -3,11 +3,12 @@ import { mkdirSync, chmodSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { DocumentError } from './docx.ts';
-import { Supermemory, conversationId, matterNamespace } from './supermemory.ts';
+import { Supermemory, conversationId, matterNamespace, sessionSize } from './supermemory.ts';
 
 export type ContextEvent = { id: string; role: 'user' | 'assistant'; channel: 'imessage' | 'screen'; text: string; at: string };
 export class MatterContext {
   db: DatabaseSync; memory?: Supermemory;
+  private readonly syncQueue=new Map<string,Promise<string>>();
   constructor(path: string, memory?: Supermemory) {
     this.memory=memory;
     if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
@@ -16,6 +17,7 @@ export class MatterContext {
     if (path !== ':memory:') chmodSync(path, 0o600);
     this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;
       CREATE TABLE IF NOT EXISTS matters(owner TEXT, source TEXT, title TEXT, PRIMARY KEY(owner,source));
+      CREATE TABLE IF NOT EXISTS sync_leases(namespace TEXT PRIMARY KEY, token TEXT, expires INTEGER);
       CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY AUTOINCREMENT, owner TEXT, source TEXT, id TEXT,
         role TEXT, channel TEXT, text TEXT, at TEXT, synced INTEGER DEFAULT 0, UNIQUE(owner,source,id));
       CREATE TABLE IF NOT EXISTS exports(owner TEXT, source TEXT, plan TEXT, status TEXT, doc TEXT,
@@ -47,18 +49,43 @@ export class MatterContext {
   async sync(owner: string, source: string) {
     this.require(owner, source);
     if (!this.memory) return 'not_configured';
-    const rows = this.db.prepare('SELECT * FROM events WHERE owner=? AND source=? AND synced=0 ORDER BY event_time(at),seq LIMIT 10').all(owner,source);
     const namespace=matterNamespace(owner,source);
+    const previous=this.syncQueue.get(namespace)??Promise.resolve();
+    const work=previous.then(()=>this.submit(owner,source,namespace));
+    this.syncQueue.set(namespace,work);
+    try {return await work;}
+    finally {if(this.syncQueue.get(namespace)===work)this.syncQueue.delete(namespace);}
+  }
+  private async submit(owner:string,source:string,namespace:string){
+    // SQLite also coordinates separate CLI/server processes. Never hold a DB
+    // transaction over the network. The lease outlives the 5s HTTP timeout.
+    const token=randomUUID();
+    const claim=this.db.prepare(`INSERT INTO sync_leases VALUES(?,?,?)
+      ON CONFLICT(namespace) DO UPDATE SET token=excluded.token,expires=excluded.expires
+      WHERE expires<=?`).run(namespace,token,Date.now()+30000,Date.now());
+    if(!claim.changes)return 'pending_retry';
     try {
-      for (const row of rows) {
+      const first=this.db.prepare('SELECT min(seq) AS seq FROM events WHERE owner=? AND source=? AND synced=0').get(owner,source);
+      if(!first?.seq)return 'accepted_for_indexing';
+      const count=this.db.prepare('SELECT count(*) AS n FROM events WHERE owner=? AND source=? AND seq<?').get(owner,source,first.seq);
+      const part=Math.floor(Number(count?.n)/sessionSize);
+      // Stable membership by insertion order; within each session use the time
+      // the client spoke. Send the full updated transcript for provider diffing.
+      const rows=this.db.prepare(`SELECT * FROM (
+        SELECT * FROM events WHERE owner=? AND source=? ORDER BY seq LIMIT ? OFFSET ?
+      ) ORDER BY event_time(at),seq`).all(owner,source,sessionSize,part*sessionSize);
+      const transcript=rows.map(row=>{
         const event = createHash('sha256').update(String(row.id)).digest('hex');
         const at=new Date(String(row.at)).toISOString();
-        await this.memory.add(namespace,conversationId(namespace),
-          JSON.stringify({event,role:row.role,channel:row.channel,at,text:row.text}),'conversation',at);
-        this.db.prepare('UPDATE events SET synced=1 WHERE seq=?').run(row.seq);
-      }
-      return 'accepted_for_indexing';
+        return JSON.stringify({event,role:row.role,channel:row.channel,at,text:row.text});
+      }).join('\n');
+      await this.memory!.add(namespace,conversationId(namespace,part),transcript,'conversation',new Date(String(rows.at(-1)!.at)).toISOString());
+      const through=Math.max(...rows.map(row=>Number(row.seq)));
+      this.db.prepare('UPDATE events SET synced=1 WHERE owner=? AND source=? AND seq<=? AND synced=0').run(owner,source,through);
+      return this.db.prepare('SELECT 1 FROM events WHERE owner=? AND source=? AND synced=0 LIMIT 1').get(owner,source)
+        ?'pending_retry':'accepted_for_indexing';
     } catch { return 'pending_retry'; }
+    finally {this.db.prepare('DELETE FROM sync_leases WHERE namespace=? AND token=?').run(namespace,token);}
   }
   async recall(owner: string, source: string, query = '', before?: number) {
     const matter = this.require(owner,source);

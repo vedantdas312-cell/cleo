@@ -4,6 +4,10 @@ import {quietHours,type Quiet} from './quiet.ts';
 import { DocumentError } from '../docx.ts';
 
 export const roles = ['transaction','finance','IP','chronology','contradictions'] as const;
+// Older report backfills assigned every client/N job the same transaction
+// timestamp. Numeric N, not a random job UUID, breaks those ties everywhere.
+export const turnOrder=(alias:'prior'|'j')=>
+  `(${alias}.created,COALESCE(substring(${alias}.ref from '^client/([0-9]+)$')::int,-1),${alias}.id)`;
 export type FileReceipt = {driveId:string; name:string; location?:string; size:number; sha256:string; mime:string};
 export type Job = {id:string; matter:string; revision:number; kind:string; ref:string; attempts:number; lease:string};
 export type Matter = {id:string; owner:string; revision:number; objective:string; sealed:boolean; answers:string[]; updates:boolean; history_start?:string;preferences_changed?:Date;share_epoch?:number;consent_epoch?:number; voice_notes?:boolean; call_once?:boolean; quiet?:Quiet|null};
@@ -200,10 +204,10 @@ export class Ledger {
   private async retryConversationHead(q:PoolClient,id:string) {
     await q.query(`UPDATE cr_jobs SET state='pending',lease=NULL,until_at=NULL,due=now()
       WHERE state='blocked' AND id=(
-        SELECT id FROM cr_jobs WHERE matter=$1 AND revision=0 AND kind='memory'
+        SELECT id FROM cr_jobs j WHERE matter=$1 AND revision=0 AND kind='memory'
           AND (ref LIKE 'client/%' OR ref LIKE 'output/%')
           AND state IN ('running','pending','budget','blocked')
-        ORDER BY created,id LIMIT 1)`,[id]);
+        ORDER BY ${turnOrder('j')} LIMIT 1)`,[id]);
   }
   async finish(owner:string,id:string,answer?:string,event?:string,db?:PoolClient,outputOnly=false,scope?:unknown) {
     const seal=async(q:PoolClient)=>{

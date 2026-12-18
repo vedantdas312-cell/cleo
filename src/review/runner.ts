@@ -3,9 +3,9 @@ import { prepareNotice, type Outreach } from './outreach.ts';
 import { randomUUID, createHash } from 'node:crypto';
 import {postpone} from './quiet.ts';
 import type { PoolClient } from 'pg';
-import { type FileReceipt, type Job, type Matter, Ledger } from './ledger.ts';
+import { type FileReceipt, type Job, type Matter, Ledger, turnOrder } from './ledger.ts';
 import { type Page, type Note, type Finding } from '../investigation/index.ts';
-import { conversationId, matterNamespace, type Supermemory } from '../supermemory.ts';
+import { conversationId, matterNamespace, sessionSize, type Supermemory } from '../supermemory.ts';
 
 type Unit = {path:string;page:number;text:string;kind:string;blocked?:string};
 type Services = Outreach & {
@@ -115,18 +115,35 @@ export class Runner {
         return async()=>({submitted:1});
       }
       if(ref.startsWith('client/')||ref.startsWith('output/')){
-        const output=ref.startsWith('output/');
-        const position=output?0:Number(ref.slice(7));
-        const {rows:[event]}=await pool.query(`SELECT answer,created,output_scope FROM cr_events WHERE matter=$1
-          AND output_id IS NOT DISTINCT FROM $2::uuid ORDER BY created,event OFFSET $3 LIMIT 1`,
-          [m.id,output?ref.slice(7):null,position]);
-        const statement=output?event?.answer:m.answers[position];
-        if(!statement)throw Error('Missing client statement.');
-        const at=event?.answer===statement?event.created?.toISOString():undefined;
-        const context={role:'user',text:statement,at,event:job.id,sequence:output?undefined:position+1,
-          output_scope:output?event.output_scope:undefined,
-          status:output?'Output preference only':'Client statement, not documentary proof'};
-        await svc.memory.add(ns,conversationId(ns),JSON.stringify(context),'client_context',at);
+        // Freeze the prefix at this job. A lost HTTP response must not append
+        // the delta twice or pull a later, not-yet-dispatched turn into a retry.
+        const {rows}=await pool.query(`WITH turns AS (
+          SELECT j.id,j.ref,j.created,row_number() OVER (ORDER BY ${turnOrder('j')})-1 AS n
+          FROM cr_jobs j WHERE j.matter=$1 AND j.kind='memory' AND j.revision=0
+            AND (j.ref LIKE 'client/%' OR j.ref LIKE 'output/%')
+        ), events AS (
+          SELECT answer,created,output_scope,CASE WHEN output_id IS NOT NULL THEN 'output/'||output_id
+            ELSE 'client/'||(row_number() OVER (PARTITION BY output_id IS NULL ORDER BY created,event)-1) END AS ref
+          FROM cr_events WHERE matter=$1
+        )
+        SELECT t.id,t.ref,t.n,t.created,e.answer,e.created AS recorded,e.output_scope
+          FROM turns t JOIN turns target ON target.id=$2
+          LEFT JOIN events e ON e.ref=t.ref
+          WHERE t.n BETWEEN target.n-mod(target.n,$3::bigint) AND target.n ORDER BY t.n`,
+          [m.id,job.id,sessionSize]);
+        if(rows.at(-1)?.id!==job.id)throw Error('Missing conversation turn.');
+        const turns=rows.map(row=>{
+          const output=row.ref.startsWith('output/');
+          const position=Number(row.ref.slice(7));
+          const statement=output?row.answer:m.answers[position];
+          if(!statement)throw Error('Missing client statement.');
+          const at=(row.answer===statement?row.recorded:row.created).toISOString();
+          return {role:'user',text:statement,at,event:row.id,sequence:Number(row.n)+1,
+            output_scope:output?row.output_scope:undefined,
+            status:output?'Output preference only':'Client statement, not documentary proof'};
+        });
+        const part=Math.floor(Number(rows[0].n)/sessionSize);
+        await svc.memory.add(ns,conversationId(ns,part),turns.map(turn=>JSON.stringify(turn)).join('\n'),'client_context',turns.at(-1)!.at);
         return async()=>({submitted:1});
       }
       const ids=ref.split(',');

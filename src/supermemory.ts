@@ -4,8 +4,11 @@ import { createHash } from 'node:crypto';
 export const matterNamespace = (owner: string, sourceId: string) =>
   'cleo_' + createHash('sha256').update(JSON.stringify([owner, sourceId, 'private'])).digest('hex');
 // Stable across turns, distinct from evidence IDs and the old one-document-per-event IDs.
-export const conversationId = (namespace:string) =>
-  createHash('sha256').update('conversation:'+namespace).digest('hex');
+// Keep even worst-case escaped 12k-character events below the 50MB text limit.
+// Closed parts stay in the same private namespace. Retries reuse their original ID.
+export const sessionSize=256;
+export const conversationId = (namespace:string,part=0) =>
+  createHash('sha256').update('conversation:'+namespace+(part?':'+part:'')).digest('hex');
 
 function entries(value:unknown){
   if(!Array.isArray(value))return [];
