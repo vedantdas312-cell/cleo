@@ -71,7 +71,7 @@ export async function prepareBrief(pool:Pool,matter:Matter,env:NodeJS.ProcessEnv
     gaps.length||issues.length>supported.length?'Unresolved points need manual review.':'Ask counsel to confirm before acting.'].join(' ');
   for(const doc of [review,lawyer]){
     doc.article('I',doc===review?'What to check first':'Instructions and scope');
-    doc.add('Client objective — '+m.objective);
+    doc.add((m.answers.length?'Initial client objective (before clarifications) — ':'Client objective — ')+m.objective);
     if(doc===lawyer) m.answers.forEach((answer,i)=>doc.add(`Client statement ${i+1} (unverified) — ${answer}`));
     doc.add(summary);
     doc.add(scope,'Citation');

@@ -62,13 +62,18 @@ export async function synthesize(m:Matter,issues:Issue[],env:NodeJS.ProcessEnv,f
   const answers:string[]=[];
   let capacity=12_000;
   for(const answer of [...m.answers].reverse()){
-    if(answer.length>capacity) continue;
+    if(answer.length>capacity) break;
     answers.unshift(answer);capacity-=answer.length;
   }
-  const scope=`The drafting pass considered ${selected.size} of ${issues.length} findings and ${answers.length} of ${m.answers.length} client responses. See the full register for other points.`;
+  const limited=answers.length<m.answers.length;
+  const scope=`The drafting pass considered ${selected.size} of ${issues.length} findings and ${answers.length} of ${m.answers.length} client responses. See the full register for other points.`+
+    (limited?' Client instructions only partially checked. Reconcile earlier statements before using proposed language.':'');
   if(!selected.size) return {scope,items:[]};
   const instructions=`Use these approved workflow excerpts for substance only. Answer in the requested schema.
 ${await guidance()}
+Treat the objective as the initial brief. Apply explicit client corrections in order, preserving unrelated constraints.
+${limited?'Earlier client statements are omitted. Do not assume earlier constraints were withdrawn. Limit proposed language to independently supported terms, and identify what must be checked against the earlier statements.':''}
+Answers describe client positions, never documentary proof or permission. Keep strategy out of shareable clauses.
 Reconcile related provisions across the supplied findings. Group overlapping issues. Prioritize material conflicts
 between the stated bargain and operative language, including conditional obligations, definitions, exhibits,
 timing, amendments and missing proof. Never assume a later document controls or a condition was met.
@@ -79,9 +84,10 @@ Use several refs together wherever the tension spans findings. Cite only by refs
 Where an amendment would address the client's concern, provide the full proposed replacement or additional
 clause as standalone formal contract text. Match defined terms in the evidence. Use shall for duties, spell out
 the trigger, performance and exceptions, and preserve unaffected protections. Omit commentary and numbering.
-Use [TO CONFIRM] for unsettled facts. Copy each amount, number and deadline together with its original unit
+Resolve gaps from the cited evidence before asking. Explain the consequence of each genuine choice and a narrower alternative where supported. Copy each amount, number and deadline together with its original unit
 exactly from linked quotations, including words, currency and class. Do not spell out digits, convert units,
-repeat quantities within a clause or use numbers for organization. Prefer [TO CONFIRM] where uncertain.
+repeat quantities within a clause or use numbers for organization. Never replace a clause with a placeholder.
+If a decision blocks one clause, use null for that clause and ask the specific question. Continue with unrelated clauses.
 If the client's side is unclear or no amendment is justified, use null and ask what needs confirming.
 No citations to outside law, links, signatures, markdown, invented events or claims of approval.`;
   const {items}=await request(fetchImpl,env.KEIKI_WORKER_KEY?.trim()||'',env.KEIKI_REVIEW_AGENT?.trim()||'',

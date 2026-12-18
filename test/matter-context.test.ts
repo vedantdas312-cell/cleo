@@ -29,7 +29,8 @@ test('memory outage preserves recent context and retry uses the same provider do
  const c=new MatterContext(':memory:',sm);c.register('a','one','A');c.append('a','one',event('m1','Private fallback'));
  assert.equal(await c.sync('a','one'),'pending_retry');assert.equal((await c.recall('a','one')).recent_messages.length,1);
  fail=false;assert.equal(await c.sync('a','one'),'accepted_for_indexing');
- assert.equal(calls[0].body.id,calls[1].body.id);assert.match(calls[0].url,/\/ns\/cleo_[a-f0-9]{64}\/document$/);
+ const writes=calls.filter(c=>c.url.endsWith('/document'));
+ assert.equal(writes.length,2);assert.equal(writes[0].body.id,writes[1].body.id);assert.match(writes[0].url,/\/ns\/cleo_[a-f0-9]{64}\/document$/);
  assert.equal((await c.recall('a','one')).pending_index,0);c.close();
 });
 test('retrieval omits inferred and superseded memories; scope cannot collide',async()=>{
@@ -37,6 +38,67 @@ test('retrieval omits inferred and superseded memories; scope cannot collide',as
  assert.deepEqual((await sm.search(matterNamespace('a','one'),'position')).map((r:any)=>r.id),['a']);
  assert.notEqual(matterNamespace('a','one'),matterNamespace('b','one'));
  assert.notEqual(matterNamespace('a','one'),matterNamespace('a','two'));
+});
+test('one conversation per source, profile without search and chronological correction across pages',async t=>{
+ const writes:any[]=[];
+ const sm=new Supermemory('test-key',async(url,options)=>{
+  const body=JSON.parse(String(options?.body));
+  if(String(url).endsWith('/profile')){
+   assert.deepEqual(body.buckets,['preferences']);
+   return Response.json({profile:{static:[],dynamic:[],buckets:{preferences:[{memory:'Use two bullets'},{memory:'Old',isLatest:false}]}}});
+  }
+  if(String(url).endsWith('/search'))return new Response(null,{status:503});
+  writes.push(body);return Response.json({id:body.id,status:'queued'});
+ });
+ const c=new MatterContext(':memory:',sm);t.after(()=>c.close());c.register('a','one','A');
+ const newest={...event('new','Use the proposed replacement'),at:'2026-11-01T10:01:00Z'};
+ c.append('a','one',newest);
+ await c.sync('a','one');
+ c.append('a','one',{...event('old','Use the original'),at:'2026-11-01T12:00:00+02:00'});
+ c.append('a','one',newest);await c.sync('a','one');
+ assert.equal(writes.length,2);assert.equal(writes[0].id,writes[1].id);
+ assert.equal(writes[1].date,newest.at.replace('Z','.000Z'));
+ assert.deepEqual(writes[1].content.split('\n').map((line:string)=>JSON.parse(line).text),['Use the original',newest.text]);
+ const first=await c.recall('a','one');
+ assert.deepEqual(first.profile?.preferences,['Use two bullets']);
+ assert.deepEqual(first.recent_messages.map(m=>m.id),['old','new']);
+ const older=await c.recall('a','one','pricing',Number(first.recent_messages.at(-1)?.seq));
+ assert.equal(older.memory_status,'partial');assert.deepEqual(older.profile?.preferences,['Use two bullets']);
+ assert.deepEqual(older.recent_messages.map(m=>m.id),['old']);
+ assert.equal(older.current_user_messages.at(-1)?.id,'new');
+});
+test('concurrent sync and a lost acceptance response replay a stable session, not a duplicate delta',async t=>{
+ const writes:any[]=[];
+ const sm=new Supermemory('test-key',async(_,options)=>{
+  const body=JSON.parse(String(options?.body));writes.push(body);
+  if(writes.length===2)throw Error('response lost after acceptance');
+  return Response.json({id:body.id,status:'queued'});
+ });
+ const c=new MatterContext(':memory:',sm);t.after(()=>c.close());c.register('a','s','A');
+ c.append('a','s',event('m1','Original'));
+ await Promise.all([c.sync('a','s'),c.sync('a','s')]);
+ assert.equal(writes.length,1);
+ c.append('a','s',event('m2','Correction'));
+ assert.equal(await c.sync('a','s'),'pending_retry');
+ assert.equal(await c.sync('a','s'),'accepted_for_indexing');
+ assert.deepEqual(writes[2],writes[1]);
+ assert.equal(writes[2].id,writes[0].id);
+ assert.deepEqual(writes[2].content.split('\n').map((s:string)=>JSON.parse(s).text),['Original','Correction']);
+});
+test('session rollover does not acknowledge the next part or resend previous parts',async t=>{
+ const writes:any[]=[];
+ const sm=new Supermemory('test-key',async(_,options)=>{
+  const body=JSON.parse(String(options?.body));writes.push(body);
+  return Response.json({id:body.id,status:'queued'});
+ });
+ const c=new MatterContext(':memory:',sm);t.after(()=>c.close());c.register('a','s','A');
+ for(let i=0;i<257;i++)c.append('a','s',event('m'+i,'Message '+i));
+ assert.equal(await c.sync('a','s'),'pending_retry');
+ assert.equal(await c.sync('a','s'),'accepted_for_indexing');
+ assert.equal(writes.length,2);
+ assert.notEqual(writes[0].id,writes[1].id);
+ assert.equal(writes[0].content.split('\n').length,256);
+ assert.equal(JSON.parse(writes[1].content).text,'Message 256');
 });
 test('conversation pagination exposes the full recorded history without an unbounded prompt',async()=>{
  const c=new MatterContext(':memory:');c.register('a','one','A');
