@@ -18,13 +18,28 @@ export function exampleLesson(input:any):Lesson {
   const scenes:Scene[]=input.steps.map((s:any)=>({kind:'effect',text:line(s.outcome,400),caveat:line(s.assumption,300)}));
   if(input.dilution!==undefined){
     const {holding,existing,added}=input.dilution;
-    if(![holding,existing,added,existing+added].every(n=>Number.isSafeInteger(n)&&n>0)||holding>existing)
+    if(![holding,existing,added].every(n=>Number.isSafeInteger(n)&&n>0&&n<=1_000_000_000)||holding>existing)
       throw Error('Invalid share counts.');
-    const percent=(n:number)=>(n*100).toLocaleString('en-US',{maximumFractionDigits:2})+'%';
-    const before=percent(holding/existing),after=percent(holding/(existing+added));
-    scenes.unshift({kind:'calculation',condition:'Assumes you receive no new shares and all shares have equal rights.',
-      issue:{existing,added},steps:['Before: '+holding+' / '+existing+' = '+before,
-      'After: '+holding+' / '+(existing+added)+' = '+after]});
+    // Round with integer arithmetic. Increase precision when the change would
+    // disappear or a positive holding would display as zero.
+    const ratio=(denominator:number,precision:number)=>{
+      const scale=10n**BigInt(precision), numerator=BigInt(holding)*100n*scale, divisor=BigInt(denominator);
+      const rounded=(numerator+divisor/2n)/divisor;
+      const whole=rounded/scale, fraction=(rounded%scale).toString().padStart(precision,'0').replace(/0+$/,'');
+      const value=whole.toLocaleString('en-US')+(fraction?'.'+fraction:'')+'%';
+      return {rounded, label:(rounded*divisor===numerator?'':'≈ ')+value};
+    };
+    let precision=2, before=ratio(existing,precision), after=ratio(existing+added,precision);
+    while((after.rounded===0n||before.rounded===after.rounded)&&precision<18){
+      precision++;before=ratio(existing,precision);after=ratio(existing+added,precision);
+    }
+    scenes.unshift({kind:'calculation',
+      condition:(before.rounded===after.rounded
+        ? 'In this example, your ownership percentage decreases slightly. Both percentages round to '+before.label
+        : 'In this example, your ownership percentage changes from '+before.label+' to '+after.label)
+        +'. This assumes you receive no new shares and all shares have equal rights.',
+      issue:{existing,added},steps:['Before: '+holding+' / '+existing+' → '+before.label,
+      'After: '+holding+' / '+(existing+added)+' → '+after.label]});
   }
   scenes.push({kind:'question',question:line(input.question,300),action:line(input.next,300)});
   return {topic:input.topic,title:line(input.title,120),scenes};

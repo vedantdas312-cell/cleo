@@ -29,3 +29,21 @@ test('routing guidance recognizes meaning and preserves simple replies',async()=
   for(const phrase of ['meaning, not exact phrases','first questions','leaving after two years','Do not use emojis','show_context_example'])
     assert.ok(prompt.includes(phrase),phrase);
 });
+
+test('dilution shows holder change upfront and preserves small differences',()=>{
+  const base={topic:'ownership',title:'Example',steps:[{outcome:'Ownership may fall.',assumption:'No new shares.'}],
+    question:'Any allocation?',next:'Check terms.'};
+  const calc=(holding:number,existing:number,added:number)=>{
+    const scene=exampleLesson({...base,dilution:{holding,existing,added}}).scenes[0];
+    assert.equal(scene.kind,'calculation');
+    if(scene.kind!=='calculation')throw Error('Missing calculation');
+    return scene.condition;
+  };
+  assert.match(calc(100,1000,250),/10% to 8%/);
+  assert.match(calc(1,3,1),/≈ 33.33% to 25%/);
+  const tiny=calc(1,1000000000,1);
+  const labels=tiny.match(/from (.+?) to (.+?)\. This assumes/);
+  assert.ok(labels);assert.notEqual(labels[1],labels[2]);
+  assert.doesNotMatch(calc(1000000000,1000000000,1),/100% to 100%/);
+  assert.throws(()=>calc(4,3,1));
+});
