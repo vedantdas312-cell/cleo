@@ -76,10 +76,11 @@ test('new private drafts and revisions save exact bytes once, only to the confir
   t.after(()=>server.close());
   const base='http://127.0.0.1:'+(server.address() as {port:number}).port;
   const payload=(text:string,extras:object={})=>({destination:'standalone',draft:{title:'Agreement',blocks:[{kind:'paragraph',text}]},...extras});
-  type Envelope={turn?:string;from?:string;direct?:boolean;preflight?:boolean;text?:string};
-  const post=async(name:string,input:object,{turn=latest,from=phone,direct=true,preflight=false,text}:Envelope={})=>{
+  type Envelope={turn?:string;from?:string;direct?:boolean;preflight?:boolean;text?:string;
+    approval?:{actionId:string;decidedVia:string}};
+  const post=async(name:string,input:object,{turn=latest,from=phone,direct=true,preflight=false,text,approval}:Envelope={})=>{
     const res=await fetch(base+'/tools/'+name,{method:'POST',headers:{'content-type':'application/json','x-orchid-api-key':config.webhookKey},
-      body:JSON.stringify({input,context:{agentId:identity.agentId,phone:from,preflight,
+      body:JSON.stringify({input,context:{agentId:identity.agentId,phone:from,preflight,approval,
         channel:{userId:from,channel:'sms',gateway:identity.line,isDirect:direct,messageId:turn,inboundText:text},
         attachments:{a1:{filename:'Agreement.docx',url:'https://media.invalid/source'}}}})});
     return {code:res.status,...await res.json()};
@@ -189,6 +190,20 @@ test('new private drafts and revisions save exact bytes once, only to the confir
   const omittedRedline=await post('redline_contract',unboundRedline);
   assert.equal(omittedRedline.drive_save?.status,'not_saved');
   assert.equal((await post('redline_contract',{...unboundRedline,drive_scope})).drive_save.status,'not_saved');
+  const approval={actionId:randomUUID(),decidedVia:'keiki_vault'};
+  const beforePreflight=googleCalls;
+  for(const envelope of [{preflight:true},{preflight:true,approval}]){
+    const preview=await post('redline_contract',unboundRedline,envelope);
+    assert.equal(preview.code,200);
+    assert.equal(preview.delivery_status,'not_sent');
+    assert.ok(preview.download_url&&preview.preview_download_url);
+    assert.deepEqual(preview.google_doc,{status:'not_published',reason:'preflight'});
+    assert.equal(googleCalls,beforePreflight,'preflight must not publish a Google review copy');
+  }
+  const approved=await post('redline_contract',unboundRedline,{approval});
+  assert.equal(approved.code,200);
+  assert.equal(approved.google_doc.status,'needs_inspection');
+  assert.equal(googleCalls,beforePreflight+1,'non-preflight approved redline keeps its existing Google path');
   const beforeOptOut=googleCalls;
   latestText='Please keep this out of Drive.';
   const optOutRedline=await post('redline_contract',{...unboundRedline,drive_scope,

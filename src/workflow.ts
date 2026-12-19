@@ -156,8 +156,10 @@ export class Workflow {
     if (!output.previewBytes || sha256(output.previewBytes) !== output.previewSha256) throw new Error('Preview persistence verification failed.');
     this.matter?.register(owner, source.id, source.filename);
     const driveSave=drive&&await drive.write(output);
-    let google_doc: Record<string, unknown> = { status: 'not_configured' };
-    if (this.google&&!drive?.skip&&driveSave?.status!=='opted_out') {
+    const preflight=request.context?.preflight===true;
+    let google_doc: Record<string, unknown> = this.google&&preflight
+      ?{status:'not_published',reason:'preflight'}:{status:'not_configured'};
+    if (this.google&&!preflight&&!drive?.skip&&driveSave?.status!=='opted_out') {
       try { google_doc = await this.google.publish(owner, source.id, id, source.bytes, plan); }
       catch { google_doc = { status: 'unavailable' }; }
     }
