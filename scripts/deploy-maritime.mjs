@@ -13,6 +13,21 @@ export const target = Object.freeze({
 });
 const apiOrigin = 'https://api.maritime.sh';
 
+// Compare the entire tree to the revision actually serving traffic, not HEAD^.
+// Only an ordinary edit of the existing text prompt is exempt. In particular,
+// schemas, code tools, build inputs, unknown histories and rollbacks are not.
+export function promptOnly(backend, commit, eventName, cwd = process.cwd()) {
+  const sha = /^[a-f0-9]{40}$/;
+  if (eventName !== 'workflow_run' || typeof backend !== 'string' || !sha.test(backend) ||
+      typeof commit !== 'string' || !sha.test(commit) || backend === commit) return false;
+  const git = (...args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  try {
+    git('merge-base', '--is-ancestor', backend, commit);
+    const diff = git('diff-tree', '-r', '--no-renames', '--no-abbrev', '--raw', '-z', backend, commit, '--');
+    return /^:100644 100644 [a-f0-9]{40} [a-f0-9]{40} M\0config\/cleo-instructions\.md\0$/.test(diff);
+  } catch { return false; }
+}
+
 export async function sourceArchive(commit) {
   assert.match(commit ?? '', /^[a-f0-9]{40}$/);
   const directory = await mkdtemp(join(tmpdir(), 'cleo-deploy-'));
@@ -34,7 +49,7 @@ with zipfile.ZipFile(sys.argv[1]) as source, zipfile.ZipFile(sys.argv[2],'w',zip
   } finally { await rm(directory, { recursive: true, force: true }); }
 }
 
-export async function deploy({ apiKey, commit, archive, checkOnly = false, fetchImpl = fetch, sleep = delay, report = console.log, attempts = 80 }) {
+export async function deploy({ apiKey, commit, archive, eventName, checkOnly = false, fetchImpl = fetch, sleep = delay, report = console.log, attempts = 80 }) {
   assert.ok(apiKey, 'Set the GitHub secret MARITIME_DEPLOY_KEY.');
   assert.match(commit ?? '', /^[a-f0-9]{40}$/);
   async function api(path, options = {}) {
@@ -57,6 +72,20 @@ export async function deploy({ apiKey, commit, archive, checkOnly = false, fetch
     report('Deployment credential and existing Cleo target verified. No upload or deployment performed.');
     return;
   }
+  if (eventName === 'workflow_run' && agent.status === 'active') {
+    let health;
+    try {
+      const response = await fetchImpl(`${target.origin}/health`, {
+        redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(10_000),
+      });
+      if (response.ok) health = await response.json();
+    } catch { /* No trustworthy baseline: use the normal checked deployment. */ }
+    if (health?.ok === true && health.service === 'cleo-redlines' && promptOnly(health.revision, commit, eventName)) {
+      report(`Prompt-only release ${commit}: retained healthy backend ${health.revision}. No upload or deployment.`);
+      return { commit, backend: health.revision };
+    }
+  }
+  if (typeof archive === 'function') archive = await archive(commit);
   assert.ok(archive?.length, 'Supply the checked source ZIP.');
   const form = new FormData();
   form.append('file', new Blob([archive], { type: 'application/zip' }), `cleo-${commit}.zip`);
@@ -103,10 +132,15 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   try {
     const commit = process.env.CLEO_DEPLOY_COMMIT;
     const checkOnly = process.argv.includes('--check');
-    const archive = checkOnly ? undefined : await sourceArchive(commit);
-    const result = await deploy({ apiKey: process.env.MARITIME_DEPLOY_KEY, commit, archive, checkOnly });
+    const result = await deploy({ apiKey: process.env.MARITIME_DEPLOY_KEY, commit, archive: sourceArchive,
+      eventName: process.env.GITHUB_EVENT_NAME, checkOnly });
+    if (result && process.env.GITHUB_OUTPUT) {
+      await appendFile(process.env.GITHUB_OUTPUT, `revision=${result.backend ?? result.commit}\n`);
+    }
     if (result && process.env.GITHUB_STEP_SUMMARY) {
-      await appendFile(process.env.GITHUB_STEP_SUMMARY, `Deployed and verified Cleo commit \`${result.commit}\`.\n\nMaritime deployment: \`${result.id}\`.\n\nThis verifies service health and revision, not iMessage delivery.\n`);
+      await appendFile(process.env.GITHUB_STEP_SUMMARY, result.backend
+        ? `Prompt-only release \`${commit}\`: reused healthy backend \`${result.backend}\`. No Maritime build.\n`
+        : `Deployed and verified Cleo commit \`${result.commit}\`.\n\nMaritime deployment: \`${result.id}\`.\n\nThis verifies service health and revision, not iMessage delivery.\n`);
     }
   } catch (error) {
     // Unexpected API/library errors can contain request details; report only our

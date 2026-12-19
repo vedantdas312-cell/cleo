@@ -34,11 +34,6 @@ export class LocalStore implements Store {
     return this.db.prepare("SELECT id FROM files WHERE kind='output' AND owner=? AND json_extract(data,'$.sourceId')=? ORDER BY id")
       .all(owner,sourceId).map(row=>String(row.id));
   }
-  async listDrafts(owner:string, offset:number, limit:number) {
-    return this.db.prepare(`SELECT id, json_extract(data,'$.input.title') AS title FROM files
-      WHERE kind='draft' AND owner=? ORDER BY rowid DESC LIMIT ? OFFSET ?`)
-      .all(owner,limit,offset).map(r=>({draft_id:String(r.id),title:String(r.title)}));
-  }
   saveDraft(value: Draft) { return this.put('draft',value); }
   getDraft(id: string,owner: string): Promise<Draft|undefined> { return this.get('draft',id,owner); }
 }

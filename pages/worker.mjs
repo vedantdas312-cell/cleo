@@ -60,8 +60,46 @@ export async function serve(request, env, load = fetch) {
     }
     return new Response(request.method==='HEAD'?null:result.body,{headers:out});
   }
+  // A separate capability namespace. Never forward cookies, user text, or
+  // review PINs here. Only the server can choose what the voice reads.
+  const instant = /^\/examples\/[A-Za-z0-9_-]{43}(\/narration)?$/.exec(pathname);
+  const privateAudio = /^\/walk\/([A-Za-z0-9_-]{43})\/narration$/.exec(pathname);
+  if (instant?.[1] || privateAudio) {
+    // A non-billable release probe, independent of backend health and token validity.
+    if (request.method==='HEAD') return new Response(null,{status:405,headers:{...privacy,'X-Teya-Board':'cues-0-5'}});
+    if (!post) return reject(405);
+    if (request.headers.get('Origin') !== site || request.headers.get('Content-Type') !== 'application/json') return reject(403);
+    const reader = request.body?.getReader();
+    if (!reader) return reject(400);
+    let body = '';
+    for (;;) {
+      const {done, value} = await reader.read();
+      if (done) break;
+      if (body.length + value.length > 32) { await reader.cancel(); return reject(413); }
+      body += String.fromCharCode(...value);
+    }
+    if (!/^\{"cue":[0-5]\}$/.test(body)) return reject(400);
+    const cueHeaders = {Origin:site,'Content-Type':'application/json'};
+    if (privateAudio) {
+      // Only this walkthrough's own unlock cookie may cross the gateway.
+      const hash = await crypto.subtle.digest('SHA-256',new TextEncoder().encode(privateAudio[1]));
+      const key = '__Host-teya-' + Array.from(new Uint8Array(hash).slice(0,10),b=>b.toString(16).padStart(2,'0')).join('') + '=';
+      const cookie = (request.headers.get('Cookie') || '').split(/;\s*/).find(c=>c.startsWith(key));
+      if (!cookie || !/^[\w-]{43}$/.test(cookie.slice(key.length))) return reject(403);
+      cueHeaders.Cookie = cookie;
+      cueHeaders.Origin = server;
+    }
+    const audio = await load(server + pathname, {
+      method:'POST', headers:cueHeaders, body,
+      redirect:'manual', cache:'no-store'
+    });
+    if (audio.status !== 200 || audio.headers.get('Content-Type') !== 'audio/wav')
+      return reject([400,403,404,410,429,503].includes(audio.status) ? audio.status : 502);
+    return new Response(audio.body, {headers:{...privacy, 'Content-Type':'audio/wav'}});
+  }
+  if (instant && post) return reject(405);
   const walk = /^\/walk\/[A-Za-z0-9_-]{43}$/.test(pathname);
-  if (!walk && !/^\/cards\/(lawyer|payment|upload|[A-Za-z0-9_-]{43})$/.test(pathname)) return reject();
+  if (!instant && !walk && !/^\/cards\/(lawyer|payment|upload|[A-Za-z0-9_-]{43})$/.test(pathname)) return reject();
   const headers = new Headers();
   // Never send Cloudflare cookies, credentials or identity headers upstream.
   if (walk) {
@@ -104,6 +142,7 @@ export async function serve(request, env, load = fetch) {
       method:post ? 'POST' : 'GET', headers, body, redirect:'manual', cache:'no-store'
     });
   }
+  if (instant && upstream.status === 410) return reject(410);
   const policy = upstream.headers.get('Content-Security-Policy');
   if ((!upstream.ok && ![403,410,503].includes(upstream.status)) || !policy || !upstream.headers.get('Content-Type')?.startsWith('text/html')) {
     return reject(upstream.status >= 400 ? upstream.status : 502);
@@ -115,7 +154,14 @@ export async function serve(request, env, load = fetch) {
   }
   // Only public, pre-rendered artwork. Never include a client, PIN, token or finding in metadata.
   const key = topic || 'review';
-  const meta = '<meta property="og:site_name" content="Teya"><meta property="og:title" content="'+titles[key]+
+  const title = instant ? 'Teya · Illustrative example' : titles[key];
+  // A preview renderer may run JS in a focused, visible web view. Pass only
+  // a boolean to the player, never the incoming headers or identity.
+  const purpose = ['Sec-Purpose','Purpose','X-Purpose','X-Moz'].map(name => request.headers.get(name)).join(' ');
+  const preview = instant && (/preview/i.test(purpose) || (/prefetch/i.test(purpose) && !/prerender/i.test(purpose))
+    || /bot\b|crawler|spider|facebookexternalhit|linkpreview/i.test(request.headers.get('User-Agent') || ''));
+  const meta = (preview ? '<meta name="teya-preview" content="1">' : '') +
+    '<meta property="og:site_name" content="Teya"><meta property="og:title" content="'+title+
     '"><meta property="og:image" content="'+site+'/'+key+'.png"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630">';
   let html = null;
   if (request.method !== 'HEAD') {

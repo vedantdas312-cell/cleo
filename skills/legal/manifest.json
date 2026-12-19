@@ -1573,8 +1573,8 @@
       "files": [
         {
           "path": "skills/legal/cleo/cleo-document-drafting/SKILL.md",
-          "bytes": 4351,
-          "sha256": "d918bc32aad7dab3beb82ca216eae1e3af8d93fbdd6a8f536f5723efa8a41cba"
+          "bytes": 4196,
+          "sha256": "c20019a3bb59207073d6f126e4a5ac625428e5fbf12c098f1b1d70100625781d"
         }
       ]
     },
@@ -4112,6 +4112,125 @@
           "bytes": 1274
         }
       ]
+    },
+    {
+      "id": "teya-client-scope",
+      "name": "Client matter scope and reasoning",
+      "description": "Scope a client request against verified matter evidence, distinguish agreed from proposed terms, identify gaps and ask one targeted material question. Use when intake is incomplete, evidence conflicts, or the client asks what can be concluded or drafted from current records.",
+      "jurisdiction": "Confirm for each matter",
+      "language": "English",
+      "license": "MIT",
+      "sourceRepository": "vedantdas312-cell/cleo",
+      "sourceRevision": null,
+      "sourcePath": "skills/legal/cleo/teya-client-scope/SKILL.md",
+      "author": "Cleo (original workflow; concepts informed by attributed public sources)",
+      "path": "skills/legal/cleo/teya-client-scope/SKILL.md",
+      "supportingFiles": [],
+      "requiresUserTemplate": false,
+      "status": "available",
+      "legalAccuracy": "not-validated; verify current authority and user playbook",
+      "files": [{"path":"skills/legal/cleo/teya-client-scope/SKILL.md","sha256":"98a888d474f35c0f531b113f148460db325f0443f10acdcda5165cb6412940ee","bytes":4535}]
+    },
+    {
+      "id": "cooley-series-seed-equity",
+      "name": "Series Seed equity financing review",
+      "description": "Review a Delaware Series Seed preferred equity packet, reconcile documents and capitalization, and flag bracketed choices and discrepancies without treating precedent as agreed. Use for preferred-stock seed financing, not convertible notes.",
+      "jurisdiction": "United States; source forms designed for Delaware companies",
+      "language": "English",
+      "license": "CC0-1.0",
+      "sourceRepository": "CooleyLLP/seriesseed",
+      "sourceRevision": "0d705f2b0704ddf01a6aa450a762eb9251b2085f",
+      "sourcePath": "equity/ (workflow is original; upstream forms are CC0 reference only)",
+      "author": "Cleo (original workflow; source forms by CooleyLLP and Series Seed contributors)",
+      "path": "skills/legal/cleo/cooley-series-seed-equity/SKILL.md",
+      "supportingFiles": [],
+      "requiresUserTemplate": false,
+      "status": "available-reference; pinned sample term sheet and release notes bundled; check the client packet per request",
+      "legalAccuracy": "not-validated; verify current law, documents and counsel positions",
+      "files": [
+        {"path":"skills/legal/cleo/cooley-series-seed-equity/SKILL.md","sha256":"3c952f1737de0eb5d0e354fec30da414283e4314932b501cb3ba51af83792a06","bytes":3310},
+        {"path":"skills/legal/vendor/cooley/seriesseed/equity/Series Seed - Term Sheet.md","sha256":"3089bf2e2ecfcab472fc9e1b44c23ed7212315d01f494b94ccf61dce4856a3c1","bytes":5371,"sourceSha256":"3089bf2e2ecfcab472fc9e1b44c23ed7212315d01f494b94ccf61dce4856a3c1","sourceBytes":5371},
+        {"path":"skills/legal/vendor/cooley/seriesseed/equity/RELEASENOTES.md","sha256":"7a9891aa6f616c9a16ee7e1cf7a41933fb0d0127490d43b473fcc32ca3900390","bytes":6532,"sourceSha256":"a429b864320533b51649bb31df9dee6d9bd7dc0a38d766f7cafbd8b44cfb65bd","sourceBytes":6531}
+      ]
+    },
+    {
+      "id": "cooley-series-seed-notes",
+      "name": "Series Seed convertible note review",
+      "description": "Review the Cooley Series Seed convertible promissory note package, compare note and term sheet, reconcile conversion and capitalization mechanics, and flag bracketed choices without treating precedent as agreed. Use for convertible notes, not priced equity.",
+      "jurisdiction": "United States; source forms designed for Delaware companies",
+      "language": "English",
+      "license": "CC0-1.0",
+      "sourceRepository": "CooleyLLP/seriesseed",
+      "sourceRevision": "0d705f2b0704ddf01a6aa450a762eb9251b2085f",
+      "sourcePath": "notes/ (workflow is original; upstream forms are CC0 reference only)",
+      "author": "Cleo (original workflow; source forms by CooleyLLP and Series Seed contributors)",
+      "path": "skills/legal/cleo/cooley-series-seed-notes/SKILL.md",
+      "supportingFiles": [],
+      "requiresUserTemplate": false,
+      "status": "available-reference; pinned sample term sheet and release notes bundled; check the client packet per request",
+      "legalAccuracy": "not-validated; verify current law, documents and counsel positions",
+      "files": [
+        {"path":"skills/legal/cleo/cooley-series-seed-notes/SKILL.md","sha256":"5826793cef07973aa5d6727d56e77d1e63a9bf23b7e150934ee7d664a85de6d1","bytes":2969},
+        {"path":"skills/legal/vendor/cooley/seriesseed/notes/Series Seed Notes - Term Sheet.md","sha256":"9c4e5cab197f2b2acc44b3f4defb077c1ddb56f2132a6596380e9599b0c33730","bytes":14767,"sourceSha256":"9c4e5cab197f2b2acc44b3f4defb077c1ddb56f2132a6596380e9599b0c33730","sourceBytes":14767},
+        {"path":"skills/legal/vendor/cooley/seriesseed/notes/RELEASENOTES.md","sha256":"b5020f0e73745433069fdc81cbeaffb818c51a99a14761cf12e9838c48cfb476","bytes":2520,"sourceSha256":"5c7ff187c963a77359e0823f1854550933de3ab1931921d18645563db763dd0a","sourceBytes":2519}
+      ]
+    },
+    {
+      "id": "urp-mc12-depth-calibration",
+      "name": "Tucuxi depth calibration",
+      "description": "Authentic Tucuxi reasoning skill for calibrating analysis depth to stakes, reversibility, diminishing returns and decision-stability, including explicit stopping rules. Retrieve when deciding how deeply to analyze and when to stop.",
+      "jurisdiction": "Universal reasoning pattern; not legal authority",
+      "language": "English",
+      "license": "Apache-2.0",
+      "sourceRepository": "Tucuxi-Inc/PublicReasoningMapper",
+      "sourceRevision": "af13186164e7211bb199c708b26778d22bab8c45",
+      "sourcePath": "examples/universal-reasoning-primer/skills/urp-mc12-depth-calibration/SKILL.md",
+      "author": "Tucuxi, Inc. (upstream author attribution only)",
+      "path": "skills/legal/vendor/tucuxi/public-reasoning-mapper/urp-mc12-depth-calibration/SKILL.md",
+      "supportingFiles": ["skills/legal/vendor/tucuxi/public-reasoning-mapper/LICENSE", "skills/legal/vendor/tucuxi/public-reasoning-mapper/NOTICE.txt"],
+      "requiresUserTemplate": false,
+      "status": "available-reference; selectively loaded by ID",
+      "legalAccuracy": "reasoning framework only; not legal advice or legal authority",
+      "integrationNotes": ["Apache-2.0 source excerpts. Upstream LICENSE blob d645695673349e3947e8e5ae42332d0ac3164cd7 and NOTICE blob 17214241e2d2de2f5f58e9049375a062ce7c2abe are pinned with the skills; attribution is in the bundled NOTICE.txt.", "Dependencies are retrieved by their own exact IDs only when the task needs gap analysis or sufficiency calibration; do not load the full upstream skill set.", "Cleo-specific overlay: cancellation overrides continuation; stop at diminishing returns and return a qualified useful result."],
+      "files": [{"path":"skills/legal/vendor/tucuxi/public-reasoning-mapper/urp-mc12-depth-calibration/SKILL.md","sha256":"b7d43e6e8120db7b09d9d57ff77749681478179b798b75eaca4ccddcc7d9658c","bytes":1638}]
+    },
+    {
+      "id": "urp-ip4-information-sufficiency-calibration",
+      "name": "Tucuxi information sufficiency calibration",
+      "description": "Authentic Tucuxi skill for setting an appropriate evidence threshold, evaluating whether more information could change the decision, and stopping investigation at sufficient confidence. Retrieve when assessing missing information or evidence sufficiency.",
+      "jurisdiction": "Universal reasoning pattern; not legal authority",
+      "language": "English",
+      "license": "Apache-2.0",
+      "sourceRepository": "Tucuxi-Inc/PublicReasoningMapper",
+      "sourceRevision": "af13186164e7211bb199c708b26778d22bab8c45",
+      "sourcePath": "examples/universal-reasoning-primer/skills/urp-ip4-information-sufficiency-calibration/SKILL.md",
+      "author": "Tucuxi, Inc. (upstream author attribution only)",
+      "path": "skills/legal/vendor/tucuxi/public-reasoning-mapper/urp-ip4-information-sufficiency-calibration/SKILL.md",
+      "supportingFiles": ["skills/legal/vendor/tucuxi/public-reasoning-mapper/LICENSE", "skills/legal/vendor/tucuxi/public-reasoning-mapper/NOTICE.txt"],
+      "requiresUserTemplate": false,
+      "status": "available-reference; selectively loaded by ID",
+      "legalAccuracy": "reasoning framework only; not legal advice or legal authority",
+      "integrationNotes": ["Apache-2.0 source excerpts; see bundled LICENSE and NOTICE.txt (pinned upstream blobs d645695673349e3947e8e5ae42332d0ac3164cd7 and 17214241e2d2de2f5f58e9049375a062ce7c2abe).", "Retrieve URP-SP2 only when a material information gap must be categorized or prioritized."],
+      "files": [{"path":"skills/legal/vendor/tucuxi/public-reasoning-mapper/urp-ip4-information-sufficiency-calibration/SKILL.md","sha256":"9ad6489c256414c142d48b03eaa7abef94b0a35dd26e8bae27bfc91175937f4b","bytes":1563}]
+    },
+    {
+      "id": "urp-sp2-information-gap-analysis",
+      "name": "Tucuxi information gap analysis",
+      "description": "Authentic Tucuxi skill for identifying unknowns, assessing how resolution could affect a decision, and prioritizing investigation versus accepted uncertainty. Retrieve when scoping client evidence gaps.",
+      "jurisdiction": "Universal reasoning pattern; not legal authority",
+      "language": "English",
+      "license": "Apache-2.0",
+      "sourceRepository": "Tucuxi-Inc/PublicReasoningMapper",
+      "sourceRevision": "af13186164e7211bb199c708b26778d22bab8c45",
+      "sourcePath": "examples/universal-reasoning-primer/skills/urp-sp2-information-gap-analysis/SKILL.md",
+      "author": "Tucuxi, Inc. (upstream author attribution only)",
+      "path": "skills/legal/vendor/tucuxi/public-reasoning-mapper/urp-sp2-information-gap-analysis/SKILL.md",
+      "supportingFiles": ["skills/legal/vendor/tucuxi/public-reasoning-mapper/LICENSE", "skills/legal/vendor/tucuxi/public-reasoning-mapper/NOTICE.txt"],
+      "requiresUserTemplate": false,
+      "status": "available-reference; selectively loaded by ID",
+      "legalAccuracy": "reasoning framework only; not legal advice or legal authority",
+      "integrationNotes": ["Apache-2.0 source excerpts; see bundled LICENSE and NOTICE.txt (pinned upstream blobs d645695673349e3947e8e5ae42332d0ac3164cd7 and 17214241e2d2de2f5f58e9049375a062ce7c2abe).", "Retrieve URP-IP4 only when deciding whether remaining evidence is sufficient."],
+      "files": [{"path":"skills/legal/vendor/tucuxi/public-reasoning-mapper/urp-sp2-information-gap-analysis/SKILL.md","sha256":"3e3f57766098bdce2f70c3d6350cf07479c83430cba88d8557e2885aa3a712bb","bytes":1632}]
     }
   ]
 }

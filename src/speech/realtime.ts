@@ -23,7 +23,8 @@ function openSession() {
 const words = (s: string) => s.normalize('NFC').toLowerCase().replace(/['’]/gu, '')
   .replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ').trim();
 
-export async function record(spoken: string, key: string, create = openSession) {
+export async function record(spoken: string, key: string, create = openSession, deadline = Infinity) {
+  if (Date.now() >= deadline) throw Error('Voice recording expired.');
   const session = create();
   let timer: NodeJS.Timeout | undefined;
   try {
@@ -31,7 +32,7 @@ export async function record(spoken: string, key: string, create = openSession) 
       const chunks: Buffer[] = [];
       let size = 0, requested = false, transcript = '', responseId = '', stopped = false;
       const fail = () => { stopped = true; reject(new Error('Voice recording unavailable.')); };
-      timer = setTimeout(fail, 45_000);
+      timer = setTimeout(fail, Math.min(45_000, deadline - Date.now()));
       session.on('error', fail);
       session.on('audio', event => {
         if (stopped) return;
@@ -43,6 +44,7 @@ export async function record(spoken: string, key: string, create = openSession) 
       });
       session.transport.on('*', event => {
         if (stopped) return;
+        if (Date.now() >= deadline) return fail();
         if (event.type === 'session.updated' && !requested) {
           requested = true;
           try { session.sendMessage(JSON.stringify(spoken)); } catch { fail(); }
