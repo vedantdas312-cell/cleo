@@ -195,6 +195,14 @@ test('new private drafts and revisions save exact bytes once, only to the confir
     changes:[{...unboundRedline.changes[0],replacement:'fifty days'}]});
   assert.equal(optOutRedline.drive_save?.status,'opted_out');
   assert.equal(googleCalls,beforeOptOut);
+  for(const scope of [{},{drive_scope:{...drive_scope,token:'invalid'}},{drive_scope:{matter_id:id}}]){
+    const response=await post('redline_contract',{...unboundRedline,...scope,
+      changes:[{...unboundRedline.changes[0],replacement:'fifty-five days'}]});
+    assert.equal(response.drive_save?.status,'opted_out');
+    assert.equal(googleCalls,beforeOptOut);
+    assert.equal(response.delivery_status,'not_sent');
+    assert.ok(response.download_url&&response.preview_download_url);
+  }
   latestText='Draft the agreement.';
   const redline=await post('redline_contract',{drive_scope,source_id:read.source_id,source_sha256:read.source_sha256,
     changes:[{paragraphId:paragraph.id,original:'sixty days',replacement:'thirty days',reason:'The client chose thirty days.'}]});

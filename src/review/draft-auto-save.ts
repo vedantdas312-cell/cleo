@@ -61,15 +61,28 @@ const optedOut:SaveResult={status:'opted_out',instruction:'No Drive save request
 const unconfirmed:SaveResult={status:'publication_unconfirmed',instruction:'Drive save not confirmed. Continue normal permitted chat delivery. Check the same matter before retrying the unchanged request in this turn. Never report a confirmed save or create a substitute.'};
 const notNew:SaveResult={status:'not_saved',instruction:'No additional Drive write. This is a stored artifact from a different generation scope. Do not recreate, move or retroactively copy it.'};
 const result=(status:SaveResult):DraftSave=>({write:async()=>status});
-const unbound=():DraftSave=>({write:async file=>file.driveKey?unconfirmed:missingScope});
 
-export async function prepareDraftSave(review:Review|undefined,owner:string,scope:unknown,skip:unknown,context?:Proof):Promise<DraftSave|undefined> {
+export async function prepareDraftSave(review:Review|undefined,owner:string,scope:unknown,skip:unknown,
+  context?:Proof,googleReview=false):Promise<DraftSave|undefined> {
   if(skip===true||draftDriveOptOut(context))return {...result(optedOut),skip:true};
+  const turn=privateDraftTurn(context),history=review?.history;
+  const latest=async()=>{
+    if(!turn||!history)return notSaved;
+    const last=await history.latest(owner).catch(()=>undefined);
+    if(last?.id!==turn||!hasDraftTurnText(context,last.text))return notSaved;
+    if(draftDriveOptOut(context,last.text))return optedOut;
+  };
+  // The existing Google review export is independent of matter scope. It must
+  // still honor a verified history opt-out even when no matter save is possible.
+  const unbound=():DraftSave=>({write:async file=>{
+    if(googleReview&&await latest()===optedOut)return optedOut;
+    return file.driveKey?unconfirmed:missingScope;
+  }});
   if(scope===undefined)return privateDraftChannel(context)?unbound():undefined;
   const input=scope as {matter_id?:unknown;token?:unknown}|null;
-  const turn=privateDraftTurn(context),secret=review?.intake?.env.INTAKE_SECRET;
+  const secret=review?.intake?.env.INTAKE_SECRET;
   if(!review||!secret||!turn||!input||typeof input.matter_id!=='string')return unbound();
-  const {intake,db,history}=review;
+  const {intake,db}=review;
   const m=await db.owned(owner,input.matter_id).catch(()=>undefined);
   if(!m)return unbound();
   if(input.token!==undefined&&
@@ -78,18 +91,15 @@ export async function prepareDraftSave(review:Review|undefined,owner:string,scop
   // unavailable. Never bind an existing draft to a new turn or destination.
   const key=seal(secret,['draft-save-origin/v1',owner,m.id,m.revision,turn]);
   return {key,write:async file=>{
-    if(file.owner!==owner||file.driveKey!==key)return notNew;
-    if(input.token===undefined||!history)return notSaved;
-    const latest=async()=>{
-      const last=await history.latest(owner).catch(()=>undefined);
-      if(last?.id!==turn||!hasDraftTurnText(context,last.text))return notSaved;
-      if(draftDriveOptOut(context,last.text))return optedOut;
-    };
+    const belongs=file.owner===owner&&file.driveKey===key;
+    const eligible=belongs&&input.token!==undefined&&!!history;
+    const blocked=(eligible||googleReview)?await latest():undefined;
+    if(blocked===optedOut)return optedOut;
+    if(!belongs)return notNew;
+    if(!eligible||blocked)return notSaved;
     try{
       const room=await intake.room(owner,m.id);
       if(!room?.client_email||!room.sync_due||room.sync_failed)return notSaved;
-      const blocked=await latest();
-      if(blocked)return blocked;
       const current=async(q:PoolClient)=>{
         const {rowCount}=await q.query(`SELECT FROM intake_rooms WHERE id=$1 AND owner=$2 AND matter=$3
           AND folder=$4 AND shared_drive=$5 AND client_email=$6 AND provisioned

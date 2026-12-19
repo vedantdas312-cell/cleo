@@ -254,7 +254,8 @@ export function createApp(workflow: Workflow, skills = new LegalSkillLibrary(), 
       }
       const draftOrRedline=url.pathname==='/tools/create_legal_draft'||url.pathname==='/tools/redline_contract';
       const drive=draftOrRedline&&identity&&request.headers['x-orchid-internal']!=='true'
-        ?await prepareDraftSave(review,workflow.owner(body),body.input?.drive_scope,body.input?.skip_drive,context):undefined;
+        ?await prepareDraftSave(review,workflow.owner(body),body.input?.drive_scope,body.input?.skip_drive,context,
+          url.pathname==='/tools/redline_contract'&&!!workflow.google):undefined;
       const result = url.pathname === '/tools/create_legal_draft' ? await workflow.draft(body,drive)
         : url.pathname === '/tools/read_contract' ? await workflow.read(body)
         : url.pathname === '/tools/read_contract_page' ? await workflow.pageSource(body) : await workflow.revise(body,drive);
