@@ -5,8 +5,8 @@ import type { DraftInput } from './draft-docx.ts';
 import type { Sender } from './keiki-sender.ts';
 
 export type Source = { id: string; owner: string; bytes: Buffer; filename: string; originalBytes?: Buffer; metadata?: ImportMetadata };
-export type Output = Source & { plan: RedlinePlan; sourceId: string; outputSha256: string; previewBytes?: Buffer; previewSha256?: string };
-export type Draft = Source & { input: DraftInput; outputSha256: string };
+export type Output = Source & { plan: RedlinePlan; sourceId: string; outputSha256: string; previewBytes?: Buffer; previewSha256?: string; driveKey?: string };
+export type Draft = Source & { input: DraftInput; outputSha256: string; driveKey?: string };
 export interface Store {
   saveSender(sender: Sender): Promise<void>;
   getSender(owner: string, agentId: string, line: string): Promise<string | undefined>;
@@ -50,7 +50,9 @@ export class PostgresStore implements Store {
         created_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY (id, owner)
       );
       ALTER TABLE cleo_redlines ADD COLUMN IF NOT EXISTS preview_bytes bytea;
-      ALTER TABLE cleo_redlines ADD COLUMN IF NOT EXISTS preview_sha256 text;`);
+      ALTER TABLE cleo_redlines ADD COLUMN IF NOT EXISTS preview_sha256 text;
+      ALTER TABLE cleo_redlines ADD COLUMN IF NOT EXISTS drive_key text;
+      ALTER TABLE cleo_drafts ADD COLUMN IF NOT EXISTS drive_key text;`);
   }
   async saveSender(s: Sender) {
     await this.pool.query('INSERT INTO cleo_senders(owner, agent_id, line, phone) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING', [s.owner,s.agentId,s.line,s.phone]);
@@ -66,18 +68,18 @@ export class PostgresStore implements Store {
     return (await this.pool.query('SELECT id, owner, bytes, filename, original_bytes AS "originalBytes", metadata FROM cleo_sources WHERE id=$1 AND owner=$2', [id, owner])).rows[0];
   }
   async saveOutput(o: Output) {
-    await this.pool.query('INSERT INTO cleo_redlines(id, owner, source_id, bytes, filename, plan, output_sha256, preview_bytes, preview_sha256) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT DO NOTHING', [o.id, o.owner, o.sourceId, o.bytes, o.filename, o.plan, o.outputSha256, o.previewBytes ?? null, o.previewSha256 ?? null]);
+    await this.pool.query('INSERT INTO cleo_redlines(id, owner, source_id, bytes, filename, plan, output_sha256, preview_bytes, preview_sha256, drive_key) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT DO NOTHING', [o.id, o.owner, o.sourceId, o.bytes, o.filename, o.plan, o.outputSha256, o.previewBytes ?? null, o.previewSha256 ?? null, o.driveKey ?? null]);
   }
   async getOutput(id: string, owner: string): Promise<Output | undefined> {
-    return (await this.pool.query('SELECT id, owner, source_id AS "sourceId", bytes, filename, plan, output_sha256 AS "outputSha256", preview_bytes AS "previewBytes", preview_sha256 AS "previewSha256" FROM cleo_redlines WHERE id=$1 AND owner=$2', [id, owner])).rows[0];
+    return (await this.pool.query('SELECT id, owner, source_id AS "sourceId", bytes, filename, plan, output_sha256 AS "outputSha256", preview_bytes AS "previewBytes", preview_sha256 AS "previewSha256", drive_key AS "driveKey" FROM cleo_redlines WHERE id=$1 AND owner=$2', [id, owner])).rows[0];
   }
   async listOutputIds(owner:string,sourceId:string) {
     return (await this.pool.query('SELECT id FROM cleo_redlines WHERE owner=$1 AND source_id=$2 ORDER BY id', [owner,sourceId])).rows.map(row=>String(row.id));
   }
   async saveDraft(d: Draft) {
-    await this.pool.query('INSERT INTO cleo_drafts(id, owner, bytes, filename, input, output_sha256) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING', [d.id, d.owner, d.bytes, d.filename, d.input, d.outputSha256]);
+    await this.pool.query('INSERT INTO cleo_drafts(id, owner, bytes, filename, input, output_sha256, drive_key) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING', [d.id, d.owner, d.bytes, d.filename, d.input, d.outputSha256, d.driveKey ?? null]);
   }
   async getDraft(id: string, owner: string): Promise<Draft | undefined> {
-    return (await this.pool.query('SELECT id, owner, bytes, filename, input, output_sha256 AS "outputSha256" FROM cleo_drafts WHERE id=$1 AND owner=$2', [id, owner])).rows[0];
+    return (await this.pool.query('SELECT id, owner, bytes, filename, input, output_sha256 AS "outputSha256", drive_key AS "driveKey" FROM cleo_drafts WHERE id=$1 AND owner=$2', [id, owner])).rows[0];
   }
 }
