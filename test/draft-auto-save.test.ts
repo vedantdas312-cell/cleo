@@ -122,6 +122,10 @@ test('new private drafts and revisions save exact bytes once, only to the confir
   assert.equal(allocate.mock.callCount(),0);
 
   const same=()=>create('Payment is due on Monday.',{drive_scope});
+  const recall={matter_id:id,recall_context:true};
+  const before=await post('review_evidence',recall);
+  assert.ok(before.context_snapshot);
+  assert.deepEqual(before.draft_versions,[]);
   const copies=await Promise.all([same(),same()]);
   assert.ok(copies.every(result=>result.drive_save?.status==='saved_to_drive'));
   assert.equal(allocate.mock.callCount(),1);
@@ -131,6 +135,17 @@ test('new private drafts and revisions save exact bytes once, only to the confir
   assert.deepEqual(concurrentRows.rows.map(r=>r.drive_id),[...files.keys()]);
   const original=await workflow.download(new URL(copies[0].download_url));
   assert.deepEqual([...files.values()][0],original.bytes);
+  const continuation={...recall,context_snapshot:before.context_snapshot,draft_offset:0};
+  assert.equal((await post('review_evidence',continuation)).context_status,'restart');
+  const after=await post('review_evidence',recall);
+  assert.notEqual(after.context_snapshot,before.context_snapshot);
+  assert.equal(after.draft_versions.length,1);
+  assert.equal(after.draft_versions[0].digest,original.outputSha256);
+  for(const envelope of [{from:other},{direct:false}]){
+    const denied=await post('review_evidence',recall,envelope);
+    assert.equal(denied.code,422);
+    assert.equal(denied.draft_versions,undefined);
+  }
   assert.equal(copies[0].filename,'Cleo-draft.docx');
   assert.equal(copies[0].delivery_status,'not_sent');
   assert.match(copies[0].instruction,/Return download_url as the exact temporary download link/);

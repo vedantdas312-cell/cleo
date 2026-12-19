@@ -10,13 +10,14 @@ import {Review} from '../src/review/index.ts';
 import {History,digest} from '../src/handoff/history.ts';
 import {Runner} from '../src/review/runner.ts';
 
-export async function setup(url='https://example.invalid'){
+export async function setup(url='https://example.invalid',worker?:typeof fetch){
   const ns='bridge_'+randomUUID().replaceAll('-','');
   const pool=new Pool({connectionString:process.env.INTAKE_TEST_DATABASE_URL,options:'-c search_path='+ns});
   const close=async()=>{await pool.query('DROP SCHEMA '+ns+' CASCADE');await pool.end();};
   await pool.query('CREATE SCHEMA '+ns);
   const inbox='agent@example.test',owner='founder',room=randomUUID(),email='founder@example.com';
   const env={PUBLIC_URL:url,AGENTMAIL_INBOX_ID:inbox,AGENTMAIL_API_KEY:'synthetic',INTAKE_SECRET:'a'.repeat(48),
+    KEIKI_WORKER_KEY:'fixture',KEIKI_REVIEW_AGENT:'fixture',
     INTAKE_DRIVE_ADMINS:'owner@workspace.test',INTAKE_DRIVE_OAUTH_JSON:JSON.stringify({email:'owner@workspace.test',client_id:'test',client_secret:'test',refresh_token:'test'})};
   const db=new Ledger(pool);
   const sent:{subject:string;text:string;to:string[];cc?:string[];reply_all?:boolean;attachments?:{content:string}[]}[]=[],notices:string[]=[],messages:Mail[]=[];
@@ -26,6 +27,10 @@ export async function setup(url='https://example.invalid'){
     notices.push(text);return provider.notice;
   },async(url,params)=>{
     const path=decodeURIComponent(String(url));
+    if(path==='https://onkeiki.com/api/v1/openai/chat/completions'){
+      if(!worker)throw Error('Unmocked worker request');
+      return worker(url,params);
+    }
     if(params?.method==='POST'){
       const data=JSON.parse(String(params.body));
       sent.push(data);
@@ -43,7 +48,7 @@ export async function setup(url='https://example.invalid'){
   history.messages=async()=>[{id:'before',direction:'outbound',text:'Exclude this earlier discussion.',createdAt:'2026-01-01T10:01:00Z'},
     {id:'start',direction:'inbound',text:'Check payment.',createdAt:'2026-01-01T10:02:00Z'},
     {id:'next',direction:'outbound',text:'Use https://pages.teyalaw.com/approve#private and 12345678',createdAt:'2026-01-01T10:03:00Z'}];
-  h.explain=async(brief,text,question)=>{
+  if(!worker)h.explain=async(brief,text,question)=>{
     if(!brief.includes('payment')||!text.includes('Check payment.')||!question)throw Error('wrong inputs');
     return 'The second payment remains unverified.';
   };
@@ -71,9 +76,9 @@ export async function setup(url='https://example.invalid'){
       authentication_results:{dmarc:'pass',dmarc_domain:'yourfractionalgc.com'},extracted_text:text,...extra});
   }
   async function check(){await pool.query('UPDATE cr_handoffs SET next_poll=now()');await h.poll();}
-  const runner=new Runner(db,{handoff:(id,m)=>h.deliver(id,m)} as Runner['services']);
-  async function drain(){
-    for(let i=0;i<10;i++){
+  const runner=new Runner(db,{handoff:(id,m,acceptedLength)=>h.deliver(id,m,acceptedLength)} as Runner['services']);
+  async function drain(limit=10){
+    for(let i=0;i<limit;i++){
       const {rows:[j]}=await pool.query(`UPDATE cr_jobs SET lease=gen_random_uuid(),due=now()
         WHERE id=(SELECT id FROM cr_jobs WHERE kind='handoff' AND state='pending' ORDER BY created LIMIT 1) RETURNING id,lease`);
       if(!j)return;

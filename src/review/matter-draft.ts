@@ -36,7 +36,11 @@ async function sourcesCurrent(db:Pool|PoolClient,m:Matter,refs:unknown) {
        AND NOT EXISTS(SELECT FROM drive_grants g WHERE g.room=room.id AND NOT g.removed
           AND (g.expires IS NULL OR g.expires>clock_timestamp()))
        AND EXISTS(SELECT FROM cr_jobs j WHERE j.matter=f.matter AND j.revision=$4 AND j.kind='report'
-          AND j.ref='preliminary' AND j.state='done')`,[m.id,m.owner,ids,m.revision]);
+          AND j.ref='preliminary' AND j.state='done')
+       AND NOT EXISTS(SELECT FROM cr_jobs j WHERE j.matter=f.matter AND j.revision IN (0,$4)
+          AND j.kind IN ('extract','read','analyze','verify') AND j.state<>'done')
+       AND NOT EXISTS(SELECT FROM cr_files u LEFT JOIN cr_pages unit ON unit.file_id=u.id
+          WHERE u.matter=f.matter AND (NOT u.processed OR unit.id IS NULL OR unit.blocked IS NOT NULL OR unit.note IS NULL))`,[m.id,m.owner,ids,m.revision]);
   const pages=new Map(rows.map(r=>[r.id,clean(r.content)]));
   return refs.every(r=>pages.get(r.page_id)?.includes(clean(r.quote)));
 }

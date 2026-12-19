@@ -12,9 +12,12 @@ import {randomUUID} from 'node:crypto';
 import type {TestContext} from 'node:test';
 const proof=()=>({channel:{channel:'imessage',isDirect:true},approval:{actionId:randomUUID(),decidedVia:'keiki_vault'}});
 
-async function ready(t:TestContext,expectedExpiry:Date|null=null){
-  const f=await setup();
+async function ready(t:TestContext,expectedExpiry:Date|null=null,worker?:typeof fetch,transcript?:string){
+  const f=await setup(undefined,worker);
   t.after(f.close);
+  if(transcript!==undefined)f.review.history!.messages=async()=>[
+    {id:'start',direction:'inbound',text:transcript,createdAt:'2026-01-01T10:02:00Z'},
+  ];
   const permissions:string[]=[];
   t.mock.method(Vault.prototype,'folder',async()=> 'folder');
   t.mock.method(Vault.prototype,'share',async (folder:string,email:string,role:string,expires:Date|null)=>{
@@ -77,6 +80,51 @@ test('A single tap binds the exact review in direct iMessage, only private authe
   assert.equal(sent.length,4);assert.match(sent[3].subject,/Access ended/);
   assert.equal(notices.length,1);assert.equal((await view()).current,undefined);
   assert.equal(permissions.length,0);assert.ok(grant.id);
+});
+
+test('only grounded complete length-stop handoffs send once; invalid length replies remain unsent',opts,async t=>{
+  const exact='Confirm the second payment against the signed schedule.';
+  const normal='The signed schedule is needed to confirm the second payment.';
+  const unavailable='The approved material does not answer this question. Please confirm the facts with the founder.';
+  const attempts:string[]=[];
+  const {pool,approve,drain,check,inbound,sent}=await ready(t,null,async(_,init)=>{
+    const request=JSON.parse(String(init?.body));
+    assert.equal(request.tool_choice,'none');
+    assert.equal(request.response_format.json_schema.name,'private_explanation');
+    const input=JSON.parse(request.messages[1].content);
+    assert.ok(input.brief.includes(exact));
+    attempts.push(input.question);
+    const variant=String(input.question).split(' ')[0];
+    const quote=variant==='fragment'?'Confirm the second payment':variant==='invented'?'The payment is final.':exact;
+    const answer=variant==='normal'?normal:variant==='paraphrase'?'The payment has been made.':quote;
+    const content=variant==='partial'?'{"answer":':variant==='unknown'?JSON.stringify({
+      question:input.question,answer:unavailable,status:'unavailable',evidence:[],
+    }):JSON.stringify({
+      question:input.question,answer,status:'supported',evidence:[{source:'brief',quote}],
+    });
+    const message={role:'assistant',content,...(variant==='tool'?{tool_calls:[{id:'unexpected'}]}:{})};
+    return Response.json({status:'completed',choices:[{finish_reason:variant==='normal'?'stop':'length',message}]});
+  });
+  await approve();await drain();
+  const variants=['normal','complete','unknown','partial','fragment','invented','paraphrase','tool'];
+  for(const label of variants)inbound('worker-length-'+label,label+' question about when payment can be confirmed?');
+  await check();await drain(20);await drain();await check();await drain();
+  const replies=sent.filter(letter=>letter.reply_all===false);
+  assert.deepEqual(replies.map(letter=>letter.text).sort(),[normal,unavailable,'From the approved material:\n“'+exact+'”'].sort());
+  assert.ok(replies.every(letter=>letter.reply_all===false&&letter.to.length===1&&letter.to[0]===card.email));
+  const {rows}=await pool.query(`SELECT split_part(l.question,' ',1) AS variant,l.state AS letter_state,
+    j.state,j.length_stops,j.failure_reason FROM cr_letters l JOIN cr_jobs j ON j.ref=l.id::text
+    WHERE l.kind='analysis'`);
+  assert.equal(rows.length,variants.length);
+  for(const variant of variants){
+    const row=rows.find(r=>r.variant===variant)!;
+    const good=['normal','complete','unknown'].includes(variant);
+    assert.equal(row.state,good?'done':'blocked');
+    assert.equal(row.letter_state,good?'accepted':'queued');
+    assert.equal(row.failure_reason,good?null:'length');
+    assert.equal(row.length_stops,variant==='normal'?0:good?1:3);
+    assert.equal(attempts.filter(q=>q.startsWith(variant+' ')).length,good?1:3);
+  }
 });
 test('ambiguous send is held, never duplicated or followed by a briefing',opts,async t=>{
   const {approve,provider,drain,sent,view,notices}=await ready(t);
@@ -172,4 +220,52 @@ test('upgrade preserves queued timed access and its wording, then offers ongoing
   const proposal:any=await review.tool(owner,'show_review_card',{matter_id:m.id,topic:'lawyer',expected_revision:m.revision});
   assert.match(proposal.approval_input.details,/until you revoke/);
   assert.equal((await view()).current,undefined);
+});
+
+test('Runner delivers one grounded handoff after losslessly checking an oversized transcript in slices',opts,async t=>{
+  const inputs:{brief:string;transcript:string;question:string}[]=[];
+  const worker:typeof fetch=async(_url,init)=>{
+    const body=JSON.parse(String(init?.body));
+    const input=JSON.parse(body.messages[1].content) as {brief:string;transcript:string;question:string};
+    assert.ok(Buffer.byteLength(body.messages[1].content)<=48_000);
+    inputs.push(input);
+    const source=input.brief?'brief':'transcript',text=input.brief||input.transcript;
+    const quotes=[...new Intl.Segmenter('en',{granularity:'sentence'}).segment(text)]
+      .map(item=>item.segment.trim()).filter(item=>item.length>0&&/[.!?]["'”’)]*$/u.test(item));
+    const value=quotes.length?{question:input.question,answer:'Relevant excerpts found.',status:'supported',
+      evidence:quotes.map(quote=>({source,quote}))}
+      :{question:input.question,answer:'The approved material does not answer this question. Please confirm the facts with the founder.',status:'unavailable',evidence:[]};
+    return Response.json({choices:[{finish_reason:'stop',message:{role:'assistant',content:JSON.stringify(value)}}]});
+  };
+  const transcript=Array.from({length:5},(_,i)=>`Transcript clause ${i} states a distinct payment qualification: ${'x '.repeat(8_000)} Marker-${i}.`).join('\n');
+  const f=await ready(t,null,worker,transcript);
+  await f.approve();await f.drain();
+  assert.equal(f.sent.length,2);
+  f.inbound('long-question','Would the payment be deferred?');await f.check();
+  assert.equal((await f.pool.query("SELECT FROM cr_letters WHERE kind='analysis'")).rowCount,1);
+  const {rows:[saved]}=await f.pool.query('SELECT brief,transcript FROM cr_handoffs');
+  await f.drain();await f.drain();
+  assert.ok(inputs.length>1);
+  assert.equal(inputs.map(input=>input.brief).join(''),saved.brief);
+  assert.equal(inputs.map(input=>input.transcript).join(''),saved.transcript);
+  assert.ok(inputs.every(input=>input.question==='Would the payment be deferred?'));
+  assert.equal(f.sent.length,3,'one completed Runner handoff produces one private response');
+  for(let i=0;i<5;i++)assert.ok(f.sent[2].text.includes(`Marker-${i}`),`slice ${i} evidence is retained`);
+  const {rows:[letter]}=await f.pool.query("SELECT state FROM cr_letters WHERE kind='analysis'");
+  assert.equal(letter.state,'accepted');
+});
+
+test('an indivisible handoff sentence blocks once without model calls or a send',opts,async t=>{
+  let workerCalls=0;
+  const worker:typeof fetch=async()=>{workerCalls++;throw Error('Indivisible source must fail before the worker.');};
+  const transcript='Indivisible clause: '+'x '.repeat(26_000)+'.';
+  const f=await ready(t,null,worker,transcript);
+  await f.approve();await f.drain();
+  f.inbound('overflow-question','Would the payment be deferred?');await f.check();
+  await f.drain();await f.drain();
+  assert.equal(workerCalls,0);
+  assert.equal(f.sent.length,2,'no analysis response is sent');
+  const {rows:[job]}=await f.pool.query(`SELECT state,attempts,failure_reason FROM cr_jobs
+    WHERE kind='handoff' AND ref=(SELECT id::text FROM cr_letters WHERE kind='analysis')`);
+  assert.equal(job.state,'blocked');assert.equal(job.attempts,1);assert.equal(job.failure_reason,'input_limit');
 });

@@ -20,6 +20,7 @@ const finding: Finding = {
 const analysis = { objective, role: 'transaction', notes, answers: ['I have received no money.'] };
 const report = { ...finding, question: null, calculations: [] };
 const blind = {
+  covered: pages.map(page=>page.id),
   observations: [{ conclusion: 'Payment is contingent.', limitation: 'Receipt status unknown.', sources, calculations: [] }],
   gaps: ['No signed receipt supplied.'],
 };
@@ -27,6 +28,10 @@ const supported = {
   citations: sources.map(source => ({ ...source, verdict: 'accurate' })),
   agreement: 'supported', assumptions: 'explicit', arithmetic: 'none', concern: null, question: null,
 };
+function lengthStop(content:unknown,extra:Record<string,unknown>={}){
+  return Response.json({status:'completed',choices:[{finish_reason:'length',
+    message:{role:'assistant',content:typeof content==='string'?content:JSON.stringify(content),...extra}}]});
+}
 
 function fixture(...replies: unknown[]) {
   const calls: {
@@ -55,7 +60,7 @@ function fixture(...replies: unknown[]) {
 }
 
 test('complete notes in source order, untrusted evidence isolated, stateless strict output', async () => {
-  const { investigator, calls } = fixture({ notes: [...notes].reverse() }, { findings: [report] }, blind, supported);
+  const { investigator, calls } = fixture({ notes: [...notes].reverse() }, { findings: [report],covered:blind.covered }, blind, supported);
   const reviewed = await investigator.review({ objective, pages });
   assert.deepEqual(reviewed, notes);
   const [candidate] = await investigator.analyze({ ...analysis, notes: reviewed });
@@ -111,7 +116,7 @@ test('missing, duplicate, foreign, altered or blank page excerpts block coverage
 });
 
 test('role is allowlisted and only exact note excerpts can support a specialist report', async () => {
-  const { investigator, calls } = fixture(...Array(5).fill({ findings: [] }));
+  const { investigator, calls } = fixture(...Array(5).fill({ findings: [],covered:blind.covered }));
   for (const role of ['finance', 'IP', 'transaction', 'contradictions', 'chronology']) {
     assert.deepEqual(await investigator.analyze({ ...analysis, role }), []);
     const prompt=calls.at(-1)!.instructions;
@@ -126,14 +131,14 @@ test('role is allowlisted and only exact note excerpts can support a specialist 
   for (const patch of [
     { verified: true }, { priority: 'urgent' }, { title: '' },
   ]) {
-    const invalid = fixture({ findings: [{ ...report, ...patch }] });
+    const invalid = fixture({ findings: [{ ...report, ...patch }],covered:blind.covered });
     await assert.rejects(invalid.investigator.analyze(analysis), /structured/);
   }
   for(const patch of [
     { sources: [] },
     { sources: [{ ...sources[0], quote: '$600' }] }, { sources: [{ ...sources[0], pageId: 'unknown' }] },
   ]) {
-    const invalid = fixture({ findings: [{ ...report, ...patch }] });
+    const invalid = fixture({ findings: [{ ...report, ...patch }],covered:blind.covered });
     const [result]=await invalid.investigator.analyze(analysis);
     assert.equal(result.verified,false);assert.deepEqual(result.sources,[]);
   }
@@ -175,6 +180,42 @@ test('both independent citations and reconciliation coverage are checked against
   await assert.rejects(second.investigator.verify({ objective, finding, pages }), /citation/);
 });
 
+test('complete small blind length stops are grounded, counted once and reused after a failed challenge',async()=>{
+  const {investigator,calls}=fixture(lengthStop(blind),lengthStop('{"citations":'),supported);
+  let saved:unknown,stops=0;
+  const input={objective,finding,pages,acceptedLength:async()=>{stops++;},
+    checkpoint:{load:()=>saved,save:async(value:unknown)=>{saved=structuredClone(value);}}};
+  await assert.rejects(investigator.verify(input),/output limit/);
+  assert.deepEqual(saved,blind);
+  assert.equal((await investigator.verify(input)).verified,true);
+  assert.equal(stops,1);
+  assert.deepEqual(calls.map(call=>call.text.format.name),['independent_reading','challenge_finding','challenge_finding']);
+});
+
+test('partial small blind length stops cannot reach the challenge or write a checkpoint',async()=>{
+  const ungrounded={...blind,observations:[{...blind.observations[0],sources:[{pageId:pages[0].id,quote:'Fabricated'}]}]};
+  for(const reply of [lengthStop('{"observations":'),lengthStop({...blind,covered:[pages[0].id]}),
+    lengthStop({...blind,covered:[pages[0].id,pages[0].id]}),lengthStop(ungrounded),
+    lengthStop({...blind,observations:[],gaps:[]}),lengthStop(blind,{tool_calls:[{id:'unexpected'}]})]){
+    const {investigator,calls}=fixture(reply);
+    const unexpected=async()=>{throw Error('Partial reading must not be accepted');};
+    await assert.rejects(investigator.verify({objective,finding,pages,acceptedLength:unexpected,
+      checkpoint:{load:()=>undefined,save:unexpected}}),/output limit/);
+    assert.equal(calls.length,1);
+  }
+});
+
+test('specialist defaults to full note coverage and only keeps a grounded complete length stop',async()=>{
+  const {investigator,calls}=fixture(lengthStop({findings:[report],covered:blind.covered}));
+  let stops=0;
+  const checked=await investigator.analyze({...analysis,acceptedLength:async()=>{stops++;}});
+  assert.deepEqual(checked,[{...finding,verified:false}]);
+  assert.deepEqual(JSON.parse(calls[0].input).requiredPageIds,blind.covered);
+  assert.equal(stops,1);
+  const invalid=fixture(lengthStop({findings:[{...report,sources:[]}],covered:blind.covered}));
+  await assert.rejects(invalid.investigator.analyze(analysis),/output limit/);
+});
+
 test('no credentials, refusals, malformed, incomplete or failed requests never return partial notes or leak details', async () => {
   await assert.rejects(new Investigator({}, async () => { throw new Error('Unexpected request'); })
     .review({ objective, pages }), /Keiki worker/);
@@ -197,7 +238,7 @@ test('no credentials, refusals, malformed, incomplete or failed requests never r
 test('reading, analysis and both verification passes preserve literal source spacing', async () => {
   const original = 'Buyer\r\n   shall\tpay\u00a0$600 on acceptance.';
   const input = [{...pages[0], text:'📃 Terms\n' + original + '\nEnd.'}, pages[1]];
-  const { investigator, calls } = fixture({notes}, {findings:[report]}, blind, supported);
+  const { investigator, calls } = fixture({notes}, {findings:[report],covered:blind.covered}, blind, supported);
   const reviewed = await investigator.review({objective,pages:input});
   assert.deepEqual(reviewed[0].quotes, [original]);
   const [candidate] = await investigator.analyze({...analysis,notes:reviewed});
@@ -231,7 +272,7 @@ test('spacing recovery rejects ambiguous originals, invented terms, partial amou
   const both = {...page, text:page.text + '\n' + page.text.replace('\n','\t')};
   await assert.rejects(fixture({notes:[notes[0]]}).investigator.review({objective,pages:[both]}), /citation/);
   const partial = {...report,sources:[{...sources[0],quote:'Buyer  shall pay $600'}]};
-  const [unconfirmed] = await fixture({findings:[partial]}).investigator.analyze(analysis);
+  const [unconfirmed] = await fixture({findings:[partial],covered:blind.covered}).investigator.analyze(analysis);
   assert.deepEqual(unconfirmed.sources,[]);
   const altered = {...supported,citations:supported.citations.map(c=>({...c,quote:c.quote.replace('600','6000')}))};
   await assert.rejects(fixture(blind,altered).investigator.verify({objective,finding,pages}),/citation/);

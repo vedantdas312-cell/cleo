@@ -1,7 +1,9 @@
 import { originalQuote, passages } from './quotes.ts';
 import { calculationInstructions, calculations, workings, shareIssue, type ShareIssue } from './calculations.ts';
 import { specialistInstructions } from './specialists.ts';
-import { choice, list, optionalText, record, request, sentence } from './structured.ts';
+import { choice, fitsRequest, IncompleteInvestigation, list, optionalText, record, request, sentence, type LengthCheck } from './structured.ts';
+import { coversExactly } from '../review/sections.ts';
+import { verificationBatches } from './verification-batches.ts';
 
 export type Page = { id: string; name: string; page: number; kind?: string; text: string };
 export type Note = { pageId: string; summary: string; quotes: string[]; issues: string[] };
@@ -21,10 +23,15 @@ const report = record({
   title: sentence, consequence: sentence, counterpoint: sentence, action: sentence, question: optionalText,
   priority: choice('high', 'medium', 'low'), sources, calculations,
 });
+const blindObservations=list(record({ conclusion: sentence, limitation: sentence, sources, calculations }));
 const blindReview = record({
-  observations: list(record({ conclusion: sentence, limitation: sentence, sources, calculations })),
+  observations: blindObservations,
   gaps: list(sentence),
+  covered: list(sentence),
 });
+export type VerificationCheckpoint={load:()=>unknown; save:(value:unknown)=>Promise<void>};
+export class VerificationProgress extends Error {}
+type AcceptedLength=()=>Promise<void>;
 const challenge = record({
   citations: list(record({ ...citation, verdict: choice('accurate', 'misleading', 'unclear') })),
   agreement: choice('supported', 'contradicted', 'insufficient'),
@@ -32,8 +39,16 @@ const challenge = record({
   arithmetic: choice('correct', 'incorrect', 'unknown', 'none'),
   concern: optionalText, question: optionalText,
 });
+const batchChallenge=record({
+  covered:list(sentence),citations:list(record({...citation,verdict:choice('accurate','misleading','unclear')})),
+  concern:optionalText,question:optionalText,
+});
+function checkCitations(expected:Finding['sources'],actual:Finding['sources']){
+  if(actual.length!==expected.length||actual.some((item,i)=>item.pageId!==expected[i].pageId||
+    !originalQuote([expected[i].quote],item.quote)))throw new Error('Incomplete investigation citation check.');
+}
 
-const reading = (select: boolean) => `Read every supplied source unit in full. Only rendered pdf or docx (including OCR and mixed) has physical page numbers. For other kinds, especially Word XML, cite unit numbers and clause headings, never infer visual layout. Include tables, footnotes, headers and
+const reading = (select: boolean) => `Read every supplied source unit or slice in full. A slice may start or end inside a clause. Flag cut-off and dependent terms. Only rendered pdf or docx (including OCR and mixed) has physical page numbers. For other kinds, especially Word XML, cite unit numbers and clause headings, never infer visual layout. Include tables, footnotes, headers and
 qualifiers. Return exactly one note per page, in order, copying id to pageId. Summarize
 the document name, page, clause, version/status, parties and operative effect. Never infer
 execution from a date, specimen or recital. ${select
@@ -66,7 +81,7 @@ and no unsupported fact or legal judgment is presented as established. Provide a
 concern explaining any failed check, otherwise null. Ask one question only if needed to
 resolve a material uncertainty, otherwise null. Do not repair or silently replace a claim.`;
 
-function clientContext(answers:string[]) {
+export function clientContext(answers:string[]) {
   // Keep the latest contiguous window. Never skip a large correction and
   // accidentally reinstate an older instruction from before it.
   let remaining=12_000, start=answers.length;
@@ -115,31 +130,59 @@ export class Investigator {
     this.fetchImpl = fetchImpl;
   }
 
-  async review(input: { objective: string; pages: Page[]; selectPassages?: boolean }): Promise<Note[]> {
+  async review(input: { objective: string; pages: Page[]; selectPassages?: boolean;acceptedLength?:AcceptedLength }): Promise<Note[]> {
     const { objective, pages } = input;
     if (!pages.length) return [];
     const index = pageIndex(pages);
+    const validate=(items:Note[])=>{
+      if(!coversExactly(pages.map(page=>page.id),items.map(item=>item.pageId)))throw new IncompleteInvestigation('invalid');
+      for(const item of items)if(!item.quotes.length||item.quotes.some(quote=>!originalQuote(index.get(item.pageId),quote)))unsupported();
+    };
+    const literalCoverage=(items:Note[])=>{
+      validate(items);
+      for(const item of items){
+        const text=index.get(item.pageId)!;
+        const spans=item.quotes.map(quote=>{
+          const literal=originalQuote(text,quote)!;
+          const start=text.indexOf(literal);
+          return {start,end:start+literal.length};
+        }).sort((a,b)=>a.start-b.start);
+        let end=0;
+        for(const span of spans){
+          if(span.start>end&&text.slice(end,span.start).trim())unsupported();
+          end=Math.max(end,span.end);
+        }
+        if(text.slice(end).trim())unsupported();
+      }
+    };
     let notes: Note[];
     if (input.selectPassages) {
       const units = pages.map(({ text, ...page }, i) => ({ ...page, passages: passages(text, i) }));
       const lookup = new Map(units.map(page => [page.id, new Map(page.passages.map(p => [p.id, p.text]))]));
-      const result = await request(this.fetchImpl, this.#apiKey, this.model, 'page_selection',
-        record({ notes: list(selection) }), reading(true), { objective, pages: units });
-      notes = result.notes.map(({ passageIds, ...item }) => {
+      const selected=(items: ReturnType<typeof selection.parse>[])=>items.map(({ passageIds, ...item }) => {
         const choices = lookup.get(item.pageId);
-        if (!choices || !passageIds.length || passageIds.some(id => !choices.has(id))) unsupported();
+        if (!choices || !passageIds.length || new Set(passageIds).size!==passageIds.length || passageIds.some(id => !choices.has(id))) unsupported();
         const selected = new Set(passageIds);
         const quotes = [...choices].filter(([id]) => selected.has(id)).map(([, text]) => text.trim());
         return { ...item, quotes };
       });
+      const result = await request(this.fetchImpl, this.#apiKey, this.model, 'page_selection',
+        record({ notes: list(selection) }), reading(true), { objective, pages: units },
+        {validate:result=>{
+          validate(selected(result.notes));
+          for(const item of result.notes)
+            if(!coversExactly([...lookup.get(item.pageId)!.keys()],item.passageIds))unsupported();
+        },accepted:input.acceptedLength});
+      notes=selected(result.notes);
     } else {
       const result = await request(this.fetchImpl, this.#apiKey, this.model, 'page_review',
-        record({ notes: list(note) }), reading(false), { objective, pages });
+        record({ notes: list(note) }), reading(false), { objective, pages },
+        {validate:result=>literalCoverage(result.notes),accepted:input.acceptedLength});
       notes = result.notes;
     }
     const byId = new Map(notes.map(item => [item.pageId, item]));
     if (notes.length !== pages.length || pages.some(page => !byId.has(page.id))) {
-      throw new Error('Incomplete investigation page coverage.');
+      throw new IncompleteInvestigation('invalid');
     }
     return pages.map(page => {
       const item = byId.get(page.id)!;
@@ -148,16 +191,28 @@ export class Investigator {
     });
   }
 
-  async analyze(input: { objective: string; role: string; notes: Note[]; answers: string[] }): Promise<Finding[]> {
-    const { objective, role, notes, answers } = input;
-    const instructions = await specialistInstructions(role) + '\nThe objective is the starting brief. Apply explicit client corrections in order only to what they change. Client accounts are not evidence. Check dependent terms and practical consequences. Ask only a specific unresolved question that changes the outcome, explaining why.';
+  async analyze(input: { objective: string; role: string; notes: Note[]; answers: string[]; requiredPageIds?:string[]; acceptedLength?:AcceptedLength }): Promise<Finding[]> {
+    const { objective, role, notes, answers, requiredPageIds=notes.map(note=>note.pageId) } = input;
+    const instructions = await specialistInstructions(role) + '\nThe objective is the starting brief. Apply explicit client corrections in order only to what they change. Client accounts are not evidence. Check dependent terms and practical consequences. Ask only a specific unresolved question that changes the outcome, explaining why. Multiple notes with the same pageId are lossless fragments of one note; consider every fragment and never infer that omitted text is absent.';
     if (!notes.length) return [];
-    const index = new Map(notes.map(item => [item.pageId, item.quotes]));
-    if (index.size !== notes.length || notes.some(item => !item.pageId.trim() || !item.quotes.length)) {
+    const index = new Map<string,string[]>();
+    for(const item of notes){
+      if(!item.pageId.trim()||!item.quotes.length)throw new Error('Incomplete or ambiguous investigation notes.');
+      index.set(item.pageId,[...(index.get(item.pageId)??[]),...item.quotes]);
+    }
+    if (new Set(requiredPageIds).size!==requiredPageIds.length || requiredPageIds.some(id=>!index.has(id))) {
       throw new Error('Incomplete or ambiguous investigation notes.');
     }
-    const { findings } = await request(this.fetchImpl, this.#apiKey, this.verifier, 'specialist_findings',
-      record({ findings: list(report) }), instructions + '\n' + calculationInstructions, { objective, notes, ...clientContext(answers) });
+    if(!requiredPageIds.length||!coversExactly(requiredPageIds,requiredPageIds)||requiredPageIds.some(id=>!index.has(id)))
+      throw new IncompleteInvestigation('invalid');
+    const {findings,covered}=await request(this.fetchImpl,this.#apiKey,this.verifier,'specialist_findings',
+      record({findings:list(report),covered:list(sentence)}),instructions+'\n'+calculationInstructions+
+      '\nCheck every requiredPageIds entry including those with no issue. Check linked and conflicting terms against supplemental notes, flag unresolved dependencies, then list each reviewed required ID exactly once in covered. Do not list supplemental IDs in covered.',
+      {objective,notes,...clientContext(answers),requiredPageIds},{accepted:input.acceptedLength,validate:result=>{
+        if(!coversExactly(requiredPageIds,result.covered)||result.findings.some(f=>!f.sources.length||
+          resolveSources(f.sources,index).length!==f.sources.length))throw new IncompleteInvestigation('invalid');
+      }});
+    if(!coversExactly(requiredPageIds,covered))throw new IncompleteInvestigation('invalid');
     return findings.map(item => {
       const resolved = resolveSources(item.sources, index);
       if (!resolved.length || resolved.length !== item.sources.length) return {
@@ -176,9 +231,10 @@ export class Investigator {
     });
   }
 
-  async verify(input: { objective: string; answers?: string[]; finding: Finding; pages: Page[] }): Promise<Finding> {
+  async verify(input: { objective: string; answers?: string[]; finding: Finding; pages: Page[]; checkpoint?:VerificationCheckpoint;acceptedLength?:AcceptedLength }): Promise<Finding> {
     // Both passes must see the same evidence even if the caller changes its objects.
-    const { objective, pages, finding: candidate, answers=[] } = structuredClone(input);
+    const {checkpoint,acceptedLength,...snapshot}=input;
+    const { objective, pages, finding: candidate, answers=[] } = structuredClone(snapshot);
     delete candidate.verified;
     const plan=candidate.calculationPlan;
     delete candidate.calculationPlan;
@@ -194,28 +250,121 @@ export class Investigator {
     }
 
     candidate.sources = resolved;
-    // No title, question, proposed quotes, reviewer notes or conversation history in this pass.
-    const blind = await request(this.fetchImpl, this.#apiKey, this.verifier, 'independent_reading',
-      blindReview, independent + '\n' + calculationInstructions, { objective, pages });
-    const observations = blind.observations.map(item => {
-      const refs = resolveSources(item.sources, index);
-      if (!refs.length || refs.length !== item.sources.length) unsupported();
-      item.sources = refs;
-      return { conclusion: item.conclusion + withCalculations(item), limitation: item.limitation, sources: item.sources };
-    });
-    const corroboration = observations.flatMap(item => item.sources);
-    // Keep the first reading blind to client assertions. Reconcile only afterwards.
+    const prior=checkpoint?.load();
     const context=clientContext(answers);
-    const result = await request(this.fetchImpl, this.#apiKey, this.verifier, 'challenge_finding',
-      challenge, reconcile + '\nUse client corrections chronologically to interpret the original objective, not as evidence. Verify against original pages. When a correction changes the result, revise or qualify the conclusion. If context is incomplete, flag the gap instead of guessing.',
-      { objective, pages, observations, gaps: blind.gaps, candidate, ...context });
+    const assemble=(blind:ReturnType<typeof blindReview.parse>,lookup:ReadonlyMap<string,string|string[]>)=>
+      blind.observations.map(item=>{
+        const refs=item.sources.flatMap(({pageId,quote})=>{
+          const unit=lookup.get(pageId);
+          const matches=new Set((Array.isArray(unit)?unit:[unit]).map(text=>originalQuote(text,quote)).filter(Boolean));
+          const original=matches.size===1?[...matches][0]:undefined;
+          return original?[{pageId,quote:original}]:[];
+        });
+        if(!refs.length||refs.length!==item.sources.length)unsupported();
+        return {conclusion:item.conclusion+withCalculations({...item,sources:refs}),limitation:item.limitation,sources:refs};
+      });
+    type Observations=ReturnType<typeof assemble>;
+    const checkReading=(blind:ReturnType<typeof blindReview.parse>,expected:string[],lookup:ReadonlyMap<string,string|string[]>)=>{
+      if(!coversExactly(expected,blind.covered)||(!blind.observations.length&&!blind.gaps.length))
+        throw new Error('Incomplete independent reading coverage.');
+      return assemble(blind,lookup);
+    };
+    const correcting='\nUse client corrections chronologically to interpret the original objective, not as evidence. When a correction changes the result, revise or qualify the conclusion. If context is incomplete, flag the gap instead of guessing.';
+    let calls=0;
+    const invoke=async <T>(name:string,schema:{json:object;parse:(value:unknown)=>T},prompt:string,scope:unknown,
+      validate:LengthCheck<T>['validate'])=>{
+      if(!fitsRequest(scope))throw new IncompleteInvestigation('input_limit');
+      // The dispatcher reserves at most two model calls per verify lease.
+      if(checkpoint&&calls>=2)throw new VerificationProgress();
+      calls++;
+      const value=await request(this.fetchImpl,this.#apiKey,this.verifier,name,schema,prompt,scope,
+        {validate,accepted:acceptedLength});
+      validate(value);
+      return value;
+    };
+    const saved=prior&&typeof prior==='object'&&'mode' in prior&&prior.mode==='partitioned'&&'steps' in prior
+      ?prior.steps as Record<string,unknown>:undefined;
+    const small=async()=>{
+      // No proposed finding, reviewer notes or client claims in the blind pass.
+      const expected=pages.map(page=>page.id);
+      const validate=(out:ReturnType<typeof blindReview.parse>)=>{checkReading(out,expected,index);};
+      const reusable=prior&&typeof prior==='object'&&'covered' in prior;
+      const blind=reusable?blindReview.parse(prior):await invoke('independent_reading',blindReview,
+        independent+'\n'+calculationInstructions+'\nReturn each reviewed page ID exactly once in covered, including pages that do not support any observation.',
+        {objective,pages},validate);
+      const observations=checkReading(blind,expected,index);
+      if(!reusable)await checkpoint?.save(blind);
+      const result=await invoke('challenge_finding',challenge,reconcile+correcting,
+        {objective,pages,observations,gaps:blind.gaps,candidate,...context},
+        out=>checkCitations(candidate.sources,out.citations));
+      return {observations,result};
+    };
+    const partitioned=async()=>{
+      const steps=saved??{};
+      const run=async <T>(key:string,name:string,schema:{json:object;parse:(value:unknown)=>T},prompt:string,
+        scope:unknown,validate:(value:T)=>void)=>{
+        if(Object.hasOwn(steps,key)){
+          const value=schema.parse(steps[key]);validate(value);return value;
+        }
+        const value=await invoke(name,schema,prompt,scope,validate);
+        steps[key]=value;
+        await checkpoint?.save({mode:'partitioned',steps});
+        return value;
+      };
+      const local=(batch:Page[])=>candidate.sources.filter(s=>batch.some(p=>p.id===s.pageId&&p.text.includes(s.quote)));
+      const blindScope=(batch:Page[])=>({objective,pages:batch});
+      const localScope=(batch:Page[])=>({objective,pages:batch,candidate:{...candidate,sources:local(batch)},...context});
+      const batches=verificationBatches(pages,candidate.sources,batch=>fitsRequest(blindScope(batch))&&fitsRequest(localScope(batch)));
+      if(!candidate.sources.every(s=>batches.some(batch=>local(batch).includes(s))))unsupported();
+      const observations:Observations=[];
+      const gaps:string[]=[];
+      const reviews:ReturnType<typeof batchChallenge.parse>[]=[];
+      for(const [i,batch] of batches.entries()){
+        const expected=batch.map(p=>p.sliceId);
+        const check=(out:{covered:string[]})=>{
+          if(!coversExactly(expected,out.covered))throw new IncompleteInvestigation('invalid');
+        };
+        const lookup=new Map<string,string[]>();
+        for(const p of batch)lookup.set(p.id,[...(lookup.get(p.id)??[]),p.text]);
+        const blind=await run('read/'+i,'independent_verification_batch',blindReview,
+          independent+'\n'+calculationInstructions+'\nReturn each reviewed sliceId exactly once in covered. Cite original page IDs. Include material contrary evidence and gaps; be concise.',
+          blindScope(batch),out=>{checkReading(out,expected,lookup);});
+        observations.push(...assemble(blind,lookup));
+        gaps.push(...blind.gaps);
+        const review=await run('challenge/'+i,'challenge_verification_batch',batchChallenge,
+          'Check this finding against every original slice in this batch. List all reviewed sliceIds once in covered, and give one verdict per supplied candidate source, in order. Cite only supplied page IDs and quotes. Identify any actual contradiction, missing qualifying context or unresolved uncertainty this batch reveals as concern and a specific question if needed. If none use null. Do not treat absence of a proposed source in this batch as contradictory; other batches are reviewed separately.'+correcting,
+          localScope(batch),out=>{check(out);checkCitations(local(batch),out.citations);});
+        reviews.push(review);
+      }
+      const scope={objective,candidate,observations,gaps,reviews:reviews.map(({citations,concern,question})=>({
+        verdicts:citations.map(c=>({source:candidate.sources.findIndex(s=>s.pageId===c.pageId&&!!originalQuote([s.quote],c.quote))+1,
+          verdict:c.verdict})),concern,question,
+      })),...context};
+      const result=await invoke('reconcile_verification_batches',challenge,reconcile+correcting+
+        '\nThe original slices were checked in separate blind readings and challenges. Reconcile all batch results together, including conflicts across batches. Do not treat a summary as original evidence. Use the exact grounded citations carried from the batches and flag any unresolved gaps.',
+        scope,out=>checkCitations(candidate.sources,out.citations));
+      const concern=reviews.find(r=>r.concern)?.concern;
+      const question=reviews.find(r=>r.question)?.question;
+      if(concern||question||reviews.some(r=>r.citations.some(c=>c.verdict!=='accurate'))){
+        result.concern=concern??result.concern??'A source batch did not corroborate all citations.';
+        result.question=question??result.question;
+      }
+      return {observations,result};
+    };
+    let verifiedResult;
+    if(saved)verifiedResult=await partitioned();
+    else {
+      try {verifiedResult=await small();}
+      catch(error){
+        if(!(error instanceof IncompleteInvestigation)||error.reason!=='input_limit')throw error;
+        verifiedResult=await partitioned();
+      }
+    }
+    const {observations,result}=verifiedResult;
+    const corroboration=observations.flatMap(item=>item.sources);
     // Documentary verification is not verification of the full client brief.
     // Always surface this limitation even if the challenge returns "supported".
     if(context.omittedEarlierAnswers)candidate.counterpoint+='\nClient instructions only partially checked. Reconcile the '+context.omittedEarlierAnswers+' earlier client statement(s) in the instructions register before relying on this recommendation.';
-    if (result.citations.length !== candidate.sources.length || result.citations.some((item, i) =>
-      item.pageId !== candidate.sources[i].pageId || !originalQuote([candidate.sources[i].quote], item.quote))) {
-      throw new Error('Incomplete investigation citation check.');
-    }
     const corroborates=(ref:Finding['sources'][number],source:Finding['sources'][number])=>
       ref.pageId===source.pageId&&ref.quote.includes(source.quote);
     const covered = candidate.sources.every(source => corroboration.some(ref => corroborates(ref,source)));

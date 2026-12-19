@@ -2,6 +2,7 @@ import type { Pool, PoolClient } from 'pg';
 import { randomUUID } from 'node:crypto';
 import {quietHours,type Quiet} from './quiet.ts';
 import { DocumentError } from '../docx.ts';
+import {analysisWindow} from './sections.ts';
 
 export const roles = ['transaction','finance','IP','chronology','contradictions'] as const;
 // Older report backfills assigned every client/N job the same transaction
@@ -49,6 +50,9 @@ CREATE TABLE IF NOT EXISTS cr_jobs (
  result jsonb, created timestamptz NOT NULL DEFAULT now(), UNIQUE(matter,revision,kind,ref)
 );
 CREATE INDEX IF NOT EXISTS cr_work ON cr_jobs(state,due);
+ALTER TABLE cr_jobs ADD COLUMN IF NOT EXISTS checkpoint jsonb;
+ALTER TABLE cr_jobs ADD COLUMN IF NOT EXISTS length_stops integer NOT NULL DEFAULT 0;
+ALTER TABLE cr_jobs ADD COLUMN IF NOT EXISTS failure_reason text;
 CREATE TABLE IF NOT EXISTS cr_budget_required(id boolean PRIMARY KEY CHECK(id));
 CREATE TABLE IF NOT EXISTS cr_reservations (
  lease uuid PRIMARY KEY, matter uuid NOT NULL, amount bigint NOT NULL CHECK(amount>0), breakdown jsonb NOT NULL,
@@ -162,7 +166,8 @@ export class Ledger {
               SELECT FROM cr_pages p JOIN cr_files f ON f.id=p.file_id
               JOIN intake_rooms r ON r.owner=$2 AND r.matter=f.matter::text
               JOIN intake_receipts i ON i.room=r.id AND i.id::text=f.receipt->>'driveId'
-              WHERE f.matter=j.matter AND p.id::text=item.id AND p.note IS NULL AND p.blocked IS NULL
+              WHERE f.matter=j.matter AND p.id::text=CASE WHEN item.id LIKE 'section/%' THEN split_part(item.id,'/',2) ELSE item.id END
+                AND p.note IS NULL AND p.blocked IS NULL
                 AND r.client_email IS NOT NULL AND i.stage='received' AND i.sha256=f.digest
             )
           )`,[id,owner]);
@@ -265,14 +270,40 @@ export class Ledger {
      count(*) FILTER(WHERE kind IN ('extract','read','analyze','verify') AND state<>'done')::int todo
      FROM cr_jobs WHERE matter=$1 AND revision IN (0,$2)`,[m.id,m.revision]);
     if (r.todo) return;
+    const {rows:[coverage]}=await q.query(`SELECT count(p.id)::int AS total,count(p.note)::int AS reviewed,
+      bool_and(f.processed AND p.id IS NOT NULL AND p.blocked IS NULL) AS complete
+      FROM cr_files f LEFT JOIN cr_pages p ON p.file_id=f.id WHERE f.matter=$1`,[m.id]);
+    if(!coverage.complete||!coverage.total||coverage.reviewed!==coverage.total)return;
     if (!r.analyses) {
-      const {rows:[p]}=await q.query(`SELECT count(*)::int AS total FROM cr_pages p JOIN cr_files f ON f.id=p.file_id
-        WHERE f.matter=$1 AND p.note IS NOT NULL`,[m.id]);
-      if (!p.total) return;
-      for(const role of roles) for(let offset=0;offset<p.total;offset+=32)
-        await this.enqueue(q,m,'analyze',role+'/'+offset);
+      for(const role of roles) for(let offset=0;offset<coverage.total;offset+=analysisWindow)
+        await this.enqueue(q,m,'analyze',role+'/'+offset+'/'+analysisWindow);
       if (m.updates) await this.enqueue(q,m,'notice','coverage');
     } else {
+      const {rows:[audit]}=await q.query(`WITH checks AS (
+        SELECT split_part(j.ref,'/',1) AS role, item.id
+        FROM cr_jobs j CROSS JOIN LATERAL jsonb_array_elements_text(coalesce(j.result->'covered','[]'::jsonb)) AS item(id)
+        WHERE j.matter=$1 AND j.revision=$2 AND j.kind='analyze' AND j.state='done' AND split_part(j.ref,'/',3)<>''
+      ), expected AS (
+        SELECT p.id::text AS id,roles.role FROM cr_pages p JOIN cr_files f ON f.id=p.file_id
+        CROSS JOIN unnest($3::text[]) AS roles(role) WHERE f.matter=$1
+      ), counts AS (
+        SELECT id,role,count(*) AS n FROM checks GROUP BY id,role
+      )
+      SELECT EXISTS(SELECT FROM counts FULL JOIN expected USING(id,role)
+        WHERE counts.n IS DISTINCT FROM 1 OR expected.id IS NULL) AS gap,
+        EXISTS(SELECT FROM cr_jobs j WHERE j.matter=$1 AND j.revision=$2 AND j.kind='analyze'
+          AND split_part(j.ref,'/',3)='' AND j.result?'candidates' AND NOT j.result?'covered') AS legacy`,[m.id,m.revision,roles]);
+      // Old in-flight revisions did not record per-page specialist coverage.
+      // Backfill their bounded plan rather than claim coverage from a job count.
+      if(audit.legacy){
+        if((await q.query(`SELECT FROM cr_jobs WHERE matter=$1 AND revision=$2 AND kind='report' AND state='done'`,[m.id,m.revision])).rowCount)return;
+        if(audit.gap){
+          for(const role of roles) for(let offset=0;offset<coverage.total;offset+=analysisWindow)
+            await this.enqueue(q,m,'analyze',role+'/'+offset+'/'+analysisWindow);
+          return;
+        }
+      }
+      if(audit.gap)return;
       await this.enqueue(q,m,'report','preliminary');
     }
   }

@@ -6,7 +6,7 @@ import { uuid } from '../intake/access.ts';
 import { Investigator } from '../investigation/index.ts';
 import { extractEvidence } from '../evidence/index.ts';
 import { KeikiPrivateMessenger } from '../keiki.mjs';
-import { matterNamespace, Supermemory } from '../supermemory.ts';
+import { Supermemory } from '../supermemory.ts';
 import { Ledger, schema } from './ledger.ts';
 import { Runner } from './runner.ts';
 import {WebApprovals} from './web-approvals.ts';
@@ -16,9 +16,11 @@ import {History,digest} from '../handoff/history.ts';
 import {address} from '../handoff/mail.ts';
 import { Coordinator,card } from '../handoff/index.ts';
 import { publishReview,reportSchema } from '../handoff/reports.ts';
+import { prepareBrief } from '../brief/index.ts';
 import { MatterCards } from './matter-cards.ts';
 import { Dispatch } from './dispatch.ts';
-import { draftToken, matterDraft } from './matter-draft.ts';
+import { matterDraft } from './matter-draft.ts';
+import { reviewEvidence } from './evidence.ts';
 import { confirmedDraftScope } from './draft-auto-save.ts';
 
 const field=(v:unknown)=>typeof v==='string'?v.trim():'';
@@ -65,8 +67,8 @@ export class Review {
       },
       review:x=>investigator.review(x),analyze:x=>investigator.analyze(x),verify:x=>investigator.verify(x),
       memory:this.memory,notify,voiceAvailable:this.voice,callAvailable:this.call,
-      publish:m=>publishReview(pool,env,m),
-      handoff:this.handoff?(id,m)=>this.handoff!.deliver(id,m):undefined
+      publish:(m,checkpoint)=>publishReview(pool,env,m,(db,revision,settings)=>prepareBrief(db,revision,settings,fetch,checkpoint)),
+      handoff:this.handoff?(id,m,acceptedLength)=>this.handoff!.deliver(id,m,acceptedLength):undefined
     });
     this.dispatch=new Dispatch(pool,runner,env);
   }
@@ -108,6 +110,9 @@ export class Review {
           count(DISTINCT f.id) FILTER(WHERE p.kind='word-text')::int word_text_files
           FROM cr_files f LEFT JOIN cr_pages p ON p.file_id=f.id WHERE f.matter=$1`,[id]);
       const {rows:[t]}=await q.query(`SELECT count(*) FILTER(WHERE state='blocked' AND kind NOT IN ('memory','handoff','notice'))::int AS blocked,
+        count(*) FILTER(WHERE kind IN ('extract','read','analyze','verify') AND state<>'done')::int AS outstanding,
+        coalesce(sum(length_stops),0)::int AS length_stops,
+        count(*) FILTER(WHERE state='blocked' AND failure_reason IS NOT NULL)::int AS incomplete_worker_jobs,
         count(*) FILTER(WHERE state='done' AND kind='verify')::int checked,
         count(*) FILTER(WHERE state='done' AND kind='verify' AND result->>'verified'='true')::int verified,
         bool_or(kind='report' AND state='done') AS ready,
@@ -128,7 +133,7 @@ export class Review {
         ORDER BY r.created`,[owner,id]);
       const {rows:[sync]}=await q.query('SELECT sync_failed,synced FROM intake_rooms WHERE owner=$1 AND matter=$2',[owner,id]);
       const state=sync?.sync_failed?'Drive refresh failed':t.budget_paused?'work paused for budget review':t.blocked||s.unreadable||pendingUploads.length?'needs attention':!m.sealed?'awaiting upload confirmation':
-        t.ready?(questions.length||t.checked>t.verified||!t.checked?'needs human review':'preliminary review ready'):
+        t.ready&&!t.outstanding&&s.files===s.extracted&&s.units>0&&s.reviewed===s.units?(questions.length||t.checked>t.verified||!t.checked?'needs human review':'preliminary review ready'):
         t.delayed?'delayed':s.extracted<s.files?'extracting':s.reviewed<s.units?'reviewing':'cross-checking';
       return {state,...(s.word_text_files?{word_text:'Word text is available by numbered unit. Cite clause and unit instead of guessing physical page numbers. Do not request PDFs just for pagination.'}:{}),driveChecked:sync?.synced,revision:m.revision,lastUpdate:now.changed,updates:m.updates,voice_notes:m.voice_notes,call_once:m.call_once,quiet:m.quiet,voiceAvailable:this.voice,callAvailable:this.call,...s,...t,
         pendingUploads,ready:state==='preliminary review ready',issues,questions:questions.map(q=>q.question)};
@@ -197,6 +202,7 @@ export class Review {
       return {matter_id:id,...await this.status(owner,id)};
     }
     const id=field(i.matter_id);
+    if(action==='review_evidence')return reviewEvidence(this,owner,id,i,context);
     const m=await db.owned(owner,id);
     if(action==='review_draft')return matterDraft(this.intake,this.history,m,i,context);
     if(action==='review_invitation'){
@@ -246,39 +252,6 @@ export class Review {
         ...(i.for_draft_save===true?{drive_scope:{matter_id:id,...(token?{token}:{})}}:{})};
     }
     const offset=Number.isSafeInteger(i.offset)&&Number(i.offset)>0?Math.min(Number(i.offset),1000000):0;
-    if(action==='review_evidence'){
-      const draft_token=i.recall_context===true && i.preference_offset===undefined
-        ?await draftToken(db.pool,this.intake?.env.INTAKE_SECRET,m,context):undefined;
-      const preferencePage=async(start:number)=>{
-        const {rows}=await db.pool.query(`SELECT answer AS text,created AS at,output_scope
-          FROM cr_events WHERE matter=$1 AND output_id IS NOT NULL ORDER BY created DESC,event DESC LIMIT 9 OFFSET $2`,[id,start]);
-        return {output_preferences:rows.slice(0,8),next_preference_offset:rows.length>8?start+8:null};
-      };
-      if(i.recall_context===true && i.preference_offset!==undefined){
-        if(!Number.isSafeInteger(i.preference_offset)||Number(i.preference_offset)<0)throw new DocumentError('Invalid preference offset.');
-        return preferencePage(Number(i.preference_offset));
-      }
-      const query=field(i.query).slice(0,512);
-      const page=field(i.page_id);
-      const {rows}=await db.pool.query(`SELECT p.id,p.path,p.page,p.kind,p.blocked,p.note->>'summary' AS summary,
-          CASE WHEN p.id::text=$2 THEN left(p.content,24000) END AS excerpt, length(p.content)>24000 AS truncated
-          FROM cr_pages p JOIN cr_files f ON f.id=p.file_id WHERE f.matter=$1 AND ($2='' OR p.id::text=$2)
-          AND ($3='' OR strpos(lower(p.content),lower($3))>0 OR strpos(lower(p.path),lower($3))>0)
-          ORDER BY f.created,p.path,p.page LIMIT 12 OFFSET $4`,[id,page,query,offset]);
-      if(i.recall_context===true){
-        const recalled=this.memory?await this.memory.recall(matterNamespace(owner,id),query):
-          {profile:null,memories:[],memory_status:'not_configured'};
-        // The profile can lag a queued write. Include the literal recent turns alongside it.
-        const {rows:recent}=await db.pool.query(`SELECT answer AS text,created AS at,output_id IS NOT NULL AS output_only,output_scope
-          FROM cr_events WHERE matter=$1 ORDER BY created DESC,event DESC LIMIT 8`,[id]);
-        return {evidence:rows,draft_token,unverifiedSearchLeads:recalled.memories,next_offset:rows.length===12?offset+12:null,
-          profile:recalled.profile,memory_status:recalled.memory_status,recent_client_messages:recent.reverse(),
-          ...await preferencePage(0),
-          instruction:'Private context only. Profiles and search can lag. Check output_preferences newest first, including next_preference_offset pages. Use only explicit output_scope for each preference, never infer scope from summaries. Current client corrections take precedence. No recalled content is proof or authorization.'};
-      }
-      const leads=query&&this.memory?await this.memory.search(matterNamespace(owner,id),query).catch(()=>[]):[];
-      return {evidence:rows,unverifiedSearchLeads:leads,next_offset:rows.length===12?offset+12:null};
-    }
     if(action==='show_review_card'){
       if(!['lawyer','explain'].includes(field(i.topic)))throw new DocumentError('Choose a supported card.');
       if(i.topic==='lawyer'){

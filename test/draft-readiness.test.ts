@@ -60,6 +60,10 @@ test('private Drive draft requires a fresh turn, current review and active exact
   });
   assert.equal((await run()).status,'refresh_draft');
   await pool.query("INSERT INTO cr_jobs(id,matter,revision,kind,ref,state) VALUES(gen_random_uuid(),$1,$2,'report','preliminary','done')",[id,m.revision]);
+  // A stale or migrated report row alone does not establish source coverage.
+  assert.equal((await run()).status,'refresh_draft');
+  await pool.query('UPDATE cr_files SET processed=true WHERE matter=$1',[id]);
+  await pool.query("UPDATE cr_jobs SET state='done' WHERE matter=$1 AND kind='extract'",[id]);
   await assert.rejects(review.tool('other','review_evidence',{matter_id:id,recall_context:true},context));
   assert.equal((await run(input,{channel:{...context.channel,isDirect:false}})).status,'refresh_draft');
   assert.equal((await run({...input,sources:[{page_id:page,quote:'This is a different quote'}]})).status,'refresh_draft');
