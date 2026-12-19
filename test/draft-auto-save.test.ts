@@ -12,7 +12,8 @@ import { createDraftDocx } from '../src/draft-docx.ts';
 import { draftDriveOptOut } from '../src/review/draft-auto-save.ts';
 
 test('direct Drive opt-outs match ordinary text and punctuation',()=>{
-  for(const text of ['No Drive.','Please don’t save this to Drive!',"Don't upload the draft.",'Please keep this in chat.', 'Chat-only, please.'])
+  for(const text of ['No Drive.','Please don’t save this to Drive!',"Don't upload the draft.",'Please keep this in chat.', 'Chat-only, please.',
+    'Keep this out of Google Drive.',"Don't save this version."])
     assert.equal(draftDriveOptOut(undefined,text),true,text);
   assert.equal(draftDriveOptOut(undefined,'Revise the price for the confirmed matter.'),false);
 });
@@ -27,7 +28,9 @@ test('new private drafts and revisions save exact bytes once, only to the confir
   const config={webhookKey:'a'.repeat(32),downloadSecret:'b'.repeat(32),publicUrl:'https://test.invalid',
     keikiIdentity:identity,attachmentOrigins:['https://media.invalid']};
   const sourceBytes=(await createDraftDocx({title:'Agreement',blocks:[{kind:'paragraph',text:'Notice is sixty days.'}]})).bytes;
-  const workflow=new Workflow(store,config,async()=>new Response(new Uint8Array(sourceBytes)));
+  let googleCalls=0;
+  const google={publish:async()=>{googleCalls++;return {status:'not_configured' as const};}} as NonNullable<Workflow['google']>;
+  const workflow=new Workflow(store,config,async()=>new Response(new Uint8Array(sourceBytes)),undefined,google);
   const phone='+15555550101',other='+15555550102';
   const owner=workflow.ownerForSender(phone);
   const {id}=await db.create(owner,'Test','one',false);
@@ -108,6 +111,11 @@ test('new private drafts and revisions save exact bytes once, only to the confir
   assert.equal((await create('Keep this out of Drive.',{drive_scope,skip_drive:true})).drive_save.status,'opted_out');
   assert.equal((await create('This stays in chat.',{drive_scope},{text:'Please do not save this to Drive.'})).drive_save.status,'opted_out');
   assert.equal((await create('No preflight saves.',{drive_scope},{preflight:true})).drive_save.status,'not_saved');
+  latestText='Please keep this out of Drive.';
+  assert.equal((await create('History only opt-out.',{drive_scope})).drive_save.status,'opted_out');
+  latestText='';
+  assert.equal((await create('Drive proof has no inbound text.',{drive_scope})).drive_save.status,'not_saved');
+  latestText='Draft the agreement.';
   assert.equal(allocate.mock.callCount(),0);
 
   const same=()=>create('Payment is due on Monday.',{drive_scope});
@@ -123,6 +131,7 @@ test('new private drafts and revisions save exact bytes once, only to the confir
   assert.equal(copies[0].filename,'Cleo-draft.docx');
   assert.equal(copies[0].delivery_status,'not_sent');
   assert.match(copies[0].instruction,/Return download_url as the exact temporary download link/);
+  assert.equal((await create('Payment is due on Monday.')).drive_save.status,'publication_unconfirmed');
 
   latest='revision';
   assert.equal((await same()).drive_save.status,'not_saved');
@@ -160,6 +169,14 @@ test('new private drafts and revisions save exact bytes once, only to the confir
   assert.equal((await missing()).drive_save.status,'saved_to_drive');
   assert.equal(allocate.mock.callCount(),3);
 
+  latest='changed-matter';
+  const needsFreshRevision='Do not save these bytes against a newer factual record.';
+  assert.equal((await create(needsFreshRevision,{drive_scope:{matter_id:id}})).drive_save.status,'not_saved');
+  await pool.query('UPDATE cr_matters SET revision=revision+1 WHERE id=$1',[id]);
+  drive_scope=await newScope();
+  assert.equal((await create(needsFreshRevision,{drive_scope})).drive_save.status,'not_saved');
+  assert.equal(allocate.mock.callCount(),3);
+
   latest='redline';
   drive_scope=await newScope();
   const read=await post('read_contract',{attachment_id:'a1'});
@@ -170,6 +187,13 @@ test('new private drafts and revisions save exact bytes once, only to the confir
   const omittedRedline=await post('redline_contract',unboundRedline);
   assert.equal(omittedRedline.drive_save?.status,'not_saved');
   assert.equal((await post('redline_contract',{...unboundRedline,drive_scope})).drive_save.status,'not_saved');
+  const beforeOptOut=googleCalls;
+  latestText='Please keep this out of Drive.';
+  const optOutRedline=await post('redline_contract',{...unboundRedline,drive_scope,
+    changes:[{...unboundRedline.changes[0],replacement:'fifty days'}]});
+  assert.equal(optOutRedline.drive_save?.status,'opted_out');
+  assert.equal(googleCalls,beforeOptOut);
+  latestText='Draft the agreement.';
   const redline=await post('redline_contract',{drive_scope,source_id:read.source_id,source_sha256:read.source_sha256,
     changes:[{paragraphId:paragraph.id,original:'sixty days',replacement:'thirty days',reason:'The client chose thirty days.'}]});
   assert.equal(redline.drive_save?.status,'saved_to_drive');

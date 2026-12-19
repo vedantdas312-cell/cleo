@@ -45,10 +45,10 @@ test('private Drive draft requires a fresh turn, current review and active exact
   const getToken=async()=>((await review.tool(owner,'review_evidence',{matter_id:id,recall_context:true,page_id:page},context)) as any).draft_token;
   const draft={title:'Schedule',blocks:[{kind:'paragraph',text:'Proposed total including entire allocation: 11,000,000.'}]};
   const input={draft,draft_token:await getToken(),sources:[{page_id:page,quote}]};
-  let message='request-1',writes=0;
+  let message='request-1',text='Draft the correction',writes=0;
   const names:string[]=[];
   intake.refresh=async()=>({files:1,added:0,unsupported:0});
-  const history={latest:async()=>({id:message,text:'Draft the correction',direction:'inbound' as const,createdAt:new Date().toISOString()})};
+  const history={latest:async()=>({id:message,text,direction:'inbound' as const,createdAt:new Date().toISOString()})};
   const run=(i:Record<string,unknown>=input,proof=context)=>matterDraft(intake,history,m,i,proof,async(_,__,who,matter,revision,files,guard,check)=>{
     assert.equal(who,owner);assert.equal(matter,id);assert.equal(revision,m.revision);assert.ok(guard&&check);
     const q=await pool.connect();try{assert.ok(await check(q));}finally{q.release();}
@@ -84,6 +84,11 @@ test('private Drive draft requires a fresh turn, current review and active exact
   assert.equal(writes,0);
   assert.equal((await run({...input,skip_drive:true})).status,'drive_destination_conflict');
   assert.equal((await run(input,{channel:{...context.channel,inboundText:"Don't save this to Drive."}} as typeof context)).status,'drive_destination_conflict');
+  text='Please keep this out of Drive.';
+  assert.equal((await run()).status,'drive_destination_conflict');
+  text='';
+  assert.equal((await run()).status,'refresh_draft');
+  text='Draft the correction';
   assert.equal(writes,0);
   const result=await run();
   assert.equal(result.status,'published_draft');assert.ok(!('download_url' in result));

@@ -8,7 +8,7 @@ import type { Intake } from '../intake/index.ts';
 import { digest, type History } from '../handoff/history.ts';
 import type { Proof } from './approvals.ts';
 import type { Matter } from './ledger.ts';
-import {draftDriveOptOut,privateDraftTurn} from './draft-auto-save.ts';
+import {draftDriveOptOut,hasDraftTurnText,privateDraftTurn} from './draft-auto-save.ts';
 
 // Scope a recall to this client turn. Output-only corrections do not bump
 // the factual review revision, so include the append-only event count too.
@@ -61,7 +61,7 @@ export async function matterDraft(intake:Intake,history:Pick<History,'latest'>|u
   if(scan.added||scan.unsupported||!scan.files||!await current(pool))return stale();
   const latest=()=>history.latest(m.owner).catch(()=>undefined);
   const last=await latest();
-  if(last?.id!==message)return stale();
+  if(last?.id!==message||!hasDraftTurnText(context,last.text))return stale();
   if(draftDriveOptOut(context,last.text))return optedOut;
   const digestBytes=hash(bytes);
   const legacy='Requested draft v'+m.revision+' - '+digest(message).slice(0,16)+'.docx';
@@ -75,7 +75,7 @@ export async function matterDraft(intake:Intake,history:Pick<History,'latest'>|u
     await write(pool,env,m.owner,m.id,m.revision,[{name,bytes,category:'draft'}],true,
       async db=>{
         const row=await latest();
-        return row?.id===message&&!draftDriveOptOut(context,row.text)&&await current(db);
+        return row?.id===message&&hasDraftTurnText(context,row.text)&&!draftDriveOptOut(context,row.text)&&await current(db);
       });
   } catch {
     return {status:'publication_unconfirmed',instruction:'Do not announce delivery or send an attachment. Check 03 Drafts & Revisions before retrying the same request.',name};

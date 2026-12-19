@@ -155,12 +155,12 @@ export class Workflow {
     if (!output || sha256(output.bytes) !== output.outputSha256) throw new Error('Output persistence verification failed.');
     if (!output.previewBytes || sha256(output.previewBytes) !== output.previewSha256) throw new Error('Preview persistence verification failed.');
     this.matter?.register(owner, source.id, source.filename);
+    const driveSave=drive&&await drive.write(output);
     let google_doc: Record<string, unknown> = { status: 'not_configured' };
-    if (this.google&&!drive?.skip) {
+    if (this.google&&!drive?.skip&&driveSave?.status!=='opted_out') {
       try { google_doc = await this.google.publish(owner, source.id, id, source.bytes, plan); }
       catch { google_doc = { status: 'unavailable' }; }
     }
-    const driveSave=drive&&await drive.write(output);
     const expires = Math.floor(Date.now() / 1000) + 900;
     const signature = this.sign(id, owner, expires);
     return { output_id: output.id, google_doc, ...(driveSave?{drive_save:driveSave}:{}), status: 'verified_tracked_changes', verification_scope:'accepted_and_rejected_text_integrity', visual_review:'not_performed', professional_quality:'not_verified', import: source.metadata ?? { format: 'docx', converted: false }, filename: output.filename, output_sha256: output.outputSha256, change_count: output.plan.changes.length, comment_count: output.plan.changes.length,

@@ -27,11 +27,14 @@ export function privateDraftTurn(context?:Proof) {
 
 // The worker must set skip_drive for any explicit opt-out. The platform-stamped
 // text and conversation history also guard common direct opt-outs and cancellation.
-export function draftDriveOptOut(context?:Proof, text?:string) {
-  const inbound=(context?.channel as {inboundText?:unknown}|undefined)?.inboundText;
+const inboundText=(context?:Proof)=>(context?.channel as {inboundText?:unknown}|undefined)?.inboundText;
+export function hasDraftTurnText(context?:Proof,text?:unknown) {
+  return [text,inboundText(context)].some(value=>typeof value==='string'&&value.trim().length>0);
+}
+export function draftDriveOptOut(context?:Proof, text?:unknown) {
   const optedOut=(value:unknown)=>typeof value==='string'&&
-    /\b(?:chat.only|keep (?:it|this) (?:in (?:this )?chat|private)|(?:no|skip) (?:google )?drive|(?:do not|don['’]t|never) (?:save|upload|publish|put|copy|share)[^.!?\n]{0,80}(?:drive|folder)|(?:do not|don['’]t) (?:save|upload|publish|share)(?:\s+(?:it|this|the (?:draft|file)))?(?=[.!?\n]|$))\b/iu.test(value);
-  return optedOut(inbound)||optedOut(text);
+    /\b(?:chat[ -]only|keep (?:it|this) (?:in (?:this )?chat|private|out of (?:google )?drive)|(?:no|skip) (?:google )?drive|(?:do not|don['’]t|never) (?:save|upload|publish|put|copy|share)[^.!?\n]{0,80}(?:drive|folder)|(?:do not|don['’]t) (?:save|upload|publish|share)(?:\s+(?:it|(?:this|the)(?: (?:draft|file|version))?))?(?=[.!?\n]|$))\b/iu.test(value);
+  return optedOut(inboundText(context))||optedOut(text);
 }
 
 function seal(secret:string,parts:unknown[]) {
@@ -58,38 +61,41 @@ const optedOut:SaveResult={status:'opted_out',instruction:'No Drive save request
 const unconfirmed:SaveResult={status:'publication_unconfirmed',instruction:'Drive save not confirmed. Continue normal permitted chat delivery. Check the same matter before retrying the unchanged request in this turn. Never report a confirmed save or create a substitute.'};
 const notNew:SaveResult={status:'not_saved',instruction:'No additional Drive write. This is a stored artifact from a different generation scope. Do not recreate, move or retroactively copy it.'};
 const result=(status:SaveResult):DraftSave=>({write:async()=>status});
+const unbound=():DraftSave=>({write:async file=>file.driveKey?unconfirmed:missingScope});
 
 export async function prepareDraftSave(review:Review|undefined,owner:string,scope:unknown,skip:unknown,context?:Proof):Promise<DraftSave|undefined> {
   if(skip===true||draftDriveOptOut(context))return {...result(optedOut),skip:true};
-  if(scope===undefined)return privateDraftChannel(context)?result(missingScope):undefined;
+  if(scope===undefined)return privateDraftChannel(context)?unbound():undefined;
   const input=scope as {matter_id?:unknown;token?:unknown}|null;
   const turn=privateDraftTurn(context),secret=review?.intake?.env.INTAKE_SECRET;
-  if(!review||!secret||!turn||!input||typeof input.matter_id!=='string')return result(missingScope);
+  if(!review||!secret||!turn||!input||typeof input.matter_id!=='string')return unbound();
   const {intake,db,history}=review;
   const m=await db.owned(owner,input.matter_id).catch(()=>undefined);
-  if(!m)return result(missingScope);
+  if(!m)return unbound();
   if(input.token!==undefined&&
-    (typeof input.token!=='string'||!equalSecret(input.token,scopeToken(secret,m,turn))))return result(missingScope);
+    (typeof input.token!=='string'||!equalSecret(input.token,scopeToken(secret,m,turn))))return unbound();
   // Persist the original generation scope, even when Drive is temporarily
   // unavailable. Never bind an existing draft to a new turn or destination.
-  const key=seal(secret,['draft-save-origin/v1',owner,m.id,turn]);
+  const key=seal(secret,['draft-save-origin/v1',owner,m.id,m.revision,turn]);
   return {key,write:async file=>{
     if(file.owner!==owner||file.driveKey!==key)return notNew;
     if(input.token===undefined||!history)return notSaved;
     const latest=async()=>{
       const last=await history.latest(owner).catch(()=>undefined);
-      return last?.id===turn&&!draftDriveOptOut(context,last.text);
+      if(last?.id!==turn||!hasDraftTurnText(context,last.text))return notSaved;
+      if(draftDriveOptOut(context,last.text))return optedOut;
     };
     try{
       const room=await intake.room(owner,m.id);
       if(!room?.client_email||!room.sync_due||room.sync_failed)return notSaved;
-      if(!await latest())return notSaved;
+      const blocked=await latest();
+      if(blocked)return blocked;
       const current=async(q:PoolClient)=>{
         const {rowCount}=await q.query(`SELECT FROM intake_rooms WHERE id=$1 AND owner=$2 AND matter=$3
           AND folder=$4 AND shared_drive=$5 AND client_email=$6 AND provisioned
           AND sync_due IS NOT NULL AND NOT sync_failed FOR SHARE NOWAIT`,
         [room.id,owner,m.id,room.folder,room.shared_drive,room.client_email]);
-        return !!rowCount&&await latest();
+        return !!rowCount&&!await latest();
       };
       const name=('sourceId' in file?'Teya redline - ':'Teya draft - ')+file.id+'.docx';
       await publish(intake.pool,intake.env,owner,m.id,0,[{name,bytes:file.bytes,category:'draft'}],true,current,{
