@@ -7,6 +7,7 @@ import { Vault, type ReadBlock } from '../src/intake/storage.ts';
 import { hash } from '../src/intake/access.ts';
 import { PostgresStore } from '../src/store.ts';
 import { Workflow } from '../src/workflow.ts';
+import { GoogleRedline, type GooglePublishResult } from '../src/google-redline.ts';
 import { createApp } from '../src/server.ts';
 import { createDraftDocx } from '../src/draft-docx.ts';
 import { draftDriveOptOut } from '../src/review/draft-auto-save.ts';
@@ -29,7 +30,8 @@ test('new private drafts and revisions save exact bytes once, only to the confir
     keikiIdentity:identity,attachmentOrigins:['https://media.invalid']};
   const sourceBytes=(await createDraftDocx({title:'Agreement',blocks:[{kind:'paragraph',text:'Notice is sixty days.'}]})).bytes;
   let googleCalls=0;
-  const google={publish:async()=>{googleCalls++;return {status:'not_configured' as const};}} as NonNullable<Workflow['google']>;
+  const google=Object.create(GoogleRedline.prototype) as GoogleRedline;
+  t.mock.method(google,'publish',async():Promise<GooglePublishResult>=>{googleCalls++;return {status:'needs_inspection'};});
   const workflow=new Workflow(store,config,async()=>new Response(new Uint8Array(sourceBytes)),undefined,google);
   const phone='+15555550101',other='+15555550102';
   const owner=workflow.ownerForSender(phone);
@@ -134,7 +136,7 @@ test('new private drafts and revisions save exact bytes once, only to the confir
   assert.equal((await create('Payment is due on Monday.')).drive_save.status,'publication_unconfirmed');
 
   latest='revision';
-  assert.equal((await same()).drive_save.status,'not_saved');
+  assert.equal((await same()).drive_save.status,'publication_unconfirmed');
   drive_scope=await newScope();
   assert.equal((await same()).drive_save.status,'not_saved');
   lost=true;
