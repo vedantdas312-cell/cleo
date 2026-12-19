@@ -21,6 +21,7 @@ import { MatterCards } from './matter-cards.ts';
 import { Dispatch } from './dispatch.ts';
 import { matterDraft } from './matter-draft.ts';
 import { reviewEvidence } from './evidence.ts';
+import { confirmedDraftScope } from './draft-auto-save.ts';
 
 const field=(v:unknown)=>typeof v==='string'?v.trim():'';
 export class Review {
@@ -245,7 +246,11 @@ export class Review {
       }
       return db.setUpdates(owner,id,true,this.voice?i.voice_notes:false,this.call?i.call_once:false,i.quiet,m.revision,m.consent_epoch);
     }
-    if(action==='review_status')return {matter_id:id,...await this.status(owner,id),...this.handoff?{handoff:await this.handoff.view(owner,id)}:{}};
+    if(action==='review_status'){
+      const token=i.for_draft_save===true?await confirmedDraftScope(this,m,context):undefined;
+      return {matter_id:id,...await this.status(owner,id),...this.handoff?{handoff:await this.handoff.view(owner,id)}:{},
+        ...(i.for_draft_save===true?{drive_scope:{matter_id:id,...(token?{token}:{})}}:{})};
+    }
     const offset=Number.isSafeInteger(i.offset)&&Number(i.offset)>0?Math.min(Number(i.offset),1000000):0;
     if(action==='show_review_card'){
       if(!['lawyer','explain'].includes(field(i.topic)))throw new DocumentError('Choose a supported card.');

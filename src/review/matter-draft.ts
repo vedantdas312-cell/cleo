@@ -3,21 +3,17 @@ import { createHmac } from 'node:crypto';
 import { createDraftDocx, validateDraft } from '../draft-docx.ts';
 import { draftGaps, repairDraft, revisit } from '../draft-readiness.ts';
 import { publish } from '../intake/matter-files.ts';
+import { hash } from '../intake/access.ts';
 import type { Intake } from '../intake/index.ts';
 import { digest, type History } from '../handoff/history.ts';
 import type { Proof } from './approvals.ts';
 import type { Matter } from './ledger.ts';
-
-function turn(context?:Proof) {
-  const c=context?.channel as {channel?:string;isDirect?:boolean;messageId?:string}|undefined;
-  if(context?.preflight||context?.approval||c?.channel!=='imessage'||!c.isDirect||typeof c.messageId!=='string')return;
-  return c.messageId.trim()||undefined;
-}
+import {draftDriveOptOut,hasDraftTurnText,privateDraftTurn} from './draft-auto-save.ts';
 
 // Scope a recall to this client turn. Output-only corrections do not bump
 // the factual review revision, so include the append-only event count too.
 export async function draftToken(db:Pool|PoolClient,secret:string|undefined,m:Matter,context?:Proof) {
-  const message=turn(context);
+  const message=privateDraftTurn(context);
   if(!secret||!message||!m.sealed)return;
   const {rows:[state]}=await db.query(
     'SELECT revision,(SELECT count(*) FROM cr_events WHERE matter=$1) AS events FROM cr_matters WHERE id=$1 AND owner=$2 AND sealed',
@@ -51,8 +47,10 @@ async function sourcesCurrent(db:Pool|PoolClient,m:Matter,refs:unknown) {
 
 export async function matterDraft(intake:Intake,history:Pick<History,'latest'>|undefined,m:Matter,
   i:Record<string,unknown>,context?:Proof,write=publish) {
-  const message=turn(context),{pool,env}=intake;
+  const message=privateDraftTurn(context),{pool,env}=intake;
   const stale=()=>revisit('Recheck the current private turn, review completion, unshared client folder and source quotations with review_evidence (recall_context=true).');
+  const optedOut={status:'drive_destination_conflict',instruction:'No file published. This full review only delivers to the existing private Drive matter. Confirm how the client wants to proceed before publishing; do not send a chat attachment or switch destinations.'};
+  if(message&&(i.skip_drive===true||draftDriveOptOut(context)))return optedOut;
   if(!message||!history||!i.draft_token||!m.sealed)return stale();
   const current=async(db:Pool|PoolClient)=>i.draft_token===await draftToken(db,env.INTAKE_SECRET,m,context)
     && await sourcesCurrent(db,m,i.sources);
@@ -65,12 +63,24 @@ export async function matterDraft(intake:Intake,history:Pick<History,'latest'>|u
   // intake as complete even on new uploads; a draft request must not do that.
   const scan=await intake.refresh(m.owner,m.id);
   if(scan.added||scan.unsupported||!scan.files||!await current(pool))return stale();
-  const latest=async()=>await history.latest(m.owner).then(row=>row.id===message,()=>false);
-  if(!await latest())return stale();
-  const name='Requested draft v'+m.revision+' - '+digest(message).slice(0,16)+'.docx';
+  const latest=()=>history.latest(m.owner).catch(()=>undefined);
+  const last=await latest();
+  if(last?.id!==message||!hasDraftTurnText(context,last.text))return stale();
+  if(draftDriveOptOut(context,last.text))return optedOut;
+  const digestBytes=hash(bytes);
+  const legacy='Requested draft v'+m.revision+' - '+digest(message).slice(0,16)+'.docx';
+  // Keep the original Drive ID on retries of a pre-release matter draft. If
+  // this turn produces a revised document, allocate a new version instead.
+  const {rows:[prior]}=await pool.query(`SELECT o.sha256 FROM intake_outputs o JOIN intake_rooms r ON r.id=o.room
+    WHERE r.owner=$1 AND r.matter=$2 AND o.version=$3 AND o.name=$4`,[m.owner,m.id,m.revision,legacy]);
+  const name=prior?.sha256===digestBytes?legacy:
+    'Requested draft v'+m.revision+' - '+digest(message).slice(0,24)+'-'+digestBytes+'.docx';
   try {
     await write(pool,env,m.owner,m.id,m.revision,[{name,bytes,category:'draft'}],true,
-      async db=>await current(db)&&await latest());
+      async db=>{
+        const row=await latest();
+        return row?.id===message&&hasDraftTurnText(context,row.text)&&!draftDriveOptOut(context,row.text)&&await current(db);
+      });
   } catch {
     return {status:'publication_unconfirmed',instruction:'Do not announce delivery or send an attachment. Check 03 Drafts & Revisions before retrying the same request.',name};
   }

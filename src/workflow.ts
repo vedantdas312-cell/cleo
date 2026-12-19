@@ -31,7 +31,7 @@ export function attachmentFilename(file: ToolAttachment) {
   throw new DocumentError('The attachment format could not be identified. Supported files: DOCX, DOC, PDF, HTML, HTM, PPTX, PPT, TXT and MD.');
 }
 export type ToolRequest = {
-  input: { delivery?:'web'|'vault';draft_id?:string;output_id?: string; session_id?: string; attachment_id?: string; source_id?: string; source_sha256?: string; offset?: number; changes?: Replacement[]; query?: string; skill_id?: string; draft?: unknown; events?: ContextEvent[]; before?: number; document_id?: string; request_id?: string;revision_id?:string;paragraph_id?:string;original?:string;replacement?:string };
+  input: { drive_scope?:unknown;skip_drive?:boolean;delivery?:'web'|'vault';draft_id?:string;output_id?: string; session_id?: string; attachment_id?: string; source_id?: string; source_sha256?: string; offset?: number; changes?: Replacement[]; query?: string; skill_id?: string; draft?: unknown; events?: ContextEvent[]; before?: number; document_id?: string; request_id?: string;revision_id?:string;paragraph_id?:string;original?:string;replacement?:string };
   context: { preflight?:boolean; heldBack?:boolean; silent?:boolean; approval?:{actionId?:string;decidedVia?:string}; phone?: string; agentId?: string; channel?: string | { channel?: string; channelId?: string; isDirect?: boolean; provider?: string; teamId?: string; gateway?: string; userId?: string; messageId?: string; inboundText?: string }; internal?: boolean; attachments?: Record<string, ToolAttachment> };
 };
 export type Config = { webhookKey: string; downloadSecret: string; publicUrl: string; keikiIdentity?: KeikiIdentity; attachmentOrigins: string[]; localOnly?: boolean; desktopToken?: string; desktopSender?: string };
@@ -137,7 +137,7 @@ export class Workflow {
     }
     return { source_id: id, source_sha256: inspected.sourceSha256, coverage: inspected.coverage, paragraphs, total_paragraphs: inspected.paragraphs.length, next_offset: cursor < inspected.paragraphs.length ? cursor : null };
   }
-  async revise(request: ToolRequest) {
+  async revise(request: ToolRequest, drive?:import('./review/draft-auto-save.ts').DraftSave) {
     const owner = this.owner(request), input = request.input;
     if (!input || typeof input.source_id !== 'string') throw new DocumentError('Provide the source_id returned by read_contract.');
     const source = await this.store.getSource(input.source_id ?? '', owner);
@@ -149,20 +149,23 @@ export class Workflow {
     if (!output) {
       const result = await redlineDocx(source.bytes, plan);
       const previewBytes = await createReviewPdf(result.bytes);
-      await this.store.saveOutput({ id, owner, sourceId: source.id, filename: source.metadata?.converted ? 'Cleo-converted-redline.docx' : 'Cleo-redlined.docx', bytes: result.bytes, plan, outputSha256: result.outputSha256, previewBytes, previewSha256: sha256(previewBytes) });
+      await this.store.saveOutput({ id, owner, sourceId: source.id, filename: source.metadata?.converted ? 'Cleo-converted-redline.docx' : 'Cleo-redlined.docx', bytes: result.bytes, plan, outputSha256: result.outputSha256, previewBytes, previewSha256: sha256(previewBytes),driveKey:drive?.key });
       output = await this.store.getOutput(id, owner);
     }
     if (!output || sha256(output.bytes) !== output.outputSha256) throw new Error('Output persistence verification failed.');
     if (!output.previewBytes || sha256(output.previewBytes) !== output.previewSha256) throw new Error('Preview persistence verification failed.');
     this.matter?.register(owner, source.id, source.filename);
-    let google_doc: Record<string, unknown> = { status: 'not_configured' };
-    if (this.google) {
+    const driveSave=drive&&await drive.write(output);
+    const preflight=request.context?.preflight===true;
+    let google_doc: Record<string, unknown> = this.google&&preflight
+      ?{status:'not_published',reason:'preflight'}:{status:'not_configured'};
+    if (this.google&&!preflight&&!drive?.skip&&driveSave?.status!=='opted_out') {
       try { google_doc = await this.google.publish(owner, source.id, id, source.bytes, plan); }
       catch { google_doc = { status: 'unavailable' }; }
     }
     const expires = Math.floor(Date.now() / 1000) + 900;
     const signature = this.sign(id, owner, expires);
-    return { output_id: output.id, google_doc, status: 'verified_tracked_changes', verification_scope:'accepted_and_rejected_text_integrity', visual_review:'not_performed', professional_quality:'not_verified', import: source.metadata ?? { format: 'docx', converted: false }, filename: output.filename, output_sha256: output.outputSha256, change_count: output.plan.changes.length, comment_count: output.plan.changes.length,
+    return { output_id: output.id, google_doc, ...(driveSave?{drive_save:driveSave}:{}), status: 'verified_tracked_changes', verification_scope:'accepted_and_rejected_text_integrity', visual_review:'not_performed', professional_quality:'not_verified', import: source.metadata ?? { format: 'docx', converted: false }, filename: output.filename, output_sha256: output.outputSha256, change_count: output.plan.changes.length, comment_count: output.plan.changes.length,
       download_url: `${this.config.publicUrl.replace(/\/$/, '')}/files/${id}?owner=${owner}&expires=${expires}&signature=${signature}`,
       preview_filename: 'Cleo-redline-review.pdf', preview_sha256: output.previewSha256,
       preview_download_url: `${this.config.publicUrl.replace(/\/$/, '')}/previews/${id}?owner=${owner}&expires=${expires}&signature=${this.sign('preview:' + id, owner, expires)}`,
@@ -207,18 +210,19 @@ export class Workflow {
     return { ...await this.matter.recall(owner,source.id,input.query,input.before), sync_status };
   }
   sign(id: string, owner: string, expires: number) { return createHmac('sha256', this.config.downloadSecret).update(JSON.stringify([id, owner, expires])).digest('hex'); }
-  async draft(request: ToolRequest) {
+  async draft(request: ToolRequest, drive?:import('./review/draft-auto-save.ts').DraftSave) {
     const owner = this.owner(request), input = validateDraft(request.input?.draft);
     const id = sha256(JSON.stringify(['draft-v1', input]));
     let output = await this.store.getDraft(id, owner);
     if (!output) {
       const result = await createDraftDocx(input);
-      await this.store.saveDraft({ id, owner, input, bytes: result.bytes, filename: 'Cleo-draft.docx', outputSha256: result.outputSha256 });
+      await this.store.saveDraft({ id, owner, input, bytes: result.bytes, filename: 'Cleo-draft.docx', outputSha256: result.outputSha256,driveKey:drive?.key });
       output = await this.store.getDraft(id, owner);
     }
     if (!output || sha256(output.bytes) !== output.outputSha256) throw new Error('Draft persistence verification failed.');
+    const driveSave=drive&&await drive.write(output);
     const expires = Math.floor(Date.now() / 1000) + 900;
-    return { status: 'generated_draft', draft_id:id,download_expires_in_seconds:900, filename: output.filename, output_sha256: output.outputSha256,
+    return { status: 'generated_draft', ...(driveSave?{drive_save:driveSave}:{}), draft_id:id,download_expires_in_seconds:900, filename: output.filename, output_sha256: output.outputSha256,
       download_url: `${this.config.publicUrl.replace(/\/$/, '')}/drafts/${id}?owner=${owner}&expires=${expires}&signature=${this.sign('draft:' + id, owner, expires)}`,
       checks: { text_roundtrip: true, persisted_checksum: true, legal_accuracy: 'not_verified', visual_layout: 'not_reviewed' },
       delivery_status: 'not_sent', instruction: 'Return download_url as the exact temporary download link for this new draft to the requesting conversation; it expires in 15 minutes. If the user requests an attachment, use Keiki download_url then send_file to attach these original bytes. Confirm an attachment only after send_file succeeds. This is a draft for review, not a redline, signed document or legal clearance. Keep draft_id available for follow-up in this conversation.' };
