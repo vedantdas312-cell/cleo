@@ -90,7 +90,7 @@ test('Drive context is available before a report, without restarting analysis fo
   const recent=await review.tool('owner','review_evidence',recall) as any;
   assert.equal(recent.next_preference_offset,8);
   assert.ok(recent.output_preferences.every((r:any)=>r.output_scope==='draft'));
-  const page={...recall,preference_offset:recent.next_preference_offset};
+  const page={...recall,preference_offset:recent.next_preference_offset,context_snapshot:recent.context_snapshot};
   await assert.rejects(review.tool('other','review_evidence',page));
   const earlier=await review.tool('owner','review_evidence',page) as any;
   assert.equal(earlier.next_preference_offset,null);
@@ -169,7 +169,8 @@ test('a pre-report correction includes unqueued historical answers before and af
     review:unexpected,analyze:unexpected,extract:unexpected,notify:unexpected,verify:unexpected});
   const {rows:[latest]}=await pool.query("SELECT * FROM cr_jobs WHERE ref='client/2'");
   await runner.prepare(latest,m);
-  const report=await runner.prepare({...latest,kind:'report',ref:'preliminary'},m);
+  await assert.rejects(runner.prepare({...latest,kind:'report',ref:'preliminary'},m),/revision changed/);
+  const report=await runner.prepare({...latest,revision:m.revision,kind:'report',ref:'preliminary'},m);
   await db.tx(q=>report(q,m));
   await runner.prepare(latest,m);
   const texts=(s:string)=>s.split('\n').map(line=>JSON.parse(line).text);

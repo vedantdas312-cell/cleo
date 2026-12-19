@@ -1,7 +1,7 @@
 import type { Pool } from 'pg';
 import type { Finding } from '../investigation/index.ts';
 import type { Matter } from '../review/ledger.ts';
-import { synthesize, type Issue } from './synthesis.ts';
+import { synthesize, type Issue, type SynthesisCheckpoint } from './synthesis.ts';
 import { BriefDocument } from './word.ts';
 
 type Source = {id:string; path:string; kind:string; page:number; digest:string; content:string};
@@ -47,7 +47,7 @@ async function loadRegister(pool:Pool,m:Matter){
   return {issues,changes,previous:prior.revision};
 }
 
-export async function prepareBrief(pool:Pool,matter:Matter,env:NodeJS.ProcessEnv,fetchImpl:typeof fetch=fetch){
+export async function prepareBrief(pool:Pool,matter:Matter,env:NodeJS.ProcessEnv,fetchImpl:typeof fetch=fetch,checkpoint?:SynthesisCheckpoint){
   const snapshot=async()=>{
     const {rows:[m]}=await pool.query<Matter & {changed:Date}>(`SELECT id,owner,revision,objective,answers,changed FROM cr_matters
       WHERE id=$1 AND owner=$2 AND revision=$3 AND sealed`,[matter.id,matter.owner,matter.revision]);
@@ -62,7 +62,7 @@ export async function prepareBrief(pool:Pool,matter:Matter,env:NodeJS.ProcessEnv
   const gaps=units.filter(u=>u.gap!==null);
   const supported=issues.filter(f=>f.citations.length);
   const coverage=`${units.length-gaps.length} of ${units.length} source units reviewed without a recorded gap. ${supported.length} of ${issues.length} findings passed verification and exact quote checks.`;
-  const {scope,items}=await synthesize(m,issues,env,fetchImpl);
+  const {scope,items}=await synthesize(m,issues,env,fetchImpl,checkpoint);
   const stamp=`v${m.revision} • ${m.changed.toISOString().slice(0,10)}`;
   const review=new BriefDocument('Founder review',stamp);
   const lawyer=new BriefDocument('Counsel review memorandum',stamp);

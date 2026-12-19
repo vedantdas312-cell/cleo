@@ -29,10 +29,11 @@ test('conditional ownership is computed from quoted figures and independently re
   }];
   const decision = { citations: [{ ...sources[0], verdict: 'accurate' }], agreement: 'supported',
     assumptions: 'explicit', arithmetic: 'correct', concern: null, question: null };
+  const covered=[page.id];
   const answers = [
-    { findings: [candidate] }, { observations, gaps: [] }, decision,
-    { observations: [{ ...observations[0], calculations: [] }], gaps: [] }, decision,
-    { observations, gaps: [] }, { ...decision, arithmetic: 'none' },
+    { findings: [candidate],covered }, { observations, gaps: [],covered }, decision,
+    { observations: [{ ...observations[0], calculations: [] }], gaps: [],covered }, decision,
+    { observations, gaps: [],covered }, { ...decision, arithmetic: 'none' },
   ];
   const investigator = new Investigator({KEIKI_WORKER_KEY:'synthetic',KEIKI_REVIEW_AGENT:'review'},async()=>Response.json({
     choices:[{finish_reason:'stop',message:{role:'assistant',content:JSON.stringify(answers.shift())}}],
