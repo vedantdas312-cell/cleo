@@ -88,8 +88,14 @@ test('new private drafts and revisions save exact bytes once, only to the confir
   const noToken=(await post('review_status',{matter_id:id,for_draft_save:true},{preflight:true})).drive_scope;
   assert.equal(noToken.token,undefined);
   const standalone=await create('No connected matter applies.');
-  assert.equal(standalone.drive_save,undefined);
+  assert.equal(standalone.drive_save.status,'not_saved');
+  assert.match(standalone.drive_save.instruction,/Do not regenerate, bind or upload/);
+  assert.equal((await store.getDraft(standalone.draft_id,owner))?.driveKey,null);
   assert.equal((await create('No connected matter applies.',{drive_scope})).drive_save.status,'not_saved');
+  const omitted=await create('Matter work whose worker omitted Drive scope.');
+  assert.equal(omitted.drive_save.status,'not_saved');
+  assert.match(omitted.drive_save.instruction,/report that it was not saved/);
+  assert.equal((await create('Matter work whose worker omitted Drive scope.',{drive_scope})).drive_save.status,'not_saved');
   for(const bad of [{from:other},{direct:false}]){
     const denied=await create('This is somebody else’s content.',{drive_scope},bad);
     assert.equal(denied.code,bad.direct===false?422:200);
@@ -141,24 +147,40 @@ test('new private drafts and revisions save exact bytes once, only to the confir
   drive_scope=await newScope();
   assert.equal(drive_scope.token,undefined);
   const missing=()=>create('Payment is due on Wednesday.',{drive_scope});
-  assert.equal((await missing()).drive_save.status,'not_saved');
+  const pending=await missing();
+  assert.equal(pending.drive_save.status,'not_saved');
+  const pendingBytes=(await workflow.download(new URL(pending.download_url))).bytes;
   assert.equal(allocate.mock.callCount(),2);
   await pool.query('UPDATE intake_rooms SET sync_due=now() WHERE id=$1',[room]);
   drive_scope=await newScope();
+  const recovered=await missing();
+  assert.equal(recovered.drive_save.status,'saved_to_drive');
+  assert.equal(recovered.draft_id,pending.draft_id);
+  assert.deepEqual([...files.values()].at(-1),pendingBytes);
   assert.equal((await missing()).drive_save.status,'saved_to_drive');
+  assert.equal(allocate.mock.callCount(),3);
 
   latest='redline';
   drive_scope=await newScope();
   const read=await post('read_contract',{attachment_id:'a1'});
   const paragraph=read.paragraphs.find((p:{text:string})=>p.text==='Notice is sixty days.');
   assert.ok(paragraph);
+  const unboundRedline={source_id:read.source_id,source_sha256:read.source_sha256,
+    changes:[{paragraphId:paragraph.id,original:'sixty days',replacement:'forty days',reason:'The client chose forty days.'}]};
+  const omittedRedline=await post('redline_contract',unboundRedline);
+  assert.equal(omittedRedline.drive_save?.status,'not_saved');
+  assert.equal((await post('redline_contract',{...unboundRedline,drive_scope})).drive_save.status,'not_saved');
   const redline=await post('redline_contract',{drive_scope,source_id:read.source_id,source_sha256:read.source_sha256,
     changes:[{paragraphId:paragraph.id,original:'sixty days',replacement:'thirty days',reason:'The client chose thirty days.'}]});
   assert.equal(redline.drive_save?.status,'saved_to_drive');
   assert.match(redline.instruction,/Return BOTH files to this same conversation/);
   assert.deepEqual([...files.values()].at(-1),(await workflow.download(new URL(redline.download_url))).bytes);
   assert.ok(redline.preview_download_url);
+  const again=await post('redline_contract',{drive_scope,source_id:read.source_id,source_sha256:read.source_sha256,
+    changes:[{paragraphId:paragraph.id,original:'sixty days',replacement:'twenty days',reason:'The client chose twenty days.'}]});
+  assert.equal(again.drive_save?.status,'saved_to_drive');
+  assert.notEqual(again.output_id,redline.output_id);
   const published=await pool.query('SELECT drive_id FROM intake_outputs WHERE published AND room=$1',[room]);
-  assert.equal(published.rowCount,4);
+  assert.equal(published.rowCount,5);
   assert.equal(share.mock.callCount(),0);
 });

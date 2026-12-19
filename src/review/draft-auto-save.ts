@@ -11,12 +11,17 @@ type Artifact = Draft | Output;
 type SaveResult = {status:'saved_to_drive'|'not_saved'|'publication_unconfirmed'|'opted_out'; instruction:string};
 export type DraftSave = {key?:string; skip?:true; write:(file:Artifact)=>Promise<SaveResult>};
 
-export function privateDraftTurn(context?:Proof) {
+function privateDraftChannel(context?:Proof) {
   const c=context?.channel as {channel?:string;isDirect?:boolean;messageId?:unknown}|undefined;
   const lifecycle=context as (Proof&{heldBack?:boolean;silent?:boolean;internal?:boolean})|undefined;
   if(context?.preflight||context?.approval!==undefined||lifecycle?.heldBack||lifecycle?.silent||lifecycle?.internal||
-    c?.channel!=='imessage'||c.isDirect!==true||
-    typeof c.messageId!=='string'||c.messageId.length>512)return;
+    c?.channel!=='imessage'||c.isDirect!==true)return;
+  return c;
+}
+
+export function privateDraftTurn(context?:Proof) {
+  const c=privateDraftChannel(context);
+  if(typeof c?.messageId!=='string'||c.messageId.length>512)return;
   return c.messageId.trim()||undefined;
 }
 
@@ -48,6 +53,7 @@ export async function confirmedDraftScope(review:Review,m:Matter,context?:Proof)
 }
 
 const notSaved:SaveResult={status:'not_saved',instruction:'Not saved to Drive. Continue normal permitted chat delivery. For the same drafting turn, verify the confirmed matter and refresh its Drive scope before retrying the unchanged generation request. Do not regenerate or upload an older file.'};
+const missingScope:SaveResult={status:'not_saved',instruction:'No verified matter was bound when this file was generated. Continue normal permitted chat delivery. If this is matter work, report that it was not saved and resolve the intended matter before the next new revision. Do not regenerate, bind or upload this unscoped artifact on retry.'};
 const optedOut:SaveResult={status:'opted_out',instruction:'No Drive save requested for this file. Continue normal permitted chat delivery.'};
 const unconfirmed:SaveResult={status:'publication_unconfirmed',instruction:'Drive save not confirmed. Continue normal permitted chat delivery. Check the same matter before retrying the unchanged request in this turn. Never report a confirmed save or create a substitute.'};
 const notNew:SaveResult={status:'not_saved',instruction:'No additional Drive write. This is a stored artifact from a different generation scope. Do not recreate, move or retroactively copy it.'};
@@ -55,19 +61,21 @@ const result=(status:SaveResult):DraftSave=>({write:async()=>status});
 
 export async function prepareDraftSave(review:Review|undefined,owner:string,scope:unknown,skip:unknown,context?:Proof):Promise<DraftSave|undefined> {
   if(skip===true||draftDriveOptOut(context))return {...result(optedOut),skip:true};
-  if(scope===undefined)return;
+  if(scope===undefined)return privateDraftChannel(context)?result(missingScope):undefined;
   const input=scope as {matter_id?:unknown;token?:unknown}|null;
   const turn=privateDraftTurn(context),secret=review?.intake?.env.INTAKE_SECRET;
-  if(!review||!secret||!turn||!input||typeof input.matter_id!=='string')return result(notSaved);
+  if(!review||!secret||!turn||!input||typeof input.matter_id!=='string')return result(missingScope);
   const {intake,db,history}=review;
   const m=await db.owned(owner,input.matter_id).catch(()=>undefined);
-  if(!m)return result(notSaved);
+  if(!m)return result(missingScope);
+  if(input.token!==undefined&&
+    (typeof input.token!=='string'||!equalSecret(input.token,scopeToken(secret,m,turn))))return result(missingScope);
   // Persist the original generation scope, even when Drive is temporarily
   // unavailable. Never bind an existing draft to a new turn or destination.
   const key=seal(secret,['draft-save-origin/v1',owner,m.id,turn]);
   return {key,write:async file=>{
     if(file.owner!==owner||file.driveKey!==key)return notNew;
-    if(typeof input.token!=='string'||!equalSecret(input.token,scopeToken(secret,m,turn))||!history)return notSaved;
+    if(input.token===undefined||!history)return notSaved;
     const latest=async()=>{
       const last=await history.latest(owner).catch(()=>undefined);
       return last?.id===turn&&!draftDriveOptOut(context,last.text);
