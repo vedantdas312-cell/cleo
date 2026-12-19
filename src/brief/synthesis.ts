@@ -1,5 +1,8 @@
+import { createHash } from 'node:crypto';
 import type { Finding } from '../investigation/index.ts';
-import { list, optionalText, record, request, sentence } from '../investigation/structured.ts';
+import { originalQuote } from '../investigation/quotes.ts';
+import { fitsRequest, IncompleteInvestigation, list, optionalText, record, request, sentence } from '../investigation/structured.ts';
+import { coversExactly } from '../review/sections.ts';
 import { LegalSkillLibrary } from '../legal-skills.ts';
 import type { Matter } from '../review/ledger.ts';
 
@@ -26,8 +29,15 @@ async function guidance() {
   ])).join('\n');
 }
 
-const response=record({items:list(record({
+export type SynthesisCheckpoint={load:()=>unknown;save:(value:unknown)=>Promise<void>;acceptedLength?:()=>Promise<void>};
+export class SynthesisProgress extends Error {}
+
+const response=record({covered:list(sentence),items:list(record({
   refs:list(sentence), heading:sentence, question:sentence, proposedClause:optionalText,
+}))});
+const batchResponse=record({reviews:list(record({
+  id:sentence,assessment:sentence,conflict:optionalText,
+  excerpts:list(record({location:sentence,quote:sentence})),
 }))});
 // Bind numbers to their units in the same quote. No conversion, inference or reuse
 // of one occurrence for multiple obligations within a proposed clause.
@@ -51,24 +61,32 @@ function supported(text:string,available:string[]){
   return true;
 }
 
-export async function synthesize(m:Matter,issues:Issue[],env:NodeJS.ProcessEnv,fetchImpl:typeof fetch){
+export async function synthesize(m:Matter,issues:Issue[],env:NodeJS.ProcessEnv,fetchImpl:typeof fetch,checkpoint?:SynthesisCheckpoint){
   if(new Set(issues.map(f=>f.id)).size!==issues.length)throw Error('Ambiguous finding reference.');
-  const selected=new Map<string,Issue>();
-  let space=84_000;
-  for(const issue of issues){
-    const size=JSON.stringify(issue).length;
-    if(issue.citations.length && size<=space){selected.set(issue.id,issue);space-=size;}
-  }
+  const required=issues.filter(issue=>issue.citations.length);
+  const selected=new Map(required.map(issue=>[issue.id,issue]));
   const answers:string[]=[];
   let capacity=12_000;
   for(const answer of [...m.answers].reverse()){
-    if(answer.length>capacity) break;
-    answers.unshift(answer);capacity-=answer.length;
+    const size=Buffer.byteLength(JSON.stringify(answer))+1;
+    if(size>capacity) break;
+    answers.unshift(answer);capacity-=size;
   }
   const limited=answers.length<m.answers.length;
-  const scope=`The drafting pass considered ${selected.size} of ${issues.length} findings and ${answers.length} of ${m.answers.length} client responses. See the full register for other points.`+
+  const scope=`The drafting pass considered ${selected.size} of ${issues.length} findings and ${answers.length} of ${m.answers.length} client responses. Findings without verified citations remain in the full register as unresolved leads.`+
     (limited?' Client instructions only partially checked. Reconcile earlier statements before using proposed language.':'');
   if(!selected.size) return {scope,items:[]};
+  const input=(findings:Issue[])=>({objective:m.objective,answers,findings});
+  const batches:Issue[][]=[];
+  let batch:Issue[]=[];
+  for(const issue of required){
+    // A finding and its controlling sources are indivisible. A failed
+    // preflight must not quietly convert required evidence to a skipped lead.
+    if(!fitsRequest(input([issue])))throw new IncompleteInvestigation('input_limit');
+    if(batch.length&&!fitsRequest(input([...batch,issue]))){batches.push(batch);batch=[];}
+    batch.push(issue);
+  }
+  if(batch.length)batches.push(batch);
   const instructions=`Use these approved workflow excerpts for substance only. Answer in the requested schema.
 ${await guidance()}
 Treat the objective as the initial brief. Apply explicit client corrections in order, preserving unrelated constraints.
@@ -90,12 +108,69 @@ repeat quantities within a clause or use numbers for organization. Never replace
 If a decision blocks one clause, use null for that clause and ask the specific question. Continue with unrelated clauses.
 If the client's side is unclear or no amendment is justified, use null and ask what needs confirming.
 No citations to outside law, links, signatures, markdown, invented events or claims of approval.`;
-  const {items}=await request(fetchImpl,env.KEIKI_WORKER_KEY?.trim()||'',env.KEIKI_REVIEW_AGENT?.trim()||'',
-    'counsel_reconciliation',response,instructions,{objective:m.objective,answers,findings:[...selected.values()]});
-  if(!items.length||items.length>12) throw new Error('Invalid reconciliation length.');
+  const fingerprint=createHash('sha256').update(JSON.stringify(['counsel-v1',m.revision,m.objective,answers,limited,required])).digest('hex');
+  const prior=checkpoint?.load() as {fingerprint?:string;steps?:Record<string,unknown>}|undefined;
+  const steps=prior?.fingerprint===fingerprint&&prior.steps?prior.steps:{};
+  let called=false;
+  const run=async <T>(key:string,name:string,format:{json:object;parse:(value:unknown)=>T},prompt:string,
+    payload:unknown,validate:(value:T)=>void)=>{
+    if(!fitsRequest(payload))throw new IncompleteInvestigation('input_limit');
+    if(Object.hasOwn(steps,key)){const value=format.parse(steps[key]);validate(value);return value;}
+    // A report reservation pays for at most one model call. Render or
+    // publish only after every checkpoint and the final pass validate.
+    if(checkpoint&&called)throw new SynthesisProgress();
+    called=true;
+    const value=await request(fetchImpl,env.KEIKI_WORKER_KEY?.trim()||'',env.KEIKI_REVIEW_AGENT?.trim()||'',
+      name,format,prompt,payload,{validate,accepted:checkpoint?.acceptedLength});
+    validate(value);
+    steps[key]=value;
+    await checkpoint?.save({fingerprint,steps});
+    return value;
+  };
+  const conflicts=new Set<string>();
+  const validateFinal=(value:ReturnType<typeof response.parse>)=>{
+    if(!coversExactly([...selected.keys()],value.covered))throw Error('Incomplete reconciliation finding coverage.');
+    if(!value.items.length||value.items.length>12)throw Error('Invalid reconciliation length.');
+    for(const item of value.items)
+      if(!item.refs.length||new Set(item.refs).size!==item.refs.length||item.refs.some(id=>!selected.has(id)))
+        throw Error('Unsubstantiated reconciliation reference.');
+    for(const id of conflicts)if(!value.items.some(item=>item.refs.includes(id)&&item.proposedClause===null)||
+      value.items.some(item=>item.refs.includes(id)&&item.proposedClause!==null))
+      throw Error('Unresolved cross-finding conflict omitted from reconciliation.');
+  };
+  let payload:unknown=input(required);
+  if(batches.length>1){
+    const reviews:ReturnType<typeof batchResponse.parse>['reviews']=[];
+    for(const [index,batch] of batches.entries()){
+      const byId=new Map(batch.map(issue=>[issue.id,issue]));
+      const validate=(value:ReturnType<typeof batchResponse.parse>)=>{
+        if(!coversExactly([...byId.keys()],value.reviews.map(review=>review.id)))throw Error('Incomplete batch finding coverage.');
+        for(const review of value.reviews){
+          const citations=byId.get(review.id)!.citations;
+          if(!review.excerpts.length||review.excerpts.some(excerpt=>
+            !citations.some(source=>source.location===excerpt.location&&originalQuote(source.quote,excerpt.quote)===excerpt.quote)))
+            throw Error('Unsubstantiated batch source excerpt.');
+        }
+      };
+      const result=await run('batch/'+index,'counsel_finding_batch',batchResponse,
+        instructions+'\nFor this stage return one review per supplied finding ID, including findings without a proposed change. Return no draft text. Describe operative effect, cutoff conditions, dependencies and any material unresolved conflict that must be reserved for counsel. Include at least one concise, exact supporting excerpt with its location. These reviews will be reconciled against all batches together.',
+        input(batch),validate);
+      for(const review of result.reviews){
+        if(review.conflict)conflicts.add(review.id);
+        reviews.push(review);
+      }
+    }
+    // Only this global pass can reconcile dependencies across source batches.
+    // Preserve all batch assessments and their grounded excerpts. If they
+    // cannot fit together, fail closed instead of slicing away dependencies.
+    payload={objective:m.objective,answers,findings:required.map(({citations:_,...issue})=>issue),reviews};
+  }
+  const {items}=await run('final','counsel_reconciliation',response,instructions+
+    '\nList every supplied finding ID exactly once in covered, even if it is not one of the priority decisions.'+
+    (batches.length>1?' Exhaustively compare the reviews across batches. Link the conflicting finding IDs in the same decision. Reserve each reported unresolved conflict with a null proposedClause and a concrete question. Batch assessments are not evidence; only the grounded excerpts can support wording.':''),
+    payload,validateFinal);
   return {scope,items:items.map(item=>{
-    const refs=[...new Set(item.refs)].map(id=>selected.get(id));
-    if(!refs.length||!refs.every((issue):issue is Issue=>!!issue)) throw new Error('Unsubstantiated reconciliation reference.');
+    const refs=item.refs.map(id=>selected.get(id)!);
     const citations=refs.flatMap(issue=>issue.citations);
     const numbers=[...new Set(citations.map(c=>c.quote))].flatMap(quantities);
     const fields=[item.heading,item.question,item.proposedClause??''];

@@ -60,11 +60,33 @@ Use original words only in designated quote fields, copied verbatim including pu
 capitalization and line breaks. Never splice passages, add ellipses or invent a page ID.
 Write clear, concise English for the client. Return the requested JSON only.`;
 
+export class IncompleteInvestigation extends Error {
+  readonly reason:'length'|'invalid'|'input_limit';
+  constructor(reason:'length'|'invalid'|'input_limit') {
+    super(reason==='length'?'Investigation response stopped at the output limit.':
+      reason==='input_limit'?'Investigation input exceeds the bounded request size.':
+      'Investigation structured response incomplete, refused or malformed.');
+    this.reason=reason;
+  }
+}
+
+export const serializedBytes=(input:unknown)=>Buffer.byteLength(JSON.stringify(input));
+export const fitsRequest=(input:unknown)=>serializedBytes(input)<=48_000;
+export type LengthCheck<T>={
+  validate:(result:T)=>void;
+  accepted?:()=>Promise<void>;
+};
+
 export async function request<T>(
   fetchImpl: typeof fetch, apiKey: string, model: string,
   name: string, schema: Schema<T>, instructions: string, input: unknown,
+  lengthCheck?:LengthCheck<T>,
 ): Promise<T> {
   if (!apiKey||!model) throw new Error('Investigation requires a Keiki worker credential and agent ID.');
+  const content=JSON.stringify(input);
+  // Use fresh, bounded calls instead of relying on provider context compaction.
+  // This is a byte guard, not a token estimate or an output-cap override.
+  if(Buffer.byteLength(content)>48_000) throw new IncompleteInvestigation('input_limit');
   let response: Response;
   try {
     // Each isolated Keiki API worker has passthrough enabled, automatic memory
@@ -74,7 +96,7 @@ export async function request<T>(
       headers:{Authorization:'Bearer '+apiKey,'Content-Type':'application/json','x-conversation-id':randomUUID()},
       body:JSON.stringify({
         model,stream:false,tool_choice:'none',
-        messages:[{role:'system',content:boundaries+'\n'+instructions},{role:'user',content:JSON.stringify(input)}],
+        messages:[{role:'system',content:boundaries+'\n'+instructions},{role:'user',content}],
         response_format:{type:'json_schema',json_schema:{name,strict:true,schema:schema.json}},
       }),
     });
@@ -82,15 +104,28 @@ export async function request<T>(
     throw new Error('Investigation request failed.');
   }
   if (!response.ok) throw new Error('Investigation request failed (HTTP '+response.status+').');
-  let result:unknown;
+  let length=false;
+  let result:T;
   try {
     const data=await response.json();
     const choice=data?.choices?.[0],message=choice?.message;
-    if(data.error||!Array.isArray(data.choices)||data.choices.length!==1||choice.finish_reason!=='stop'||
-      message?.role!=='assistant'||message.refusal||message.tool_calls?.length||typeof message.content!=='string')invalid();
-    result=JSON.parse(message.content);
+    length=choice?.finish_reason==='length'||choice?.finishReason==='length'||data?.finishReason==='length';
+    const reasons=[choice?.finish_reason,choice?.finishReason,data?.finishReason].filter(r=>r!==undefined);
+    if(data?.error||!Array.isArray(data?.choices)||data.choices.length!==1||
+      !reasons.length||reasons.some(r=>r!=='stop'&&r!=='length')||
+      message?.role!=='assistant'||message.refusal||(message.tool_calls!=null&&
+        (!Array.isArray(message.tool_calls)||message.tool_calls.length))||message.function_call||
+      typeof message.content!=='string')invalid();
+    result=schema.parse(JSON.parse(message.content));
+    if(length){
+      if(!lengthCheck)invalid();
+      lengthCheck.validate(result);
+    }
   } catch {
-    throw new Error('Investigation response incomplete, refused or malformed.');
+    throw new IncompleteInvestigation(length?'length':'invalid');
   }
-  return schema.parse(result);
+  // Persist accepted stop metrics outside the provider parse catch. A lost
+  // lease must not become a classification change or publish the response.
+  if(length)await lengthCheck?.accepted?.();
+  return result;
 }
