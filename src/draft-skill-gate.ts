@@ -82,9 +82,12 @@ export class DraftSkillGate {
     try {
       const result = await load();
       // Issue only after the verified library has loaded the actual reference bytes.
-      if (result.id !== skillId || !result.references[0]?.content.trim()) {
+      if (result.id !== skillId || !Array.isArray(result.references) || !result.references.length ||
+          !result.references.every(ref => typeof ref?.content === 'string' && ref.content.trim())) {
         throw new Error('Missing verified reference content.');
       }
+      // Preserve read-only catalog access, but never mint a cross-turn receipt.
+      if (!caller.messageId?.trim()) return result;
       const expires = this.clock() + ttlMs;
       const receipt = `v1.${expires}.${this.digest(caller, skillId, expires).toString('hex')}`;
       audit('retrieved', { skill_id: skillId });
@@ -103,9 +106,14 @@ export class DraftSkillGate {
       audit('blocked', { reason: 'unsupported_type' });
       return draftSkillRoute(type);
     }
+    if (!caller.messageId?.trim()) {
+      audit('blocked', { draft_type: type, reason: 'missing_message_id' });
+      return { status: 'draft_turn_required', instruction: 'No verified message ID. Stop drafting and retry only from a new inbound message with turn context.' };
+    }
     const normalized = title.normalize('NFKC').toLowerCase().replace(/\p{Cf}/gu, '').replace(/[^a-z0-9]+/g, ' ');
     const hints = types.filter(candidate => titleHints[candidate].test(normalized));
-    if (hints.length !== 1 || hints[0] !== type) {
+    // The explicit route governs localized and custom titles. Reject clear conflicts.
+    if (hints.length && !hints.includes(type)) {
       audit('blocked', { draft_type: type, reason: 'title_type_mismatch' });
       return {
         status: 'draft_type_unresolved',

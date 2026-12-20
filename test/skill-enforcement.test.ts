@@ -88,7 +88,6 @@ test('signed Keiki worker must retrieve actual drafting style and NDA topic befo
     ...input, draft_type: 'msa', draft: { ...draft, title: 'Master Services Agreement' },
   })).status, 'draft_skills_required');
   assert.equal((await post('create_legal_draft', { ...input, draft_type: 'other' })).status, 'draft_type_unsupported');
-  assert.equal((await post('create_legal_draft', { ...input, draft: { ...draft, title: 'Agreement' } })).status, 'draft_type_unresolved');
   assert.equal((await post('create_legal_draft', { ...input, matter_id: 'cannot-use-here' })).status, 'refresh_draft');
   assert.equal((await post('create_legal_draft', { ...input, draft: { ...draft, blocks: [{ kind: 'paragraph', text: '[Insert governing law]' }] } })).status, 'revise_draft');
   assert.equal(saved.size, 0);
@@ -128,6 +127,19 @@ test('missing catalog is actionable and does not issue evidence; matter still go
   assert.equal(saved.size, 0);
 });
 
+test('all supported routes return complete references and receipts', async t => {
+  const {post}=await setup(t);
+  for (const draft_type of ["nda","msa","dpa","privacy_policy","employment_offer","employment_policy","ai_governance_policy","convertible_note","seed_equity"]) {
+    const route=await post('list_review_skills',{draft_type});
+    assert.ok(route.required_skill_ids.length>=2,draft_type);
+    for (const skill_id of route.required_skill_ids) {
+      const result=await post('get_review_skill',{skill_id});
+      assert.ok(result.draft_skill_receipt,skill_id);
+      assert.ok(result.references.length && result.references.every((r:{content:string})=>r.content.trim()));
+    }
+  }
+});
+
 test('expired receipts fail closed even for the same caller and turn', async () => {
   let now = 1_800_000_000_000;
   const gate = new DraftSkillGate(config.downloadSecret, () => now);
@@ -138,6 +150,18 @@ test('expired receipts fail closed even for the same caller and turn', async () 
     return loaded.draft_skill_receipt;
   }));
   assert.equal(gate.check('nda', draft.title, receipts, caller), null);
+  for (const title of ['Accordo di riservatezza','Confidential Information Exchange Agreement','NDA for MSA']) {
+    assert.equal(gate.check('nda',title,receipts,caller),null);
+  }
+  const id=ids[0];
+  const incomplete=await gate.retrieve(id,caller,async()=>({id,references:[{content:'first'},{content:'  '}]}));
+  assert.ok(!('draft_skill_receipt' in incomplete));
+  for (const messageId of [null,'','  ']) {
+    const missing={...caller,messageId};
+    const result=await gate.retrieve(id,missing,async()=>({id,references:[{content:'first'}]}));
+    assert.ok(!('draft_skill_receipt' in result));
+    assert.equal(gate.check('nda',draft.title,receipts,missing)?.status,'draft_turn_required');
+  }
   now += 10 * 60_000;
   assert.equal(gate.check('nda', draft.title, receipts, caller)?.status, 'draft_skills_required');
 });
