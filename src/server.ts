@@ -153,7 +153,7 @@ export function createApp(workflow: Workflow, skills = new LegalSkillLibrary(), 
         try{page=examples.issue(body.input,{channel:'imessage',isDirect:true});}
         catch{
           console.warn('example_delivery: invalid_or_unavailable');
-          return json(422,{error:'Example unavailable. Explain in text.'});
+          return json(422,{error:'Example unavailable. Answer in the selected reply format.'});
         }
         const result=exampleDelivery ? await exampleDelivery.deliver(body,configured,page) : page;
         console.info('example_delivery:', 'delivery' in result ? result.delivery : 'protected');

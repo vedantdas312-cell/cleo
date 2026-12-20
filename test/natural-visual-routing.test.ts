@@ -9,12 +9,18 @@ const tools = JSON.parse(readFileSync(new URL('../config/cleo-skill-tools.json',
 };
 const contextExample = tools.tools.find(tool => tool.name === 'show_context_example');
 
-test('ordinary hypothetical questions route naturally while simple and text-only turns stay text', () => {
+test('ordinary hypothetical questions route naturally while simple answers use the selected format', () => {
   assert.match(instructions, /first questions even when the client has not asked for an example/i);
   assert.match(instructions, /Choose a useful diagram without asking/i);
   assert.match(instructions, /request for text only does not require a page/i);
-  assert.match(instructions, /Simple answers stay in text and do not get a decorative page/i);
+  assert.match(instructions, /Simple answers use the selected reply format and do not get a decorative page/i);
   assert.match(instructions, /verified finding exists, use show_review_card with its actual finding_id/i);
+});
+
+test('a failed visual keeps the previously selected reply format', () => {
+  assert.match(instructions, /If the page fails, answer the question clearly in the previously selected reply format/i);
+  assert.doesNotMatch(instructions, /If the page fails[^.]*\bin text\b/i);
+  assert.match(instructions, /Default to text for a typed message/i);
 });
 
 test('unchanged-holder ownership uses the server contract and distinguishes allocation cases', () => {
