@@ -100,8 +100,9 @@ test('Keiki receives ordered voice preferences before delegation and retains saf
   assert.equal(rules.length, 4);
   assert.match(rules[0], /Choose text.*reply in text.*voice note.*no-audio.*unreadable.*Never render/);
   assert.match(rules[0], /in writing instead of audio.*incompatible reply format.*specific details in writing is compatible/);
+  assert.match(rules[0], /audio attachment, audio link or call rather than a native voice note, use text/);
   assert.match(rules[1], /reply by voice and text me the deadline.*one native voice reply.*deadline only in a separate text/);
-  assert.match(rules[1], /explicitly asks.*typed message.*attachment.*audio link.*privacy, approvals/);
+  assert.match(rules[1], /explicitly asks.*typed message.*privacy, approvals/);
   assert.match(rules[2], /only a current voice note identified by Keiki.*transcript alone.*forwarded recording.*never triggers/);
   assert.match(rules[3], /text for a typed message.*after audio/);
   assert.match(routing, /Pass the chosen format.*worker.*Only for a selected native voice reply.*no voice permission/);
@@ -116,6 +117,39 @@ test('Keiki receives ordered voice preferences before delegation and retains saf
   assert.match(instructions, /Only for a selected native voice reply.*render_voice_note once/);
   assert.match(instructions, /figures, deadlines, document links.*separate text/);
   assert.doesNotMatch(instructions, /no caption or accompanying text/i);
+});
+
+test('voice-only reply policy covers both iMessage reproductions and survives sync', async () => {
+  const { readFileSync } = await import('node:fs');
+  const current = revisionConfig(commit, path => readFileSync(path, 'utf8'));
+  const render = current.tools.find(t => t.name === 'render_voice_note');
+  const h = harness();
+  await syncKeiki({ ...h.args, desired: { prompt: current.prompt, tools: [definition, render] } });
+
+  const [routing, instructions] = h.prompt.split('<!-- shared-policy:start -->');
+  const [format, dispatch] = routing.split('## Interactive explanation dispatch');
+  assert.match(format, /before any client-visible reply or delegation/i);
+  assert.match(format, /no acknowledgement, progress update, filler, placeholder, caption or written answer/i);
+  assert.match(format, /before delegation, during work or after the send/i);
+  assert.match(format, /explicitly asks.*typed message/);
+  assert.match(format, /A typed follow-up grouped with that identified voice note does not by itself switch the turn to text/);
+  assert.match(format, /independent typed turn.*stays text/);
+  for (const example of [/whether they can send voice notes/i, /SAFE versus convertible note without asking for audio/i]) {
+    const exampleLine = format.split('\n').find(line => example.test(line));
+    assert.ok(exampleLine, 'missing a voice-note reproduction in routing policy');
+    assert.match(exampleLine, /one native voice bubble, no progress text and no written duplicate/i);
+  }
+  assert.match(dispatch, /assign voice rendering and download to one worker.*Only that worker may render/i);
+  assert.match(dispatch, /a worker's answer text and saved path are internal/i);
+  assert.match(dispatch, /only the front agent calls send_file once/i);
+  assert.match(instructions, /successful native send completes the conversational answer.*no final text/i);
+  assert.match(instructions, /one short text answer only when.*definitively rejected without delivery/i);
+  assert.match(instructions, /queued, unknown.*do not retry.*do not send a substitute answer/i);
+  assert.match(instructions, /approval cards, unlock codes and document delivery on their existing secure paths/i);
+  const syncedRender = h.tools.find(t => t.name === render.name);
+  assert.match(syncedRender.description, /No progress or user-visible reply/);
+  assert.match(syncedRender.description, /Success is terminal for the conversational answer/);
+  assert.deepEqual(syncedRender.input_schema, render.input_schema);
 });
 
 test('Realtime requires a ready backend before switching tools and retiring the former generator', async () => {
