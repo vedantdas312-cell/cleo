@@ -75,7 +75,7 @@ test('new private drafts and revisions save exact bytes once, only to the confir
   await once(server,'listening');
   t.after(()=>server.close());
   const base='http://127.0.0.1:'+(server.address() as {port:number}).port;
-  const payload=(text:string,extras:object={})=>({destination:'standalone',draft:{title:'Agreement',blocks:[{kind:'paragraph',text}]},...extras});
+  const payload=(text:string,extras:object={})=>({destination:'standalone',draft:{title:'Non-Disclosure Agreement',blocks:[{kind:'paragraph',text}]},...extras});
   type Envelope={turn?:string;from?:string;direct?:boolean;preflight?:boolean;text?:string;
     approval?:{actionId:string;decidedVia:string}};
   const post=async(name:string,input:object,{turn=latest,from=phone,direct=true,preflight=false,text,approval}:Envelope={})=>{
@@ -85,7 +85,15 @@ test('new private drafts and revisions save exact bytes once, only to the confir
         attachments:{a1:{filename:'Agreement.docx',url:'https://media.invalid/source'}}}})});
     return {code:res.status,...await res.json()};
   };
-  const create=(text:string,extra?:object,context?:Envelope)=>post('create_legal_draft',payload(text,extra),context);
+  const create=async(text:string,extra?:object,context?:Envelope)=>{
+    const draft_type='nda';
+    const {required_skill_ids}=await post('list_review_skills',{draft_type},context);
+    const draft_skill_receipts=[];
+    for (const skill_id of required_skill_ids??[]) {
+      draft_skill_receipts.push((await post('get_review_skill',{skill_id},context)).draft_skill_receipt);
+    }
+    return post('create_legal_draft',payload(text,{draft_type,draft_skill_receipts,...extra}),context);
+  };
   assert.equal((await post('review_status',{for_draft_save:true})).drive_scope,undefined);
   assert.equal((await post('review_status',{matter_id:id,for_draft_save:true},{from:other})).code,422);
   const newScope=async()=>(await post('review_status',{matter_id:id,for_draft_save:true})).drive_scope;

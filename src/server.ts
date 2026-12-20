@@ -16,6 +16,7 @@ import { createServer, type IncomingMessage } from 'node:http';
 import { DocumentError } from './docx.ts';
 import { Workflow, equalSecret, type ToolRequest } from './workflow.ts';
 import { LegalSkillLibrary } from './legal-skills.ts';
+import { DraftSkillGate, draftSkillRoute, type DraftSkillCaller } from './draft-skill-gate.ts';
 import { voiceConversation } from './speech/conversation.ts';
 import {authenticateKeikiTool,authenticateExample,authenticateExampleSender,verifyKeikiIdentity,verifySignedToolBody} from './keiki-auth.ts';
 import { serveLanding } from './landing.ts';
@@ -38,6 +39,7 @@ export function createApp(workflow: Workflow, skills = new LegalSkillLibrary(), 
   // also consumed durably in PostgreSQL, including across restarts.
   const examples = new ExamplePages(new URL(workflow.config.publicUrl).origin,narration);
   const cards = new ReviewCards(workflow.config.publicUrl,workflow.config.downloadSecret);
+  const draftSkills = new DraftSkillGate(workflow.config.downloadSecret);
   const deliveries = new Map<string,number>();
   const consumeDelivery=(signature:string)=>{
     const now=Date.now();
@@ -183,7 +185,8 @@ export function createApp(workflow: Workflow, skills = new LegalSkillLibrary(), 
           return json(503, { error: 'Voice generation failed. Reply once in text.' });
         }
       }
-      try { await workflow.registerSender(body); }
+      let owner: string;
+      try { owner = await workflow.registerSender(body); }
       catch (error) {
         const context = body?.context;
         const phone = context?.phone;
@@ -204,6 +207,13 @@ export function createApp(workflow: Workflow, skills = new LegalSkillLibrary(), 
         source.isDirect === true && source.gateway === identity.line
         ? { ...body.context, channel: { ...source, channel: 'imessage' } }
         : body.context;
+      const draftCaller = (): DraftSkillCaller => ({
+        owner, agent: workflow.config.keikiIdentity?.agentId ?? '',
+        line: workflow.config.keikiIdentity?.line ?? '',
+        auth: legacyAuthenticated ? 'webhook' : 'signed',
+        messageId: typeof source === 'object' && typeof source?.messageId === 'string' && source.messageId
+          ? source.messageId : null,
+      });
       if (url.pathname==='/tools/create_legal_draft') {
         const input=body.input as Record<string,unknown>;
         if(input?.destination==='matter'){
@@ -213,7 +223,10 @@ export function createApp(workflow: Workflow, skills = new LegalSkillLibrary(), 
         if(input?.matter_id!==undefined||input?.draft_token!==undefined||input?.sources!==undefined
           ||(identity&&input?.destination!=='standalone'))
           return json(200,revisit('Use destination=matter for a Drive review or standalone only for a separate new document.'));
-        const gaps=draftGaps(validateDraft(input?.draft));
+        const draft=validateDraft(input?.draft);
+        const blocked=draftSkills.check(input?.draft_type,draft.title,input?.draft_skill_receipts,draftCaller());
+        if(blocked)return json(200,blocked);
+        const gaps=draftGaps(draft);
         if(gaps.length)return json(200,repairDraft(gaps));
       }
       if (reviewTools.has(url.pathname)) {
@@ -236,9 +249,12 @@ export function createApp(workflow: Workflow, skills = new LegalSkillLibrary(), 
         return json(200, await workflow.contractContext(body, url.pathname === '/tools/remember_contract_context'));
       }
       if (url.pathname === '/tools/list_review_skills' || url.pathname === '/tools/get_review_skill') {
-        workflow.owner(body);
         if (!body.input || typeof body.input !== 'object' || Array.isArray(body.input)) throw new DocumentError('Provide a skill input object.');
-        return json(200, url.pathname === '/tools/list_review_skills' ? await skills.list(body.input) : await skills.get(body.input));
+        if (url.pathname === '/tools/list_review_skills') {
+          if (Object.hasOwn(body.input,'draft_type')) return json(200,draftSkillRoute((body.input as Record<string,unknown>).draft_type));
+          return json(200,await skills.list(body.input));
+        }
+        return json(200,await draftSkills.retrieve(body.input.skill_id,draftCaller(),()=>skills.get(body.input)));
       }
       if (url.pathname === '/tools/read_contract') {
         const attachments = body.context?.attachments;
