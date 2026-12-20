@@ -162,7 +162,21 @@ test('draft creation HTTP route authenticates and returns a downloadable Word dr
   t.after(() => { server.closeAllConnections(); server.close(); });
   const address = server.address(); assert.ok(address && typeof address === 'object');
   const base = `http://127.0.0.1:${address.port}`;
-  const body = JSON.stringify({ input: { draft: { title: 'Draft', blocks: [{ kind: 'paragraph', text: 'Body' }] } }, context: request.context });
+  const tool = async (name:string, input:object) => {
+    const res = await fetch(base + '/tools/' + name, {method:'POST',
+      headers:{'Content-Type':'application/json','X-Orchid-Api-Key':config.webhookKey},
+      body:JSON.stringify({input,context:request.context})});
+    assert.equal(res.status,200);
+    return res.json();
+  };
+  const draft_type='nda';
+  const {required_skill_ids}=await tool('list_review_skills',{draft_type});
+  const draft_skill_receipts=[];
+  for (const skill_id of required_skill_ids) {
+    draft_skill_receipts.push((await tool('get_review_skill',{skill_id})).draft_skill_receipt);
+  }
+  const body = JSON.stringify({ input: { destination:'standalone', draft_type, draft_skill_receipts,
+    draft: { title: 'Non-Disclosure Agreement', blocks: [{ kind: 'paragraph', text: 'Body' }] } }, context: request.context });
   assert.equal((await fetch(base + '/tools/create_legal_draft', { method: 'POST', body })).status, 401);
   const response = await fetch(base + '/tools/create_legal_draft', { method: 'POST', body, headers: { 'Content-Type': 'application/json', 'X-Orchid-Api-Key': config.webhookKey } });
   assert.equal(response.status, 200);

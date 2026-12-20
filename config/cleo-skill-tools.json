@@ -149,10 +149,11 @@
     {
       "name": "list_review_skills",
       "path": "/tools/list_review_skills",
-      "description": "Search reviewed workflow and template references by task, document type or jurisdiction; 20 results per page.",
+      "description": "For standalone drafting pass draft_type before writing to obtain required_skill_ids. Otherwise search by task, document type or jurisdiction; 20 results per page.",
       "input_schema": {
         "type": "object",
         "properties": {
+          "draft_type": {"type":"string","enum":["nda","msa","dpa","privacy_policy","employment_offer","employment_policy","ai_governance_policy","convertible_note","seed_equity"]},
           "query": {
             "type": "string",
             "maxLength": 200
@@ -168,7 +169,7 @@
     {
       "name": "get_review_skill",
       "path": "/tools/get_review_skill",
-      "description": "Load one allowlisted workflow and its references, provenance and mandatory Teya boundaries. No execution, installation or external access.",
+      "description": "Load one allowlisted workflow and its references, provenance and mandatory Teya boundaries. For standalone drafts read each required skill_id and retain its draft_skill_receipt for create_legal_draft. No execution, installation or external access.",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -191,6 +192,8 @@
         "type": "object",
         "properties": {
           "destination": {"type":"string","enum":["standalone","matter"]},
+          "draft_type": {"type":"string","enum":["nda","msa","dpa","privacy_policy","employment_offer","employment_policy","ai_governance_policy","convertible_note","seed_equity"]},
+          "draft_skill_receipts": {"type":"array","items":{"type":"string"},"description":"Standalone only, required. Pass every fresh draft_skill_receipt from get_review_skill for this draft type and request."},
           "drive_scope": {"type":"object","description":"Standalone only: copy this turn’s review_status drive_scope for an already confirmed matter. Omit for unrelated work.","properties":{"matter_id":{"type":"string"},"token":{"type":"string"}},"required":["matter_id"],"additionalProperties":false},
           "skip_drive": {"type":"boolean","description":"True for any explicit opt-out from Drive for this draft or matter."},
           "matter_id": {"type":"string"},

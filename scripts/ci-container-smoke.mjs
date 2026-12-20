@@ -47,12 +47,29 @@ async function ready() {
 }
 const bodyFor = (phone='+15555550100') => JSON.stringify({
   context: { phone, agentId:environment.KEIKI_AGENT_ID, channel: {channel:'sms',gateway:environment.KEIKI_IMESSAGE_LINE,userId:phone,isDirect:true,messageId:'inbound'} },
-  input: { destination:'standalone', draft: { title: 'CI synthetic draft', blocks: [{ kind: 'paragraph', text: 'Synthetic test text; no customer information.' }] } },
+  input: { destination:'standalone', draft: { title: 'Non-Disclosure Agreement', blocks: [{ kind: 'paragraph', text: 'Synthetic test text; no customer information.' }] } },
 });
 const body=bodyFor();
 async function draft(phone) {
+  const envelope = JSON.parse(bodyFor(phone));
+  const headers = { 'Content-Type': 'application/json', 'X-Orchid-Api-Key': environment.KEIKI_WEBHOOK_KEY };
+  const call = async (name, input) => {
+    const res = await request('/tools/' + name, {method:'POST', headers, body:JSON.stringify({...envelope,input})});
+    assert.equal(res.status, 200);
+    return res.json();
+  };
+  const draft_type = 'nda';
+  const {required_skill_ids} = await call('list_review_skills', {draft_type});
+  assert.ok(required_skill_ids.length > 0);
+  const draft_skill_receipts = [];
+  for (const skill_id of required_skill_ids) {
+    const skill = await call('get_review_skill', {skill_id});
+    assert.ok(skill.draft_skill_receipt);
+    draft_skill_receipts.push(skill.draft_skill_receipt);
+  }
+  Object.assign(envelope.input, {draft_type, draft_skill_receipts});
   const response = await request('/tools/create_legal_draft', {
-    method: 'POST', body:bodyFor(phone), headers: { 'Content-Type': 'application/json', 'X-Orchid-Api-Key': environment.KEIKI_WEBHOOK_KEY },
+    method: 'POST', body:JSON.stringify(envelope), headers,
   });
   assert.equal(response.status, 200, 'Authenticated draft generation must succeed.');
   const result = await response.json();
