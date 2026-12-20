@@ -127,7 +127,9 @@ test('signed contextual example opens through Pages and survives replay',async()
     assert.equal(publicPage.status,200);
     assert.match(await publicPage.text(),/16%/);
     assert.equal((await signedPost({...turn,channel:{...turn.channel,isDirect:false}},numeric)).status,401);
-    assert.equal((await signedPost(turn,{...numeric,dilution:{holding:120,existing:100,added:25}})).status,422);
+    const unavailable=await signedPost(turn,{...numeric,dilution:{holding:120,existing:100,added:25}});
+    assert.equal(unavailable.status,422);
+    assert.deepEqual(await unavailable.json(),{error:'Example unavailable. Answer in the selected reply format.'});
     assert.equal(outbound.length,3);
     const response=await fetch(base+'/tools/show_context_example',{method:'POST',body,headers});
     assert.equal(response.status,200);

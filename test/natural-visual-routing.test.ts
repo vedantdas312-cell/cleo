@@ -17,6 +17,12 @@ test('ordinary hypothetical questions route naturally while simple answers use t
   assert.match(instructions, /verified finding exists, use show_review_card with its actual finding_id/i);
 });
 
+test('a failed visual keeps the previously selected reply format', () => {
+  assert.match(instructions, /If the page fails, answer the question clearly in the previously selected reply format/i);
+  assert.doesNotMatch(instructions, /If the page fails[^.]*\bin text\b/i);
+  assert.match(instructions, /Default to text for a typed message/i);
+});
+
 test('unchanged-holder ownership uses the server contract and distinguishes allocation cases', () => {
   assert.ok(contextExample);
   assert.match(contextExample.description, /ordinary first questions/i);
