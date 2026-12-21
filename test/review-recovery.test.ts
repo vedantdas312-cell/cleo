@@ -192,6 +192,72 @@ test('checkpoints survive runner reload and length stops without duplicate publi
   assert.equal(audit.covered,roles.length*3);
 });
 
+test('persisted identifying quotes route both windows and recovered split jobs within the same matter', {skip:!database},async t=>{
+  const root=new pg.Pool({connectionString:database});
+  const ns='routes_'+randomUUID().replaceAll('-','');
+  await root.query('CREATE SCHEMA '+ns);
+  const pool=new pg.Pool({connectionString:database,options:'-c search_path='+ns});
+  t.after(async()=>{await pool.end();await root.query('DROP SCHEMA '+ns+' CASCADE');await root.end();});
+  await pool.query(intakeSchema);
+  await pool.query(schema);
+  const db=new Ledger(pool);
+  async function seed(owner:string, quotes:string[]) {
+    const m=await db.create(owner,'Anything worrying here?',randomUUID(),false);
+    await pool.query('UPDATE cr_matters SET sealed=true,revision=1 WHERE id=$1',[m.id]);
+    const file=randomUUID();
+    await pool.query('INSERT INTO cr_files(id,matter,receipt,digest,processed) VALUES($1,$2,$3,$4,true)',[file,m.id,{},'a'.repeat(64)]);
+    for (const [index,quote] of quotes.entries()) {
+      const id=randomUUID();
+      await pool.query(`INSERT INTO cr_pages(id,file_id,path,page,kind,content,note)
+        VALUES($1,$2,'test.pdf',$3,'pdf',$4,$5)`,[id,file,index+1,quote,{pageId:id,summary:'Read',quotes:[quote],issues:[]}]);
+    }
+    return {...m,sealed:true,revision:1};
+  }
+  // The final eight-page window has seven required pages. Its three supplemental
+  // slots (and the split jobs' two each) must not reach the first-page title.
+  const packet=['Mutual NDA',...Array.from({length:14},(_,i)=>'Confidentiality provision '+(i+2)+'.')];
+  const secondHeading='Simple Agreement for Future Equity';
+  const competingPacket=[...packet.slice(0,8),secondHeading,...packet.slice(9)];
+  const single=await seed('owner',packet);
+  const competing=await seed('owner',competingPacket);
+  await seed('other owner',['Simple Agreement for Future Tokens','PRIVATE OTHER MATTER']);
+  const calls:Parameters<Runner['services']['analyze']>[0][]=[];
+  const unexpected=async()=>{throw Error('Unexpected non-fixture operation');};
+  const services:Runner['services']={
+    extract:async function*(){throw Error('Unexpected extraction');},review:unexpected,notify:unexpected,verify:unexpected,
+    analyze:async input=>{
+      calls.push(input);
+      if(input.requiredPageIds!.length===7)throw new IncompleteInvestigation('length');
+      return [];
+    },
+  };
+  const job=(m:typeof single,ref:string)=>({id:randomUUID(),matter:m.id,revision:m.revision,
+    kind:'analyze',ref,attempts:1,lease:randomUUID()});
+  for (const m of [single,competing]) {
+    const earlier=calls.length;
+    await new Runner(db,services).prepare(job(m,'transaction/0/8'),m);
+    const later=await new Runner(db,services).prepare(job(m,'transaction/8/8'),m);
+    await db.tx(q=>later(q,m));
+    const {rows}=await pool.query("SELECT * FROM cr_jobs WHERE matter=$1 AND kind='analyze' ORDER BY ref",[m.id]);
+    assert.deepEqual(rows.map(row=>row.ref),['transaction/11/4','transaction/8/3']);
+    for (const child of rows) await new Runner(db,services).prepare(child,m);
+    const scoped=calls.slice(earlier);
+    assert.equal(scoped.length,4);
+    assert.equal(new Set(scoped.map(call=>call.preparedGuidance)).size,1);
+    assert.match(scoped[0].preparedGuidance!, m===single ? /Workflow reference \(mike-nda-review\)/ : /intended instrument is ambiguous/);
+    assert.ok(scoped.every(call=>!JSON.stringify(call).includes('PRIVATE OTHER MATTER')));
+    assert.ok(!scoped[0].notes.some(note=>note.quotes.includes(secondHeading)), 'second-window title is outside the first payload');
+    const requiredQuotes=(call:typeof scoped[number])=>call.notes
+      .filter(note=>call.requiredPageIds!.includes(note.pageId)).flatMap(note=>note.quotes);
+    const expected=(m===single ? packet : competingPacket).slice(8).sort();
+    assert.deepEqual(requiredQuotes(scoped[1]).sort(),expected);
+    assert.deepEqual(scoped.slice(2).flatMap(requiredQuotes).sort(),expected);
+    for (const call of scoped.slice(1)) {
+      assert.ok(!call.notes.some(note=>note.quotes.includes('Mutual NDA')), 'first-window title is outside this payload');
+    }
+  }
+});
+
 test('evidence and context continuations stay inside the owned matter and expose revisions', {skip:!database},async t=>{
   const root=new pg.Pool({connectionString:database});
   const ns='recall_'+randomUUID().replaceAll('-','');

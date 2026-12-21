@@ -1,12 +1,15 @@
 import { originalQuote, passages } from './quotes.ts';
 import { calculationInstructions, calculations, workings, shareIssue, type ShareIssue } from './calculations.ts';
 import { specialistInstructions } from './specialists.ts';
-import { choice, fitsRequest, IncompleteInvestigation, list, optionalText, record, request, sentence, type LengthCheck } from './structured.ts';
+import { investigationWorkflowGuidance, routeInvestigationWorkflow } from './workflow-routing.ts';
+import { LegalSkillLibrary } from '../legal-skills.ts';
+import { choice, fitsComposedRequest, fitsRequest, IncompleteInvestigation, list, optionalText, record, request, sentence, type LengthCheck } from './structured.ts';
 import { coversExactly } from '../review/sections.ts';
 import { verificationBatches } from './verification-batches.ts';
 
 export type Page = { id: string; name: string; page: number; kind?: string; text: string };
 export type Note = { pageId: string; summary: string; quotes: string[]; issues: string[] };
+export type IdentifyingNote = Pick<Note, 'quotes'>;
 export type Finding = {
   title: string; consequence: string; counterpoint: string; action: string; question?: string;
   calculationPlan?: ReturnType<typeof calculations.parse>;
@@ -14,6 +17,12 @@ export type Finding = {
   checkedScenarios?: {condition:string; steps:string[]; issue?:ShareIssue}[];
   priority: 'high' | 'medium' | 'low'; sources: { pageId: string; quote: string }[]; verified?: boolean;
 };
+
+const analysisTail = `The objective is the starting brief. Apply explicit client corrections in order only to what they change. Client accounts are not evidence. Check dependent terms and practical consequences. Ask only a specific unresolved question that changes the outcome, explaining why. Multiple notes with the same pageId are lossless fragments of one note; consider every fragment and never infer that omitted text is absent.`;
+const analysisCoverage = `Check every requiredPageIds entry including those with no issue. Check linked and conflicting terms against supplemental notes, flag unresolved dependencies, then list each reviewed required ID exactly once in covered. Do not list supplemental IDs in covered.`;
+export async function specialistAnalysisInstructions(role:string,guidance:string) {
+  return (await specialistInstructions(role))+'\n'+guidance+'\n'+analysisTail+'\n'+calculationInstructions+'\n'+analysisCoverage;
+}
 
 const note = record({ pageId: sentence, summary: sentence, quotes: list(sentence), issues: list(sentence) });
 const selection = record({ pageId: sentence, summary: sentence, passageIds: list(sentence), issues: list(sentence) });
@@ -90,6 +99,21 @@ export function clientContext(answers:string[]) {
     contextLimit:'Earlier client statements are missing. Do not treat silence as withdrawal. Limit conclusions to documentary support and identify decisions requiring the earlier record.'}:{})};
 }
 
+function analysisContext(objective:string, answers:string[], identifyingNotes:readonly IdentifyingNote[]) {
+  const context = clientContext(answers);
+  if (context.omittedEarlierAnswers) {
+    // Never use the original brief in place of a latest answer that could not fit.
+    if (!context.answers.length) throw new IncompleteInvestigation('input_limit');
+    // Ordinary history may be omitted, but not a change that still controls
+    // workflow selection, including whether a required heading can be used.
+    const full = routeInvestigationWorkflow(objective, answers, identifyingNotes);
+    const bounded = routeInvestigationWorkflow(objective, context.answers, identifyingNotes);
+    if (full.clarify !== bounded.clarify || full.ids.length !== bounded.ids.length ||
+        full.ids.some((id, i) => id !== bounded.ids[i])) throw new IncompleteInvestigation('input_limit');
+  }
+  return context;
+}
+
 function pageIndex(pages: Page[]): Map<string, string> {
   const index = new Map<string, string>();
   for (const page of pages) {
@@ -115,6 +139,18 @@ function unsupported(): never {
 
 function withCalculations(item: { calculations: ReturnType<typeof calculations.parse>; sources: Finding['sources'] }) {
   return workings(item.calculations, item.sources.map(source => source.quote));
+}
+
+export async function prepareAnalysisGuidance(input: {
+  objective:string; role:string; notes:Note[]; answers:string[]; requiredPageIds:string[];
+  identifyingNotes?:readonly IdentifyingNote[];
+}) {
+  const required = new Set(input.requiredPageIds);
+  const identifyingNotes = input.identifyingNotes ?? input.notes.filter(note => required.has(note.pageId));
+  const route = routeInvestigationWorkflow(input.objective,
+    analysisContext(input.objective, input.answers, identifyingNotes).answers, identifyingNotes);
+  const library = new LegalSkillLibrary();
+  return investigationWorkflowGuidance(route, input.role, id => library.investigationText(id));
 }
 
 export class Investigator {
@@ -191,9 +227,8 @@ export class Investigator {
     });
   }
 
-  async analyze(input: { objective: string; role: string; notes: Note[]; answers: string[]; requiredPageIds?:string[]; acceptedLength?:AcceptedLength }): Promise<Finding[]> {
+  async analyze(input: { objective: string; role: string; notes: Note[]; answers: string[]; requiredPageIds?:string[]; acceptedLength?:AcceptedLength; preparedGuidance?:string; identifyingNotes?:readonly IdentifyingNote[] }): Promise<Finding[]> {
     const { objective, role, notes, answers, requiredPageIds=notes.map(note=>note.pageId) } = input;
-    const instructions = await specialistInstructions(role) + '\nThe objective is the starting brief. Apply explicit client corrections in order only to what they change. Client accounts are not evidence. Check dependent terms and practical consequences. Ask only a specific unresolved question that changes the outcome, explaining why. Multiple notes with the same pageId are lossless fragments of one note; consider every fragment and never infer that omitted text is absent.';
     if (!notes.length) return [];
     const index = new Map<string,string[]>();
     for(const item of notes){
@@ -205,10 +240,17 @@ export class Investigator {
     }
     if(!requiredPageIds.length||!coversExactly(requiredPageIds,requiredPageIds)||requiredPageIds.some(id=>!index.has(id)))
       throw new IncompleteInvestigation('invalid');
+    const required = new Set(requiredPageIds);
+    const context = analysisContext(objective, answers, input.identifyingNotes ?? notes.filter(note => required.has(note.pageId)));
+    const guidance = input.preparedGuidance ?? await prepareAnalysisGuidance({...input,requiredPageIds});
+    const payload = {objective,notes,...context,requiredPageIds};
+    if(!fitsRequest(payload,guidance))throw new IncompleteInvestigation('input_limit');
+    const instructions = await specialistAnalysisInstructions(role,guidance);
+    if(!fitsComposedRequest(payload,instructions))throw new IncompleteInvestigation('input_limit');
     const {findings,covered}=await request(this.fetchImpl,this.#apiKey,this.verifier,'specialist_findings',
-      record({findings:list(report),covered:list(sentence)}),instructions+'\n'+calculationInstructions+
-      '\nCheck every requiredPageIds entry including those with no issue. Check linked and conflicting terms against supplemental notes, flag unresolved dependencies, then list each reviewed required ID exactly once in covered. Do not list supplemental IDs in covered.',
-      {objective,notes,...clientContext(answers),requiredPageIds},{accepted:input.acceptedLength,validate:result=>{
+      record({findings:list(report),covered:list(sentence)}),instructions,
+
+      payload,{accepted:input.acceptedLength,validate:result=>{
         if(!coversExactly(requiredPageIds,result.covered)||result.findings.some(f=>!f.sources.length||
           resolveSources(f.sources,index).length!==f.sources.length))throw new IncompleteInvestigation('invalid');
       }});
@@ -273,7 +315,7 @@ export class Investigator {
     let calls=0;
     const invoke=async <T>(name:string,schema:{json:object;parse:(value:unknown)=>T},prompt:string,scope:unknown,
       validate:LengthCheck<T>['validate'])=>{
-      if(!fitsRequest(scope))throw new IncompleteInvestigation('input_limit');
+      if(!fitsComposedRequest(scope,prompt))throw new IncompleteInvestigation('input_limit');
       // The dispatcher reserves at most two model calls per verify lease.
       if(checkpoint&&calls>=2)throw new VerificationProgress();
       calls++;
@@ -314,7 +356,9 @@ export class Investigator {
       const local=(batch:Page[])=>candidate.sources.filter(s=>batch.some(p=>p.id===s.pageId&&p.text.includes(s.quote)));
       const blindScope=(batch:Page[])=>({objective,pages:batch});
       const localScope=(batch:Page[])=>({objective,pages:batch,candidate:{...candidate,sources:local(batch)},...context});
-      const batches=verificationBatches(pages,candidate.sources,batch=>fitsRequest(blindScope(batch))&&fitsRequest(localScope(batch)));
+      const batchReadingPrompt=independent+'\n'+calculationInstructions+'\nReturn each reviewed sliceId exactly once in covered. Cite original page IDs. Include material contrary evidence and gaps; be concise.';
+      const batchChallengePrompt='Check this finding against every original slice in this batch. List all reviewed sliceIds once in covered, and give one verdict per supplied candidate source, in order. Cite only supplied page IDs and quotes. Identify any actual contradiction, missing qualifying context or unresolved uncertainty this batch reveals as concern and a specific question if needed. If none use null. Do not treat absence of a proposed source in this batch as contradictory; other batches are reviewed separately.'+correcting;
+      const batches=verificationBatches(pages,candidate.sources,batch=>fitsComposedRequest(blindScope(batch),batchReadingPrompt)&&fitsComposedRequest(localScope(batch),batchChallengePrompt));
       if(!candidate.sources.every(s=>batches.some(batch=>local(batch).includes(s))))unsupported();
       const observations:Observations=[];
       const gaps:string[]=[];

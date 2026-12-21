@@ -5,7 +5,7 @@ import {ensure,uuid} from '../intake/access.ts';
 import {link} from '../intake/index.ts';
 import {matterVault,Vault} from '../intake/storage.ts';
 import {digest} from './history.ts';
-import {choice,fitsRequest,IncompleteInvestigation,list,request,record,sentence} from '../investigation/structured.ts';
+import {choice,fitsComposedRequest,IncompleteInvestigation,list,request,record,sentence} from '../investigation/structured.ts';
 import {resumeAt} from '../review/quiet.ts';
 import {Ledger,type Matter} from '../review/ledger.ts';
 import {AgentMail,address,authentic,ProviderError,wake,type Letter,type Mail} from './mail.ts';
@@ -71,14 +71,14 @@ function completeExcerpt(text:string,quote:string,boundaries:ReturnType<typeof s
   return false;
 }
 
-function sentenceChunks(source:'brief'|'transcript',text:string,question:string){
+function sentenceChunks(source:'brief'|'transcript',text:string,question:string,instructions:string){
   const chunks:{brief:string;transcript:string;question:string}[]=[];
   const segmenter=new Intl.Segmenter('en',{granularity:'sentence'});
   let current='';
   const input=(value:string)=>({brief:source==='brief'?value:'',transcript:source==='transcript'?value:'',question});
   for(const {segment} of segmenter.segment(text)){
-    if(!fitsRequest(input(segment)))throw new IncompleteInvestigation('input_limit');
-    if(current&&!fitsRequest(input(current+segment))){chunks.push(input(current));current='';}
+    if(!fitsComposedRequest(input(segment),instructions))throw new IncompleteInvestigation('input_limit');
+    if(current&&!fitsComposedRequest(input(current+segment),instructions)){chunks.push(input(current));current='';}
     current+=segment;
   }
   if(current)chunks.push(input(current));
@@ -125,7 +125,7 @@ export class Coordinator {
       }
     };
     const accepted=async()=>{recovered=true;await acceptedLength?.();};
-    if(fitsRequest(input)){
+    if(fitsComposedRequest(input,instructions)){
       const result=await request(this.http,this.env.KEIKI_WORKER_KEY||'',this.env.KEIKI_REVIEW_AGENT||'',
         'private_explanation',privateExplanation,instructions,input,{accepted,validate:out=>validate(input,out)});
       check(result);
@@ -133,10 +133,10 @@ export class Coordinator {
         return 'From the approved material:\n'+result.evidence.map(e=>'“'+e.quote+'”').join('\n\n');
       return result.answer;
     }
-    if(!fitsRequest({brief:'',transcript:'',question}))throw new IncompleteInvestigation('input_limit');
+    if(!fitsComposedRequest({brief:'',transcript:'',question},instructions))throw new IncompleteInvestigation('input_limit');
     // Preflight every sentence before making a call. One indivisible sentence
     // over the byte limit blocks once, without partial analysis or sending.
-    const chunks=[...sentenceChunks('brief',brief,question),...sentenceChunks('transcript',transcript,question)];
+    const chunks=[...sentenceChunks('brief',brief,question,instructions),...sentenceChunks('transcript',transcript,question,instructions)];
     if(!chunks.length)throw new IncompleteInvestigation('input_limit');
     const evidence:ReturnType<typeof privateExplanation.parse>['evidence']=[];
     for(const chunk of chunks){
