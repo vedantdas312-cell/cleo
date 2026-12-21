@@ -169,6 +169,15 @@ export class LegalSkillLibrary {
     }
     const skill = (await this.manifestSkills()).find(item => item.id === input.skill_id);
     if (!skill) throw new DocumentError('This skill is not in the approved workflow catalog.');
+    return this.load(skill, channel);
+  }
+  async investigationText(id: string): Promise<string | undefined> {
+    const skill = (await this.manifestSkills()).find(item => item.id === id);
+    if (!skill) return undefined;
+    // Keep tool-disabled prompts bounded; ordinary retrieval can expose supporting files.
+    return (await this.verifiedFile(skill.files[0])).toString('utf8');
+  }
+  private async load(skill: Skill, channel: 'imessage' | 'voice') {
     const eligibility = MSA_ELIGIBILITY.get(skill.id);
     const references = [];
     let totalBytes = 0;

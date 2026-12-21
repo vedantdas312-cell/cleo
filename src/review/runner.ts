@@ -4,9 +4,9 @@ import { randomUUID, createHash } from 'node:crypto';
 import {postpone} from './quiet.ts';
 import type { PoolClient } from 'pg';
 import { type FileReceipt, type Job, type Matter, Ledger, turnOrder } from './ledger.ts';
-import { VerificationProgress, type Page, type Note, type Finding, type VerificationCheckpoint, clientContext } from '../investigation/index.ts';
+import { VerificationProgress, type Page, type Note, type IdentifyingNote, type Finding, type VerificationCheckpoint, clientContext, prepareAnalysisGuidance, specialistAnalysisInstructions } from '../investigation/index.ts';
 import { conversationId, matterNamespace, sessionSize, type Supermemory } from '../supermemory.ts';
-import { fitsRequest, IncompleteInvestigation } from '../investigation/structured.ts';
+import { fitsComposedRequest, fitsRequest, IncompleteInvestigation } from '../investigation/structured.ts';
 import { SynthesisProgress, type SynthesisCheckpoint } from '../brief/synthesis.ts';
 import { analysisWindow, coversExactly, legacyAnalysisWindow, reviewSections } from './sections.ts';
 
@@ -14,7 +14,7 @@ type Unit = {path:string;page:number;text:string;kind:string;blocked?:string};
 type Services = Outreach & {
   extract:(receipt:FileReceipt,owner:string,matterId:string)=>AsyncIterable<Unit>;
   review:(input:{objective:string;pages:Page[];selectPassages?:boolean;acceptedLength?:()=>Promise<void>})=>Promise<Note[]>;
-  analyze:(input:{objective:string;role:string;notes:Note[];answers:string[];requiredPageIds?:string[];acceptedLength?:()=>Promise<void>})=>Promise<Finding[]>;
+  analyze:(input:{objective:string;role:string;notes:Note[];answers:string[];requiredPageIds?:string[];acceptedLength?:()=>Promise<void>;preparedGuidance?:string;identifyingNotes?:readonly IdentifyingNote[]})=>Promise<Finding[]>;
   verify:(input:{objective:string;answers:string[];finding:Finding;pages:Page[];checkpoint?:VerificationCheckpoint;acceptedLength?:()=>Promise<void>})=>Promise<Finding>;
   memory?: Pick<Supermemory,'add'>;
   publish?:(m:Matter,checkpoint:SynthesisCheckpoint)=>Promise<{summary:string,lawyerBrief:string}>;
@@ -235,6 +235,7 @@ export class Runner {
       return async()=>({submitted:rows.length});
     }
     if(kind==='analyze'){
+      if(job.matter!==m.id || job.revision!==m.revision)throw Error('Analysis revision changed.');
       const [role,offsetText,sizeText]=ref.split('/');
       const offset=Number(offsetText),size=sizeText===undefined?legacyAnalysisWindow:Number(sizeText);
       if(!Number.isSafeInteger(offset)||offset<0||!Number.isSafeInteger(size)||size<1||size>legacyAnalysisWindow)
@@ -250,8 +251,8 @@ export class Runner {
       }
       // Include relevant context outside the current window so amendments meet their underlying terms.
       const {rows}=await pool.query<{note:Note;required:boolean}>(`WITH ordered AS (
-       SELECT p.id,p.note, row_number() OVER(ORDER BY f.created,f.id,p.path,p.page)-1 AS n
-       FROM cr_pages p JOIN cr_files f ON p.file_id=f.id WHERE f.matter=$1 AND p.note IS NOT NULL)
+       SELECT p.id,p.note, row_number() OVER(ORDER BY f.created,f.id,p.path,p.page,p.id)-1 AS n
+       FROM cr_pages p JOIN cr_files f ON p.file_id=f.id WHERE f.matter=$1 AND p.note IS NOT NULL AND p.blocked IS NULL)
        SELECT note,(n >= $2 AND n < $2::bigint + $4) AS required FROM ordered
        ORDER BY required DESC, CASE WHEN n >= $2 AND n < $2::bigint + $4 THEN 0 WHEN note::text ~* $3 THEN 1 ELSE 2 END,
        CASE WHEN n >= $2 AND n < $2::bigint + $4 THEN n ELSE -n END LIMIT $5`,
@@ -269,7 +270,21 @@ export class Runner {
         if(bytes+n<=25_000){used.push(row);bytes+=n;}
       }
       let findings:Finding[];
+      const originalNotes=used.map(r=>r.note);
+      // These are the persisted, verified primary readings for the sealed matter,
+      // not retrieval hits or supplemental hints. Rebuild the same scope on recovery.
+      const {rows:identifyingNotes}=await pool.query<IdentifyingNote>(`SELECT p.note->'quotes' AS quotes
+        FROM cr_pages p JOIN cr_files f ON f.id=p.file_id JOIN cr_matters m ON m.id=f.matter
+        WHERE m.id=$1 AND m.owner=$2 AND m.revision=$3 AND m.sealed
+          AND p.note IS NOT NULL AND p.blocked IS NULL`,[m.id,m.owner,m.revision]);
+      if(!identifyingNotes.length)throw Error('Missing analysis routing scope.');
+      const preparedGuidance=await prepareAnalysisGuidance({
+        objective:m.objective,role,notes:originalNotes,answers:m.answers,requiredPageIds,identifyingNotes,
+      });
+      const analyze=(notes:Note[])=>svc.analyze({objective:m.objective,role,notes,answers:m.answers,
+        requiredPageIds,acceptedLength,preparedGuidance,identifyingNotes});
       const requestInput=(notes:Note[])=>({objective:m.objective,notes,...clientContext(m.answers),requiredPageIds});
+      const preparedInstructions=await specialistAnalysisInstructions(role,preparedGuidance);
       const partitioned=async()=>{
         const parts=used.flatMap(row=>noteParts(row.note));
         const anchor=parts.find(part=>part.pageId===requiredPageIds[0]&&!part.summary&&!part.issues.length);
@@ -278,25 +293,24 @@ export class Runner {
         let group:Note[]=[];
         for(const part of parts){
           const candidate=[...group,part];
-          if(fitsRequest(requestInput(candidate)))group=candidate;
+          if(fitsComposedRequest(requestInput(candidate),preparedInstructions))group=candidate;
           else{
             if(group.length)groups.push(group);
             group=part.pageId===requiredPageIds[0]?[part]:[anchor,part];
-            if(!fitsRequest(requestInput(group)))throw new IncompleteInvestigation('input_limit');
+            if(!fitsComposedRequest(requestInput(group),preparedInstructions))throw new IncompleteInvestigation('input_limit');
           }
         }
         if(group.length)groups.push(group);
         if(groups.length<2)throw new IncompleteInvestigation('input_limit');
         const output:Finding[]=[];
         for(const notes of groups){
-          output.push(...await svc.analyze({objective:m.objective,role,notes,answers:m.answers,requiredPageIds,acceptedLength}));
+          output.push(...await analyze(notes));
         }
         return output;
       };
       try{
-        const originalNotes=used.map(r=>r.note);
-        if(fitsRequest(requestInput(originalNotes))){
-          findings=await svc.analyze({objective:m.objective,role,notes:originalNotes,answers:m.answers,requiredPageIds,acceptedLength});
+        if(fitsComposedRequest(requestInput(originalNotes),preparedInstructions)){
+          findings=await analyze(originalNotes);
         }else if(required.length===1)findings=await partitioned();
         else throw new IncompleteInvestigation('input_limit');
       }catch(error){

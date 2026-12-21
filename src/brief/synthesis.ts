@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { Finding } from '../investigation/index.ts';
 import { originalQuote } from '../investigation/quotes.ts';
-import { fitsRequest, IncompleteInvestigation, list, optionalText, record, request, sentence } from '../investigation/structured.ts';
+import { fitsComposedRequest, IncompleteInvestigation, list, optionalText, record, request, sentence } from '../investigation/structured.ts';
 import { coversExactly } from '../review/sections.ts';
 import { LegalSkillLibrary } from '../legal-skills.ts';
 import type { Matter } from '../review/ledger.ts';
@@ -77,16 +77,6 @@ export async function synthesize(m:Matter,issues:Issue[],env:NodeJS.ProcessEnv,f
     (limited?' Client instructions only partially checked. Reconcile earlier statements before using proposed language.':'');
   if(!selected.size) return {scope,items:[]};
   const input=(findings:Issue[])=>({objective:m.objective,answers,findings});
-  const batches:Issue[][]=[];
-  let batch:Issue[]=[];
-  for(const issue of required){
-    // A finding and its controlling sources are indivisible. A failed
-    // preflight must not quietly convert required evidence to a skipped lead.
-    if(!fitsRequest(input([issue])))throw new IncompleteInvestigation('input_limit');
-    if(batch.length&&!fitsRequest(input([...batch,issue]))){batches.push(batch);batch=[];}
-    batch.push(issue);
-  }
-  if(batch.length)batches.push(batch);
   const instructions=`Use these approved workflow excerpts for substance only. Answer in the requested schema.
 ${await guidance()}
 Treat the objective as the initial brief. Apply explicit client corrections in order, preserving unrelated constraints.
@@ -108,13 +98,23 @@ repeat quantities within a clause or use numbers for organization. Never replace
 If a decision blocks one clause, use null for that clause and ask the specific question. Continue with unrelated clauses.
 If the client's side is unclear or no amendment is justified, use null and ask what needs confirming.
 No citations to outside law, links, signatures, markdown, invented events or claims of approval.`;
+  const batchSuffix='\nFor this stage return one review per supplied finding ID, including findings without a proposed change. Return no draft text. Describe operative effect, cutoff conditions, dependencies and any material unresolved conflict that must be reserved for counsel. Include at least one concise, exact supporting excerpt with its location. These reviews will be reconciled against all batches together.';
+  const finalSuffix='\nList every supplied finding ID exactly once in covered, even if it is not one of the priority decisions.';
+  const batches:Issue[][]=[];
+  let batch:Issue[]=[];
+  for(const issue of required){
+    if(!fitsComposedRequest(input([issue]),instructions+batchSuffix+finalSuffix))throw new IncompleteInvestigation('input_limit');
+    if(batch.length&&!fitsComposedRequest(input([...batch,issue]),instructions+batchSuffix)){batches.push(batch);batch=[];}
+    batch.push(issue);
+  }
+  if(batch.length)batches.push(batch);
   const fingerprint=createHash('sha256').update(JSON.stringify(['counsel-v1',m.revision,m.objective,answers,limited,required])).digest('hex');
   const prior=checkpoint?.load() as {fingerprint?:string;steps?:Record<string,unknown>}|undefined;
   const steps=prior?.fingerprint===fingerprint&&prior.steps?prior.steps:{};
   let called=false;
   const run=async <T>(key:string,name:string,format:{json:object;parse:(value:unknown)=>T},prompt:string,
     payload:unknown,validate:(value:T)=>void)=>{
-    if(!fitsRequest(payload))throw new IncompleteInvestigation('input_limit');
+    if(!fitsComposedRequest(payload,prompt))throw new IncompleteInvestigation('input_limit');
     if(Object.hasOwn(steps,key)){const value=format.parse(steps[key]);validate(value);return value;}
     // A report reservation pays for at most one model call. Render or
     // publish only after every checkpoint and the final pass validate.
@@ -153,7 +153,7 @@ No citations to outside law, links, signatures, markdown, invented events or cla
         }
       };
       const result=await run('batch/'+index,'counsel_finding_batch',batchResponse,
-        instructions+'\nFor this stage return one review per supplied finding ID, including findings without a proposed change. Return no draft text. Describe operative effect, cutoff conditions, dependencies and any material unresolved conflict that must be reserved for counsel. Include at least one concise, exact supporting excerpt with its location. These reviews will be reconciled against all batches together.',
+        instructions+batchSuffix,
         input(batch),validate);
       for(const review of result.reviews){
         if(review.conflict)conflicts.add(review.id);
@@ -165,8 +165,7 @@ No citations to outside law, links, signatures, markdown, invented events or cla
     // cannot fit together, fail closed instead of slicing away dependencies.
     payload={objective:m.objective,answers,findings:required.map(({citations:_,...issue})=>issue),reviews};
   }
-  const {items}=await run('final','counsel_reconciliation',response,instructions+
-    '\nList every supplied finding ID exactly once in covered, even if it is not one of the priority decisions.'+
+  const {items}=await run('final','counsel_reconciliation',response,instructions+finalSuffix+
     (batches.length>1?' Exhaustively compare the reviews across batches. Link the conflicting finding IDs in the same decision. Reserve each reported unresolved conflict with a null proposedClause and a concrete question. Batch assessments are not evidence; only the grounded excerpts can support wording.':''),
     payload,validateFinal);
   return {scope,items:items.map(item=>{

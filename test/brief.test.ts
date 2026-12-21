@@ -263,6 +263,7 @@ for(const mode of ['covered batches','indivisible finding','oversized reconcilia
       apiCalls.push(phase);
       const content=body.messages[1].content;
       assert.ok(Buffer.byteLength(content)<=48_000);
+      assert.ok(Buffer.byteLength(body.messages[0].content)+Buffer.byteLength(content)<=48_000, 'composed request exceeds byte budget');
       const input=JSON.parse(content);
       if(phase==='counsel_finding_batch'){
         const found=(input.findings as Issue[]).map(f=>{

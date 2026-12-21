@@ -56,7 +56,7 @@ export function draftSkillRoute(type: unknown) {
   return isType(type) ? { status: 'draft_skill_route', ...route(type) } : {
     status: 'draft_type_unsupported',
     supported_draft_types: types,
-    instruction: 'Confirm the document type and call list_review_skills with a supported draft_type. If the real type is unsupported, explain that the mandatory topic reference is unavailable; do not generate a document.',
+    instruction: 'Confirm the real document type. SAFE, SAFT and client alert are not supported standalone file types, even with a retrieved workflow. If the real type is unsupported, explain the limitation and do not generate a file or relabel it as a supported type.',
   };
 }
 
