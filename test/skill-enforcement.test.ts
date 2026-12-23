@@ -189,3 +189,64 @@ test('the legal worker requires a private authenticated marked turn and prevents
   const original=await setup(t);
   assert.equal((await original.post('manage_legal_work',marker)).code,404);
 });
+
+test('private handoff diagnoses a rejection without logging message text, IDs or arbitrary errors',async t=>{
+  const {harnessUnverifiedReasons}=await import('../src/harness/reasons.ts');
+  const {mkdtemp,readFile,readdir,rm,stat}=await import('node:fs/promises');
+  const {tmpdir}=await import('node:os');
+  const {join}=await import('node:path');
+  const original=process.env.TMPDIR;
+  const dir=await mkdtemp(join(tmpdir(),'teya-route-test-'));
+  t.after(async()=>{
+    if(original===undefined)delete process.env.TMPDIR;else process.env.TMPDIR=original;
+    await rm(dir,{recursive:true,force:true});
+  });
+  process.env.TMPDIR=dir;
+  const valid=Array.from(harnessUnverifiedReasons)[0];
+  const harness={submit:async(_caller:unknown,_input:unknown,text:string,report:(value:string)=>void)=>{
+    report(valid);
+    return {status:'unverified',instruction:'Please restate the request.'};
+  }};
+  const {post}=await setup(t,undefined,undefined,harness as unknown as import('../src/harness/service.ts').LegalHarness);
+  const marker={workflow:'legal-v1',new_work:true};
+  const response=await post('manage_legal_work',marker);
+  assert.deepEqual(response,{code:200,status:'unverified',instruction:'Please restate the request.'});
+  const entries=(await readdir(dir)).filter(n=>n.startsWith('teya-routing-'));
+  assert.equal(entries.length,1);
+  const path=join(dir,entries[0],'recent.json');
+  assert.equal((await stat(path)).mode&0o777,0o600);
+  const stages=JSON.parse(await readFile(path,'utf8'));
+  assert.equal(stages.at(-1).reason,valid);
+  harness.submit=async(_caller,_input,text,report)=>{
+    report(text);
+    return {status:'unverified',instruction:'Please restate the request.'};
+  };
+  await post('manage_legal_work',marker);
+  const raw=await readFile(path,'utf8');
+  assert.doesNotMatch(raw,/Private AI project text|private-test-turn|64210000001|Please restate/);
+  assert.equal(JSON.parse(raw).at(-1).reason,undefined);
+});
+
+test('signed iMessage provider reference records the corresponding history row and stops after a correction',async t=>{
+  const {LegalHarness}=await import('../src/harness/service.ts');
+  const {History}=await import('../src/handoff/history.ts');
+  const history=new History('synthetic',config.keikiIdentity.line,async()=>phone);
+  const now=Date.now();
+  const current={id:'1234567',text:'Private AI project text',direction:'inbound' as const,createdAt:new Date(now-3000).toISOString()};
+  const rows=[current];
+  history.messages=async()=>[...rows];
+  const recorded:string[]=[];
+  const ledger={
+    workForOwner:async()=>[],
+    read:async()=>({revision:0,state:{},stateVersion:0}),
+    update:async(_owner:string,_work:string,id:string)=>{recorded.push(id);return 'duplicate';},
+  };
+  const harness=new LegalHarness({history,ledger} as unknown as ConstructorParameters<typeof LegalHarness>[0]);
+  const {post}=await setup(t,undefined,undefined,harness);
+  const marker={workflow:'legal-v1',new_work:true};
+  const turn={message:'A1F682D1-5573-4AFE-9001-31DFFD20EADC'};
+  assert.equal((await post('manage_legal_work',marker,turn)).status,'recorded');
+  rows.push({...current,id:'1234568',text:'Pause the draft.',createdAt:new Date(now).toISOString()});
+  assert.equal((await post('manage_legal_work',marker,turn)).status,'unverified');
+  assert.deepEqual(recorded,[current.id]);
+});

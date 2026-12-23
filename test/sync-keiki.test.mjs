@@ -31,7 +31,7 @@ function harness(options = {}) {
       if (options.mutateModel) config.model = 'unexpected';
     } else if (!options.ignoreToolWrite) {
       let tool = tools.find(t => path.endsWith('/' + t.id));
-      if (method === 'POST') { tool = { id: 'new', dev_agent_id: agentId }; tools.push(tool); }
+      if (method === 'POST') { tool = { id: 'new-'+tools.length, dev_agent_id: agentId }; tools.push(tool); }
       for (const [key, value] of Object.entries(body)) {
         if (key === 'agent_id') continue;
         tool[({ inputSchema: 'input_schema', webhookUrl: 'webhook_url', executionType: 'execution_type' })[key] ?? key] = value;
@@ -219,8 +219,8 @@ test('delegated upload follow-ups can recover an existing review without a link 
 
 test('only an opted-in matching backend enables the legal worker without replacing hosted Maru',async()=>{
   const {readFileSync}=await import("node:fs");
-  const {harness:legal}=revisionConfig(commit,path=>readFileSync(path,'utf8'));
-  const config={...desired,harness:legal};
+  const {harness:legal,tools}=revisionConfig(commit,path=>readFileSync(path,'utf8'));
+  const config={...desired,tools:tools.filter(t=>t.name==='create_legal_draft'),harness:legal};
   const off=harness();
   await syncKeiki({...off.args,desired:config});
   assert.equal(off.prompt,desired.prompt);
@@ -234,4 +234,32 @@ test('only an opted-in matching backend enables the legal worker without replaci
   const missing=harness({legalHarness:true});
   await assert.rejects(syncKeiki(missing.args),/Missing matching legal workflow/);
   assert.equal(missing.calls.some(c=>c.method!=='GET'),false);
+});
+
+test('live private intake removes contradictory standalone instructions and preserves matter and redline tools',async()=>{
+  const {readFileSync}=await import('node:fs');
+  const actual=revisionConfig(commit,path=>readFileSync(path,'utf8'));
+  const original=structuredClone(actual);
+  const on=harness({legalHarness:true});
+  await syncKeiki({...on.args,desired:actual});
+  assert.deepEqual(actual,original);
+  assert.doesNotMatch(on.prompt,/destination=standalone|Before writing a standalone document|For a new document use create_legal_draft/);
+  assert.match(on.prompt,/privacy policy.*poll first/);
+  assert.match(on.prompt,/call manage_legal_work with work_id/);
+  assert.match(on.prompt,/No placeholder progress messages/);
+  assert.match(on.prompt,/Use create_legal_draft destination=matter/);
+  assert.match(on.prompt,/Call redline_contract with exact source_id/);
+  const matter=on.tools.find(t=>t.name==='create_legal_draft');
+  assert.deepEqual(matter.input_schema.properties.destination.enum,['matter']);
+  for(const field of ['matter_id','draft_token','sources','draft'])assert.ok(matter.input_schema.required.includes(field));
+  assert.equal(matter.input_schema.properties.draft_skill_receipts,undefined);
+  assert.deepEqual(on.tools.find(t=>t.name==='redline_contract').input_schema,original.tools.find(t=>t.name==='redline_contract').input_schema);
+  const off=harness();
+  await syncKeiki({...off.args,desired:actual});
+  assert.equal(off.prompt,original.prompt);
+  assert.deepEqual(off.tools.find(t=>t.name==='create_legal_draft').input_schema.properties.destination.enum,['standalone','matter']);
+  const historic=harness({legalHarness:true});
+  delete original.harness.exclusive_standalone;
+  await syncKeiki({...historic.args,desired:original});
+  assert.equal(historic.prompt,original.harness.instructions+'\n\n'+original.prompt);
 });

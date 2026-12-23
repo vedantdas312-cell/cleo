@@ -1,10 +1,20 @@
 import {createHash} from 'node:crypto';
 import {DocumentError} from '../docx.ts';
 
-type Message={id:string;direction:'inbound'|'outbound';text:string;createdAt:string};
+type Message={id:string;direction:'inbound'|'outbound';text:string|null;createdAt:string};
 const encode=(value:string)=>Buffer.from(value).toString('base64url');
+const unavailable='Cannot verify a complete, single-matter iMessage history. Nothing shared.';
 function requireHistory(value:unknown):asserts value{
-  if(!value)throw new DocumentError('Cannot verify a complete, single-matter iMessage history. Nothing shared.');
+  if(!value)throw new DocumentError(unavailable);
+}
+export class HistoryTurnError extends DocumentError {
+  readonly reason:'history_unavailable'|'missing_stamped_text'|'invalid_turn_text'|
+    'turn_id_mismatch'|'stamped_text_mismatch'|'stale_turn'|'superseded_turn'|'ambiguous_turn';
+
+  constructor(reason:HistoryTurnError['reason']){
+    super(unavailable);
+    this.reason=reason;
+  }
 }
 export const digest=(text:string)=>createHash('sha256').update(text).digest('hex');
 export class History {
@@ -50,16 +60,42 @@ export class History {
   async messages(owner:string):Promise<Message[]>{
     const id=await this.destination(owner);
     const messages:Message[]=await this.list('conversations/'+id+'/messages','messages');
-    requireHistory(messages.length&&messages.every(m=>typeof m.id==='string'&&m.id&&Number.isFinite(Date.parse(m.createdAt))&&
+    requireHistory(messages.length&&messages.every(m=>m&&typeof m.id==='string'&&m.id.trim()&&typeof m.createdAt==='string'&&
+      Number.isFinite(Date.parse(m.createdAt))&&(m.text===null||typeof m.text==='string')&&
       ['inbound','outbound'].includes(m.direction))&&new Set(messages.map(m=>m.id)).size===messages.length);
     return messages.sort((a,b)=>Date.parse(a.createdAt)-Date.parse(b.createdAt));
   }
   async latest(owner:string){
+    return this.latestInbound(await this.messages(owner));
+  }
+  // The tool envelope uses the provider message ID. The messaging API may use
+  // a numeric history row ID, which is the anchor for freshness and delivery.
+  async latestForTool(owner:string,providerId:string,stamped?:string){
+    if(typeof stamped!=='string'||!stamped.trim())throw new HistoryTurnError('missing_stamped_text');
+    if(stamped.length>12000)throw new HistoryTurnError('invalid_turn_text');
     const messages=await this.messages(owner);
+    const last=this.latestInbound(messages);
+    if(last.id!==providerId){
+      const byId=messages.find(m=>m.id===providerId);
+      if(byId?.direction==='inbound')throw new HistoryTurnError('superseded_turn');
+      if(byId||!/^\d+$/u.test(last.id)||!providerId.trim()||/^\d+$/u.test(providerId))
+        throw new HistoryTurnError('turn_id_mismatch');
+      const prior=messages.some(m=>m!==last&&m.direction==='inbound'&&m.text===stamped);
+      if(prior)throw new HistoryTurnError(last.text===stamped?'ambiguous_turn':'superseded_turn');
+    }
+    // Keiki can join several inbound texts in its envelope. Require the exact
+    // text of one history row until the provider exposes a reliable mapping.
+    // A newer inbound row can be a real correction even if it reads like a notice.
+    if(last.text!==stamped)throw new HistoryTurnError('stamped_text_mismatch');
+    return last;
+  }
+  private latestInbound(messages:Message[]){
     const last=messages.findLast(m=>m.direction==='inbound');
-    requireHistory(last);
-    const age=Date.now()-Date.parse(last.createdAt);
-    requireHistory(last.direction==='inbound'&&age>=-5000&&age<300000&&messages.filter(m=>Date.parse(m.createdAt)===Date.parse(last.createdAt)).length===1);
+    if(!last)throw new HistoryTurnError('history_unavailable');
+    const time=Date.parse(last.createdAt);
+    const age=Date.now()-time;
+    if(!(age>=-5000&&age<300000))throw new HistoryTurnError('stale_turn');
+    if(messages.some(m=>m!==last&&Date.parse(m.createdAt)===time))throw new HistoryTurnError('ambiguous_turn');
     return last;
   }
   async snapshot(owner:string,anchor:string){

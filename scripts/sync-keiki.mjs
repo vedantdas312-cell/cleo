@@ -74,6 +74,46 @@ function matches(tool, definition) {
     (!definition.policy || isDeepStrictEqual(tool.policy, definition.policy)) &&
     (!definition.code || (tool.code === definition.code && tool.timeout === definition.timeout));
 }
+// Enable exactly one standalone path. An older release or a disabled backend
+// must retain its own original prompt and tool definitions, including on rollback.
+function activeLegalConfig({prompt, tools, harness}) {
+  if (harness.exclusive_standalone) {
+    prompt = prompt.split('\n').map(line => {
+      if (line.startsWith('For a new standalone document only,')) {
+        return 'For private standalone documents, call manage_legal_work first, including before a poll. Keep full review drafts in their private Drive matter.';
+      }
+      if (line.startsWith('Before writing a standalone document,')) {
+        return 'For private standalone drafts, manage_legal_work loads the required skills and handles review and delivery. Never write a parallel draft, generate a file in the sandbox or paste a substitute. Keep work and question IDs private.';
+      }
+      if (line.startsWith('For a standalone edit or new draft,')) {
+        return line.replace('For a standalone edit or new draft,', 'For a redline of an existing original,')
+          .replace('For a new document use create_legal_draft only after the standalone checks below. ', '');
+      }
+      if (line.startsWith('In a verified private iMessage turn, save each new document')) {
+        return line.replace('save each new document or revision', 'save each redline')
+          .replace('standalone Word drafts or redlines', 'redlines')
+          .replace('create_legal_draft or redline_contract', 'redline_contract');
+      }
+      return line;
+    }).join('\n');
+    assert.ok(!prompt.includes('destination=standalone'), 'Conflicting standalone tool instruction.');
+    tools = tools.map(tool => {
+      if (tool.name === 'list_review_skills') return {...tool, description:
+        'Find skills for review by task, document type or jurisdiction. Standalone drafting is handled by manage_legal_work.'};
+      if (tool.name === 'get_review_skill') return {...tool, description:
+        'Load one review workflow and its references, provenance and mandatory boundaries. No execution, installation or external access.'};
+      if (tool.name !== 'create_legal_draft') return tool;
+      const schema = structuredClone(tool.input_schema);
+      schema.properties.destination = {type:'string', enum:['matter']};
+      for (const field of ['draft_type','draft_skill_receipts','drive_scope']) delete schema.properties[field];
+      schema.required = [...new Set([...schema.required, 'matter_id','draft_token','sources'])];
+      return {...tool, input_schema:schema, description:
+        'Only for a completed private Drive review. Use destination=matter, matter_id, draft_token from this turn’s review_evidence recall and exact source quotes. Publish only to 03 Drafts & Revisions. Respect skip_drive. Resolve revise_draft or refresh_draft internally. No legal clearance. For a standalone document use manage_legal_work.'};
+    });
+  }
+  return {prompt:harness.instructions+'\n\n'+prompt, tools:[...tools,harness.tool]};
+}
+
 export async function syncKeiki({ apiKey, commit, backend = commit, eventName, desired = revisionConfig(commit), checkOnly = false, fetchImpl = fetch, report = console.log }) {
   assert.ok(apiKey, 'Set KEIKI_DEPLOY_KEY in GitHub secrets.');
   assert.match(commit ?? '', /^[a-f0-9]{40}$/);
@@ -103,7 +143,7 @@ export async function syncKeiki({ apiKey, commit, backend = commit, eventName, d
   assert.ok(state.ok === true && state.service === 'cleo-redlines' && state.revision === backend, 'Backend revision mismatch; Keiki settings unchanged.');
   if(state.legalHarness===true){
     assert.ok(desired.harness,'Missing matching legal workflow configuration.');
-    desired={prompt:desired.harness.instructions+'\n\n'+desired.prompt,tools:[...desired.tools,desired.harness.tool]};
+    desired=activeLegalConfig(desired);
     inventory(before,live,desired);
   }
   const realtime = desired.tools.some(t => t.name === 'render_voice_note');

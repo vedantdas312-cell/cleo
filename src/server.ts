@@ -9,7 +9,7 @@ import { draftGaps, repairDraft, revisit } from './draft-readiness.ts';
 import { prepareDraftSave, privateDraftTurn } from './review/draft-auto-save.ts';
 import { validateDraft } from './draft-docx.ts';
 import { createHmac } from 'node:crypto';
-import { writeFileSync } from 'node:fs';
+import { mkdtempSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createServer, type IncomingMessage } from 'node:http';
@@ -20,6 +20,7 @@ import { DraftSkillGate, draftSkillRoute, type DraftSkillCaller } from './draft-
 import { voiceConversation } from './speech/conversation.ts';
 import {authenticateKeikiTool,authenticateExample,authenticateExampleSender,verifyKeikiIdentity,verifySignedToolBody} from './keiki-auth.ts';
 import { serveLanding } from './landing.ts';
+import { harnessUnverifiedReasons, type HarnessUnverifiedReason } from './harness/reasons.ts';
 
 async function readJson(request: IncomingMessage): Promise<{body: ToolRequest; raw: string}> {
   const chunks: Buffer[] = []; let bytes = 0;
@@ -40,6 +41,20 @@ export function createApp(workflow: Workflow, skills = new LegalSkillLibrary(), 
   const examples = new ExamplePages(new URL(workflow.config.publicUrl).origin,narration);
   const cards = new ReviewCards(workflow.config.publicUrl,workflow.config.downloadSecret);
   const draftSkills = new DraftSkillGate(workflow.config.downloadSecret);
+  // The host's event log does not include app stderr. Retain only recent
+  // authenticated routing outcomes inside a private, ephemeral directory.
+  const routes:{time:string;stage:string;reason?:HarnessUnverifiedReason}[]=[];
+  const safeReasons=new Set<string>(harnessUnverifiedReasons);
+  let routeDir:string|undefined;
+  const noteRoute=(stage:string,reason?:HarnessUnverifiedReason)=>{
+    try{
+      routeDir??=mkdtempSync(join(tmpdir(),'teya-routing-'));
+      routes.push({time:new Date().toISOString(),stage,
+        ...(stage==='unverified'&&reason&&safeReasons.has(reason)?{reason}:{})});
+      if(routes.length>16)routes.shift();
+      writeFileSync(join(routeDir,'recent.json'),JSON.stringify(routes),{mode:0o600});
+    }catch{ /* Diagnostic failures cannot affect authorization or delivery. */ }
+  };
   const deliveries = new Map<string,number>();
   const consumeDelivery=(signature:string)=>{
     const now=Date.now();
@@ -219,8 +234,14 @@ export function createApp(workflow: Workflow, skills = new LegalSkillLibrary(), 
           ? source.messageId : null,
       });
       if(harnessRoute&&harness){
-        if(!privateDraftTurn(context))return denied();
-        return json(200,await harness.submit(draftCaller(),body.input,typeof source==='object'?source?.inboundText:undefined));
+        if(!privateDraftTurn(context)){noteRoute('private_turn_rejected');return denied();}
+        noteRoute('submitted');
+        let reason:HarnessUnverifiedReason|undefined;
+        const result=await harness.submit(draftCaller(),body.input,typeof source==='object'?source?.inboundText:undefined,
+          value=>{reason=value;});
+        const status=String(result.status);
+        noteRoute(['queued','recorded','clarify','unverified','resolve_work'].includes(status)?status:'status_check',reason);
+        return json(200,result);
       }
       if (url.pathname==='/tools/create_legal_draft') {
         const input=body.input as Record<string,unknown>;
@@ -228,7 +249,10 @@ export function createApp(workflow: Workflow, skills = new LegalSkillLibrary(), 
           if(!review||!identity||!input.matter_id)return json(200,revisit('Resolve the verified private Drive matter first.'));
           return json(200,await review.tool(workflow.owner(body),'review_draft',input,context));
         }
-        if(harness)return json(200,revisit('Use manage_legal_work for verified standalone drafting and revisions.'));
+        if(harness){
+          noteRoute('legacy_standalone_rejected');
+          return json(200,revisit('No work started. Call manage_legal_work with workflow legal-v1 now for verified standalone drafting and revisions.'));
+        }
         if(input?.matter_id!==undefined||input?.draft_token!==undefined||input?.sources!==undefined
           ||(identity&&input?.destination!=='standalone'))
           return json(200,revisit('Use destination=matter for a Drive review or standalone only for a separate new document.'));

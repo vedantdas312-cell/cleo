@@ -101,9 +101,10 @@ export async function compose(deps:Dependencies,state:RecordOfWork,tasks:Task[],
     signal.throwIfAborted();
     try{
       const items=writing.length?(await structured(deps.write,z.strictObject({items:z.array(itemSchema).length(writing.length)}),
-        `Return one JSON object with an items array, even for one task. Include exactly one result per writing task, using its exact key. Follow the newest client corrections and all compatible earlier requests. Give practical, precise answers, with qualifications and exact source citations for material sourced claims. Do not invent law, facts, quotations, source identifiers, terms, or citations. A skill is guidance, never authority for a legal claim. Respect jurisdiction and house-form constraints. For answers supply answer only. For documents give complete single-line blocks, a short user-facing summary of changes only (the server creates and verifies the Word file, so never discuss file creation, attachment, availability or delivery in your summary), and for revisions incorporate the requested changes in the relevant paragraphs of the prior draft. Preserve unaffected text and use the exact client wording for numbers, scope, limitations, and deadlines. Do not cite the prior draft as evidence of new client instructions. Preserve any open items not resolved by new facts. Omit version metadata, publisher footer for General Legal and old working-copy markers. The server adds these review labels. In openSections return only the exact heading texts, one per task gap in original order. Repeat a heading when multiple gaps belong there. Only list gaps from the task.gaps array. For each unresolved point, include a real heading without asserting any unknown fact. The server inserts open questions. Do not invent a company, contact, promise, legal basis or effective date. Never use blanks or placeholders. Use null and empty arrays for unused fields. Never claim delivery.`,
+        `Return one JSON object with an items array, even for one task. Include exactly one result per writing task, using its exact key. Follow the newest client corrections and all compatible earlier requests. Give practical, precise answers, with qualifications and exact source citations for material sourced claims. Do not invent law, facts, quotations, source identifiers, terms, or citations. A skill is guidance, never authority for a legal claim. Respect jurisdiction and house-form constraints. For answers supply answer only. For documents give complete single-line blocks, a short user-facing summary of changes only (the server creates and verifies the Word file, so never discuss file creation, attachment, availability or delivery in your summary), and for revisions incorporate the requested changes in the relevant paragraphs of the prior draft. Preserve unaffected text and use the exact client wording for numbers, scope, limitations, and deadlines. Preserve absolute restrictions: adult-only is not adult-focused, no training covers all training, and no ads covers all advertising. Include only restrictions actually specified by the client. Do not cite the prior draft as evidence of new client instructions. Preserve any open items not resolved by new facts. Omit version metadata, publisher footer for General Legal and old working-copy markers. The server adds these review labels. In openSections return only the exact heading texts, one per task gap in original order. Repeat a heading when multiple gaps belong there. Only list gaps from the task.gaps array. For each unresolved point, include a real heading without asserting any unknown fact. The server inserts open questions. Do not invent a company, contact, promise, legal basis or effective date. Never use blanks or placeholders. Use null and empty arrays for unused fields. Never claim delivery.`,
         {turns:state.turns,scope:state.scope,tasks:writing,sources:packet,repair},signal,skills)).items:[];
       const products:Product[]=[];
+      const verifiedWordFiles:{key:string;sha256:string;paragraphs:string[]}[]=[];
       const files=new Map<string,Draft>();
       for(const task of tasks){
         if(task.action==='release'){
@@ -114,7 +115,7 @@ export async function compose(deps:Dependencies,state:RecordOfWork,tasks:Task[],
             const ids=requiredSkills(task.type);
             if(!file||file.outputSha256!==held.outputHash||sha256(file.bytes)!==held.outputHash||
               gate.check(task.type,file.input.title,ids.map(id=>receipts.get(id)),state.caller))throw Error('Stale held file.');
-            await verifyHarnessDraftDocx(file.bytes,file.input);
+            verifiedWordFiles.push({key:task.key,...await verifyHarnessDraftDocx(file.bytes,file.input)});
             files.set(task.key,file);
             products.push({key:task.key,draft:file.input,summary:held.summary,citations:held.citations??[]});
           }else if(held.answer)products.push({key:task.key,answer:held.answer,citations:held.citations??[]});
@@ -151,7 +152,7 @@ export async function compose(deps:Dependencies,state:RecordOfWork,tasks:Task[],
           openItems,workingRequested:!!task.immediate});
         const changes=previous?changedParagraphs(previous,compiled,!task.gaps.length&&state.turns.length>1):[];
         const {bytes,outputSha256}=await createDraftDocx(compiled);
-        await verifyHarnessDraftDocx(bytes,compiled,previous,changes);
+        verifiedWordFiles.push({key,...await verifyHarnessDraftDocx(bytes,compiled,previous,changes)});
         const id=sha256(JSON.stringify(['teya-reviewed-v1',compiled]));
         files.set(key,{owner,id,bytes,input:compiled,filename:'Teya-draft.docx',outputSha256});
         products.push({key,draft:compiled,summary,citations});
@@ -165,7 +166,7 @@ export async function compose(deps:Dependencies,state:RecordOfWork,tasks:Task[],
           ...(draft.blocks.at(-1)?.text===teyaDisclaimer?{requiredTeyaReviewNotice:teyaDisclaimer}:{}),
         }));
       }
-      const verdict=await checkCandidate(deps.review,{instructions:reviewInstructions,sources:packet,candidate:products},signal);
+      const verdict=await checkCandidate(deps.review,{instructions:reviewInstructions,sources:packet,candidate:products,verifiedWordFiles},signal);
       signal.throwIfAborted();
       if(!verdict.approved){repair=verdict.issues;continue;}
       for(const file of files.values()){
