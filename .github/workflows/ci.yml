@@ -58,12 +58,9 @@ jobs:
       - name: Exercise board playback with isolated audio
         run: |
           npm install --prefix "$RUNNER_TEMP/board" --ignore-scripts --no-audit --no-fund playwright-core@1.66.1
-          if CHROME_BIN="$(command -v google-chrome)"; then
-            export CHROME_BIN
-          else
-            unset CHROME_BIN
-            "$RUNNER_TEMP/board/node_modules/.bin/playwright-core" install --with-deps --only-shell chromium
-          fi
+          # Use Playwright's matching browser for consistent Web Audio autoplay policy.
+          unset CHROME_BIN
+          "$RUNNER_TEMP/board/node_modules/.bin/playwright-core" install --with-deps --only-shell chromium
           NODE_PATH="$RUNNER_TEMP/board/node_modules" node --test test/board-player.browser.mjs
       - name: Package Teya public cards
         run: node scripts/build-public-cards.mjs
