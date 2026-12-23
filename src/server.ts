@@ -277,6 +277,13 @@ export function createApp(workflow: Workflow, skills = new LegalSkillLibrary(), 
           downloadUrlPresent: typeof file?.url === 'string' && !!file.url.trim(), checksumPresent: !!file?.sha256 });
         try { writeFileSync(join(tmpdir(), 'cleo-last-attachment-intake.json'), diagnostic, { mode: 0o600 }); } catch { /* Intake continues without diagnostics. */ }
       }
+      if(harness&&url.pathname==='/tools/redline_contract'){
+        if(!privateDraftTurn(context)||request.headers['x-orchid-internal']==='true')return denied();
+        const original=await workflow.store.getSource(body.input?.source_id??'',owner);
+        if(!original||!await harness.reviewRedline(draftCaller(),original.bytes,
+          {sourceSha256:body.input?.source_sha256??'',changes:body.input?.changes??[]}))
+          return json(200,revisit('Independent redline verification failed. Check the original file and requested edits.'));
+      }
       const draftOrRedline=url.pathname==='/tools/create_legal_draft'||url.pathname==='/tools/redline_contract';
       const drive=draftOrRedline&&identity&&request.headers['x-orchid-internal']!=='true'
         ?await prepareDraftSave(review,workflow.owner(body),body.input?.drive_scope,body.input?.skip_drive,context,

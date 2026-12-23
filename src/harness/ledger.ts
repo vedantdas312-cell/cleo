@@ -209,6 +209,13 @@ export class HarnessLedger {
     });
   }
 
+  async disposition(job:HarnessJob,fileId:string):Promise<'sent'|'unknown'|undefined>{
+    const {rows}=await this.pool.query<{status:string}>(`
+      SELECT status FROM teya_harness_deliveries WHERE owner=$1 AND matter=$2 AND revision=$3 AND file_id=$4
+    `,[job.owner,job.matter,job.revision,fileId]);
+    return rows.length?(rows[0].status==='sent'?'sent':'unknown'):undefined;
+  }
+
   async reserveDelivery(job: HarnessJob, fileId: string): Promise<'reserved' | 'duplicate' | 'stale'> {
     const reservation = await this.reserve(job, fileId);
     return reservation === 'unknown' ? 'duplicate' : reservation;

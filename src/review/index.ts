@@ -33,6 +33,7 @@ export class Review {
   cards?:MatterCards;
   web?:WebApprovals;
   history?:History;
+  draftReviewer?:import('../harness/plan.ts').Run;
   historyReadable=false;
   voice=false;
   call=false;
@@ -204,7 +205,7 @@ export class Review {
     const id=field(i.matter_id);
     if(action==='review_evidence')return reviewEvidence(this,owner,id,i,context);
     const m=await db.owned(owner,id);
-    if(action==='review_draft')return matterDraft(this.intake,this.history,m,i,context);
+    if(action==='review_draft')return matterDraft(this.intake,this.history,m,i,context,undefined,this.draftReviewer);
     if(action==='review_invitation'){
       const email=address(field(i.email));
       if(i.email!==undefined&&(!email||email===card.email||email===this.handoff?.mail.inbox))

@@ -73,6 +73,7 @@ if(process.env.TEYA_HARNESS_ENABLED==='true'){
     write:createOpenCodeRunner({apiKey,agentId:required('KEIKI_PAGE_AGENT')}),
     review:createOpenCodeRunner({apiKey,agentId:required('KEIKI_REVIEW_AGENT')}),
     send:privateMessenger(review.history,required('KEIKI_NOTICE_API_KEY'))});
+  review.draftReviewer=harness.review;
   await harness.start();
 }
 const server = createApp(workflow,undefined,review,process.env.KEIKI_IDENTITY_SECRET,voice,narration,exampleDelivery,harness);

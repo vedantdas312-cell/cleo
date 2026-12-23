@@ -1,0 +1,163 @@
+import test,{type TestContext} from 'node:test';
+import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
+import {setTimeout as wait} from 'node:timers/promises';
+import {Pool} from 'pg';
+import {PostgresStore} from '../src/store.ts';
+import {LegalSkillLibrary} from '../src/legal-skills.ts';
+import {DraftSkillGate} from '../src/draft-skill-gate.ts';
+import {HarnessLedger} from '../src/harness/ledger.ts';
+import {LegalHarness} from '../src/harness/service.ts';
+import {foundations,validateScope,type RecordOfWork,type Run,type Scope,type Task} from '../src/harness/plan.ts';
+import {privateMessenger,type Outgoing} from '../src/harness/transport.ts';
+import {inspectDocx} from '../src/docx.ts';
+
+const database=process.env.INTAKE_TEST_DATABASE_URL;
+const caller={agent:'teya',line:'line',auth:'signed' as const,owner:'owner',messageId:'a'};
+const gap='Can your provider train on client data?';
+const request='Write our privacy policy now, even if a point is open.';
+const task:Task={key:'policy',group:'privacy',objective:'Write a short policy.',type:'privacy_policy',
+  action:'prepare',delivery:'here',authority:null,immediate:request,gaps:[gap],decision:'Client requests a working copy.',specialists:[]};
+const initial:Scope={goal:'Privacy policy',depth:'Short',facts:[],tasks:[task],
+  question:{task:'policy',text:gap,choices:['Yes','No']}};
+const body={workflow:'legal-v1'};
+const approve:Run=async({prompt})=>{
+  const data=JSON.parse(prompt);
+  return JSON.stringify(data.candidate?{approved:true,issues:[]}:
+    {covered:data.sources.map((s:{id:string})=>s.id),expectations:['Check latest instructions'],findings:[],openItems:[]});
+};
+function product(working:boolean){
+  return {key:'policy',summary:working?'Training is open.':'Updated training.',answer:null,
+    draft:{title:'Privacy Policy',blocks:[{kind:'heading',text:'Training'},
+      {kind:'paragraph',text:working?'Our provider processes inputs.':'Our provider may not train on client data.'}]},
+    changes:working?[]:['may not train on client data'],openItems:working?[{section:'Training',question:gap}]:[],citations:[]};
+}
+async function fixture(t:TestContext){
+  const namespace='teya_case_'+randomUUID().replaceAll('-','');
+  const pool=new Pool({connectionString:database,options:'-c search_path='+namespace});
+  const store=new PostgresStore(database!);
+  await store.pool.end();
+  store.pool=pool;
+  t.after(async()=>{await pool.query('DROP SCHEMA IF EXISTS '+namespace+' CASCADE');await pool.end();});
+  await pool.query('CREATE SCHEMA '+namespace);
+  await store.migrate();
+  const ledger=new HarnessLedger(pool);
+  await ledger.init();
+  const sent:Outgoing[]=[];
+  const observed:string[][]=[];
+  const history={latest:async()=>({id:'a',text:request,direction:'inbound' as const,createdAt:'2026-01-01T10:00:00Z'})};
+  const write:Run=async({prompt,skills})=>{
+    observed.push(skills!.map(s=>s.id));
+    const data=JSON.parse(prompt);
+    const working=data.turns.length===1;
+    if(data.catalog)return JSON.stringify(working?initial:{...initial,tasks:[{...task,immediate:null,gaps:[]}],question:null});
+    return JSON.stringify([product(working)]);
+  };
+  const options={ledger,store,history,write,review:approve,send:async(_owner:string,_id:string,_key:string,out:Outgoing)=>{sent.push(out);},
+    gate:new DraftSkillGate('test-only'),library:new LegalSkillLibrary(),waitMs:3000};
+  const done=async()=>{
+    for(let i=0;i<200;i++){
+      const rows=await pool.query("SELECT status FROM teya_harness_jobs WHERE status NOT IN ('done','superseded')");
+      if(!rows.rowCount)return;
+      await wait(15);
+    }
+    assert.fail('Queue did not settle');
+  };
+  return {options,observed,sent,pool,done};
+}
+
+test('standalone policy uses scoped skills, sends a reviewed working file and resumes once after restart',{skip:!database},async t=>{
+  const {options,observed,sent,done}=await fixture(t);
+  const first=new LegalHarness(options);
+  const reply=await first.submit(caller,body,request);
+  assert.equal(reply.status,'clarify');
+  assert.deepEqual('choices' in reply&&reply.choices,['Yes','No']);
+  await done();
+  const work_id=String('work_id' in reply&&reply.work_id);
+  assert.deepEqual(observed[0],[...foundations,'lawve-matter-intake-scoping']);
+  assert.deepEqual(observed[1],['cleo-document-drafting','general-legal-privacy-policy-gdpr','general-legal-privacy-policy-us']);
+  assert.equal(sent.length,1);
+  const text=async(i:number)=>(await inspectDocx(sent[i].bytes!)).paragraphs.map(p=>p.text).join('\n');
+  assert.match(await text(0),/WORKING DRAFT.*DO NOT SIGN/);
+  assert.match(await text(0),/Open item: Can your provider/);
+  assert.doesNotMatch(await text(0),/General Legal/);
+  first.stop();
+  options.history.latest=async()=>({id:'b',text:'2, no training.',direction:'inbound',createdAt:'2026-01-02T10:00:00Z'});
+  const next=new LegalHarness(options);
+  const submit=()=>next.submit({...caller,messageId:'b'},{...body,work_id});
+  await Promise.all([submit(),submit()]);
+  await done();
+  await submit();
+  assert.equal(sent.length,2);
+  assert.match(await text(1),/Version 2.*\nTraining\nOur provider may not train/u);
+  assert.doesNotMatch(await text(1),/WORKING DRAFT|Open item|General Legal/u);
+  const saved=(await options.ledger.read('owner',work_id)).state as RecordOfWork;
+  assert.equal(saved.results[0].status,'accepted');
+  assert.equal(saved.turns.length,2);
+  assert.equal((await next.submit({...caller,owner:'another-owner',messageId:'b'},{...body,work_id})).status,'unverified');
+  assert.equal((await next.submit({...caller,messageId:'b'},{...body,source_id:saved.results[0].draftId})).status,'unverified');
+});
+
+test('missing facts wait without an explicit immediate instruction, late questions use plain iMessage once',{skip:!database},async t=>{
+  const {options,sent,done}=await fixture(t);
+  const service=new LegalHarness({...options,waitMs:0,write:async()=>{
+    await wait(12);
+    return JSON.stringify({...initial,tasks:[{...task,action:'wait',immediate:null}]});
+  }});
+  await service.submit(caller,body);await done();
+  assert.equal(sent.length,1);
+  assert.equal(sent[0].bytes,undefined);
+  assert.match(sent[0].text,/1\. Yes\n2\. No/);
+});
+
+test('independent rejection blocks delivery after a single repair attempt',{skip:!database},async t=>{
+  const {options,sent,done,observed}=await fixture(t);
+  const service=new LegalHarness({...options,review:async input=>JSON.parse(input.prompt).candidate?
+    JSON.stringify({approved:false,issues:['Unverified claim']}):approve(input)});
+  await service.submit(caller,body);await done();
+  assert.equal(sent.length,0);
+  assert.equal(observed.length,3);
+});
+
+test('a later cancellation arriving during review supersedes the pending output',{skip:!database},async t=>{
+  const {options,sent,done}=await fixture(t);
+  const started=Promise.withResolvers<void>();
+  const service=new LegalHarness({...options,review:async input=>{
+    started.resolve();
+    await new Promise<void>(resolve=>input.signal!.addEventListener('abort',()=>resolve(),{once:true}));
+    return approve(input);
+  },write:async input=>JSON.parse(input.prompt).turns.length>1?
+    JSON.stringify({...initial,tasks:[{...task,action:'cancel'}],question:null}):options.write(input)});
+  const reply=await service.submit(caller,body);
+  await started.promise;
+  options.history.latest=async()=>({id:'b',text:'Stop.',direction:'inbound',createdAt:'2026-01-01T10:01:00Z'});
+  await service.submit({...caller,messageId:'b'},{...body,work_id:'work_id' in reply&&reply.work_id});
+  await done();
+  assert.equal(sent.length,0);
+});
+
+test('scope rejects lost tasks, silent releases and invented permission for incomplete drafts',()=>{
+  const state:RecordOfWork={caller,turns:[{id:'a',text:'Please advise',createdAt:'2026-03-01'}],results:[],
+    scope:{...initial,tasks:[{...task,delivery:'hold'}]}};
+  assert.throws(()=>validateScope({...initial,tasks:[]},state),/Lost/);
+  assert.throws(()=>validateScope(initial,state),/hold/);
+  assert.throws(()=>validateScope(initial,{...state,scope:undefined}),/Incomplete/);
+});
+
+test('private transport uses the exact verified destination and never retries ambiguous responses',async()=>{
+  let posts=0;
+  let latest='a';
+  const send=privateMessenger({destination:async()=> 'verified',
+    messages:async()=>[{id:latest,direction:'inbound',text:'test',createdAt:'2026-02-01'}]},'test-only',async(url,init)=>{
+      posts++;
+      assert.match(String(url),/messaging\/files$/);
+      assert.equal((init!.body as FormData).get('target'),'{"conversationId":"verified"}');
+      assert.equal((init!.headers as Headers).get('Idempotency-Key')?.length,64);
+      return Response.json({status:'queued',conversationId:'verified',operationId:'op'},{status:202});
+    });
+  const attempt=()=>send('owner','a','result',{text:'file',filename:'policy.docx',bytes:Buffer.from('x')},new AbortController().signal);
+  await assert.rejects(attempt(),/unconfirmed/);
+  latest='b';
+  await assert.rejects(attempt(),/instruction/);
+  assert.equal(posts,1);
+});

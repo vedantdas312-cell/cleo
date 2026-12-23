@@ -58,7 +58,8 @@ export async function compose(deps:Dependencies,state:RecordOfWork,tasks:Task[],
     const ref=await gate.retrieve(id,state.caller,()=>library.get({skill_id:id}));
     if(!('references' in ref))throw Error('Unavailable workflow.');
     if('draft_skill_receipt' in ref&&typeof ref.draft_skill_receipt==='string')receipts.set(id,ref.draft_skill_receipt);
-    return {id,content:JSON.stringify(ref)};
+    return {id,content:JSON.stringify({name:ref.name,jurisdiction:ref.jurisdiction,eligibility:ref.eligibility,
+      notes:ref.integration_notes,requiresUserTemplate:ref.requires_user_template,references:ref.references})};
   }));
   const prior=new Map<string,DraftInput>();
   for(const t of tasks){
@@ -66,8 +67,8 @@ export async function compose(deps:Dependencies,state:RecordOfWork,tasks:Task[],
     if(id&&t.type!=='answer')prior.set(t.key,await loadDraft(store,owner,id));
   }
   const packet=[...sources,...Array.from(prior,([key,d])=>({id:'prior-'+key,text:[d.title,...d.blocks.map(b=>b.text)].join('\n')}))];
-  const instructions=[...state.turns.map(turn=>turn.text),
-    'Review this group only. Check the proposed delivery destinations against client limits, working draft authorization, latest changes and shared facts. Reject improper release. Other groups run independently. '+JSON.stringify({tasks,previousQuestion:state.scope?.question})];
+  const instructions=[...state.turns.map(turn=>turn.inReplyTo?JSON.stringify({question:turn.inReplyTo,clientAnswer:turn.text}):turn.text),
+    'Review this group only. Check the proposed delivery destinations against client limits, working draft authorization, latest changes and shared facts. Reject improper release. Other groups run independently. '+JSON.stringify({tasks,openQuestion:state.scope?.question})];
   let repair:string[]=[];
   for(let attempt=0;attempt<2;attempt++){
     signal.throwIfAborted();

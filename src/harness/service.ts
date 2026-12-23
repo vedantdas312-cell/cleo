@@ -1,15 +1,17 @@
 import { z } from 'zod';
-import { sha256 } from '../docx.ts';
+import { verifyHarnessDraftDocx } from './drafts.ts';
+import { inspectDocx, sha256, type RedlinePlan } from '../docx.ts';
 import type { DraftSkillCaller } from '../draft-skill-gate.ts';
 import type { History } from '../handoff/history.ts';
 import { matterNamespace, type Supermemory } from '../supermemory.ts';
 import { HarnessLedger, type HarnessJob } from './ledger.ts';
 import { compose, originals, type Dependencies } from './compose.ts';
+import { checkCandidate } from './verify.ts';
 import { intake, foundations, type RecordOfWork, type Scope } from './plan.ts';
 import type { Send } from './transport.ts';
 
 const id=z.string().regex(/^[a-f0-9]{64}$/);
-const handoff=z.strictObject({workflow:z.literal('legal-v1'),work_id:id.optional(),source_id:id.optional(),draft_id:id.optional()});
+const handoff=z.strictObject({workflow:z.literal('legal-v1'),work_id:id.optional(),reply_to:id.optional(),source_id:id.optional(),draft_id:id.optional()});
 type Options=Dependencies & {ledger:HarnessLedger; history:Pick<History,'latest'>; send:Send;
   memory?:Pick<Supermemory,'add'|'recall'>; waitMs?:number};
 const lease=15*60_000;
@@ -42,12 +44,27 @@ export class LegalHarness {
     }finally{this.polling=false;}
   }
 
+  get review(){return this.options.review;}
+
+  async reviewRedline(caller:DraftSkillCaller,source:Buffer,plan:RedlinePlan){
+    const {history,review}=this.options;
+    const turn=await history.latest(caller.owner);
+    if(!caller.messageId||turn.id!==caller.messageId||!turn.text?.trim())return false;
+    const original=await inspectDocx(source);
+    if(plan.sourceSha256!==original.sourceSha256||!plan.changes.length)return false;
+    const sources=original.paragraphs.filter(p=>p.text.trim()).map(p=>({id:p.id,text:p.text}));
+    const candidate=[{key:'redline',answer:JSON.stringify(plan.changes),
+      citations:plan.changes.map(c=>({id:c.paragraphId,quote:c.original}))}];
+    const verdict=await checkCandidate(review,{instructions:[turn.text],sources,candidate},AbortSignal.timeout(85000));
+    return verdict.approved&&(await history.latest(caller.owner)).id===turn.id;
+  }
+
   async submit(caller:DraftSkillCaller,input:unknown,stamped?:string){
     const parsed=handoff.safeParse(input);
     if(!caller.messageId||!parsed.success)return stopped;
-    const {work_id,source_id,draft_id}=parsed.data;
+    const {work_id,source_id,draft_id,reply_to}=parsed.data;
     const {owner,messageId}=caller;
-    if(source_id&&draft_id)return stopped;
+    if((source_id&&draft_id)||(reply_to&&!work_id))return stopped;
     const {ledger,history,store}=this.options;
     const latest=await history.latest(owner).catch(()=>undefined);
     if(!latest||latest.id!==messageId||!latest.text?.trim()||latest.text.length>12000||
@@ -55,15 +72,20 @@ export class LegalHarness {
     const matter=work_id??sha256(JSON.stringify(['work',owner,messageId]));
     if(source_id&&!await store.getSource(source_id,owner))return stopped;
     if(draft_id&&!await store.getDraft(draft_id,owner))return stopped;
-    const queued={status:'queued',work_id:matter,instruction:'Work is recorded. Keep work_id for follow-ups. No promises about completion or delivery. Never create or resend a file yourself.'};
+    const questionId=(turn:string)=>sha256(JSON.stringify([owner,matter,turn,'intake']));
+    const queued={status:'queued',work_id:matter,question_id:questionId(messageId),instruction:'Work is recorded. Keep work_id for follow-ups. No promises about completion or delivery. Never create or resend a file yourself.'};
     for(let attempt=0;attempt<3;attempt++){
       const current=await ledger.read(owner,matter);
       if(work_id&&!current.revision)return stopped;
       const prior=current.state as RecordOfWork;
       if(prior.turns?.some(turn=>turn.id===messageId))return {...queued,status:'recorded'};
       if(current.revision&&(!work_id||Date.parse(prior.turns.at(-1)!.createdAt)>=Date.parse(latest.createdAt)))return stopped;
+      const pending=prior.scope?.question;
+      const selection=/^\s*(?:[1-9]|yes|no|y|n|the (?:first|second|third) one)[.!?\s]*$/iu.test(latest.text);
+      if(reply_to&&(!pending||prior.planned!==current.revision||reply_to!==questionId(prior.turns.at(-1)!.id)))return stopped;
+      if(selection&&(!pending||!reply_to||prior.questionStatus==='unknown'))return stopped;
       const state:RecordOfWork={...prior,caller,results:prior.results??[],turns:[...(prior.turns??[]),
-        {id:latest.id,text:latest.text,createdAt:latest.createdAt}],questionStatus:undefined,blocked:undefined,
+        {id:latest.id,text:latest.text,createdAt:latest.createdAt,inReplyTo:pending}],questionStatus:undefined,blocked:undefined,
         ...(source_id||draft_id?{sourceId:source_id,draftId:draft_id}:{})};
       const status=await ledger.update(owner,matter,messageId,current.revision,state,{kind:'legal',payload:{}},current.stateVersion);
       if(status==='stale')continue;
@@ -83,8 +105,8 @@ export class LegalHarness {
         const offer:Offer=q=>{
           if(!waiting)return false;
           waiting=false;clearTimeout(timer);
-          resolve({status:'clarify',work_id:matter,question:q.text,choices:q.choices,
-            instruction:'Ask once here. For distinct choices use ask_question if available on this line. Otherwise number the options and accept free text. Pass the next reply with work_id.'});
+          resolve({status:'clarify',work_id:matter,question_id:questionId(messageId),question:q.text,choices:q.choices,
+            instruction:'Ask once here. For distinct choices use ask_question if available on this line. Otherwise number the options and accept free text. Pass the next reply with work_id and reply_to set to question_id.'});
           return true;
         };
         void this.background(job,offer).finally(finish);
@@ -117,12 +139,14 @@ export class LegalHarness {
       const sources=await originals(store,owner,state);
       if(state.planned!==revision){
         const hints=await Promise.race([recall,new Promise<undefined>(resolve=>setTimeout(()=>resolve(undefined),250).unref())]);
+        state.sourceDigest=sha256(JSON.stringify(sources));
         state.scope=await intake(write,library,state,sources,hints,signal);
         state.planned=revision;
         await save();
         void memory?.add(namespace,sha256(namespace+messageId),JSON.stringify(turn),'conversation',turn.createdAt)
           .catch(()=>console.warn('Legal memory sync unavailable.'));
       }
+      if(state.sourceDigest!==sha256(JSON.stringify(sources)))throw Error('Evidence changed.');
       const {question,tasks}=state.scope!;
       const dispatch=async(key:string,output:Parameters<Send>[3])=>{
         signal.throwIfAborted();
@@ -145,24 +169,42 @@ export class LegalHarness {
       const groups=Map.groupBy(active,t=>t.group);
       state.blocked=[];
       for(const [group,items] of groups){
-        const pending=items.filter(t=>!state.results.some(r=>r.key===t.key&&r.revision===revision));
-        if(!pending.length)continue;
         signal.throwIfAborted();
-        const bundle=await compose(this.options,state,items,sources,signal).catch(()=>undefined);
-        if(!bundle){state.blocked.push(group);continue;}
-        for(const t of pending){
-          const product=bundle.products.find(p=>p.key===t.key)!;
-          const file=bundle.files.get(t.key);
-          const previous=state.results.find(r=>r.key===t.key);
-          const version=(previous?.version??(state.draftId?1:0))+1;
-          const entry:RecordOfWork['results'][number]={key:t.key,revision,version,draftId:file?.id,
-            answer:product.answer,working:!!t.gaps.length,status:t.delivery==='hold'?'private':'ready',
-            skills:[...new Set([...foundations,...bundle.skills])]};
-          state.results=[...state.results.filter(r=>r.key!==t.key),entry];
+        const match=(key:string)=>state.results.find(r=>r.key===key&&r.revision===revision);
+        if(!items.every(t=>match(t.key))){
+          const bundle=await compose(this.options,state,items,sources,signal).catch(()=>undefined);
+          if(!bundle){state.blocked.push(group);continue;}
+          for(const t of items){
+            const product=bundle.products.find(p=>p.key===t.key)!;
+            const file=bundle.files.get(t.key);
+            const previous=state.results.find(r=>r.key===t.key);
+            const version=(previous?.version??(state.draftId?1:0))+1;
+            const entry:RecordOfWork['results'][number]={key:t.key,revision,version,draftId:file?.id,
+              answer:product.answer,summary:product.summary,outputHash:file?.outputSha256,
+              working:!!t.gaps.length,status:t.delivery==='hold'?'private':'ready',
+              skills:[...new Set([...foundations,'lawve-matter-intake-scoping',...bundle.skills])]};
+            state.results=[...state.results.filter(r=>r.key!==t.key),entry];
+          }
+          // Checkpoint the exact jointly reviewed set before attempting any send.
           await save();
-          if(t.delivery==='hold')continue;
-          entry.status=await dispatch('result-'+t.key,{text:product.answer??product.summary!,
-            ...(file?{bytes:file.bytes,filename:'Teya-'+t.key+'-v'+version+'.docx'}:{})});
+        }
+        for(const t of items){
+          const entry=match(t.key)!;
+          if(entry.status==='unknown'){state.blocked.push(group);break;}
+          if(entry.status!=='ready')continue;
+          const key='result-'+t.key;
+          const sent=await ledger.disposition(job,key);
+          if(sent)entry.status=sent==='sent'?'accepted':'unknown';
+          else{
+            const file=entry.draftId?await store.getDraft(entry.draftId,owner):undefined;
+            if(entry.draftId){
+              if(!file||file.driveKey||sha256(file.bytes)!==entry.outputHash)throw Error('Stored version changed.');
+              await verifyHarnessDraftDocx(file.bytes,file.input);
+            }
+            if(state.sourceDigest!==sha256(JSON.stringify(await originals(store,owner,state))))throw Error('Source changed.');
+            entry.status=await dispatch(key,{text:entry.answer??entry.summary!,
+              ...(file?{bytes:file.bytes,filename:'Teya-'+t.key+'-v'+entry.version+'.docx'}:{})});
+          }
           await save();
           if(entry.status==='unknown'){state.blocked.push(group);break;}
         }
