@@ -20,6 +20,7 @@ const task:Task={key:'policy',group:'privacy',objective:'Write a short policy.',
   action:'prepare',delivery:'here',authority:null,immediate:request,gaps:[gap],decision:'Client requests a working copy.',specialists:[]};
 const initial:Scope={goal:'Privacy policy',depth:'Short',facts:[],tasks:[task],
   question:{task:'policy',text:gap,choices:['Yes','No']}};
+const modelTask={...task,immediate:true,authority:false};
 const body={workflow:'legal-v1'};
 const approve:Run=async({prompt})=>{
   const data=JSON.parse(prompt);
@@ -30,7 +31,7 @@ function product(working:boolean){
   return {key:'policy',summary:working?'Training is open.':'Updated training.',answer:null,
     draft:{title:'Privacy Policy',blocks:[{kind:'heading',text:'Training'},
       {kind:'paragraph',text:working?'Our provider processes inputs.':'Our provider may not train on client data.'}]},
-    changes:working?[]:['may not train on client data'],openSections:working?['Training']:[],citations:[]};
+    openSections:working?['Training']:[],citations:[]};
 }
 async function fixture(t:TestContext){
   const namespace='teya_case_'+randomUUID().replaceAll('-','');
@@ -50,7 +51,7 @@ async function fixture(t:TestContext){
     observed.push(skills!.map(s=>s.id));
     const data=JSON.parse(prompt);
     const working=data.turns.length===1;
-    if(data.catalog)return JSON.stringify(working?{...initial,tasks:[{...task,immediate:'latest'}]}:{...initial,tasks:[{...task,immediate:null,gaps:[]}],question:null});
+    if(data.catalog)return JSON.stringify(working?{...initial,tasks:[modelTask]}:{...initial,tasks:[{...modelTask,immediate:false,gaps:[]}],question:null});
     return JSON.stringify({items:[product(working)]});
   };
   const options={ledger,store,history,write,review:approve,send:async(_owner:string,_id:string,_key:string,out:Outgoing)=>{sent.push(out);},
@@ -103,7 +104,7 @@ test('missing facts wait without an explicit immediate instruction, late questio
   const {options,sent,done}=await fixture(t);
   const service=new LegalHarness({...options,waitMs:0,write:async()=>{
     await wait(12);
-    return JSON.stringify({...initial,tasks:[{...task,action:'wait',immediate:null}]});
+    return JSON.stringify({...initial,tasks:[{...modelTask,action:'wait',immediate:false}]});
   }});
   await service.submit(caller,body);await done();
   assert.equal(sent.length,1);
@@ -130,7 +131,7 @@ test('a later cancellation arriving during review supersedes the pending output'
     await new Promise<void>(resolve=>input.signal!.addEventListener('abort',()=>resolve(),{once:true}));
     return approve(input);
   },write:async input=>JSON.parse(input.prompt).turns.length>1?
-    JSON.stringify({...initial,tasks:[{...task,immediate:null,action:'cancel'}],question:null}):options.write(input)});
+    JSON.stringify({...initial,tasks:[{...modelTask,immediate:false,action:'cancel'}],question:null}):options.write(input)});
   const reply=await service.submit(caller,body);
   await started.promise;
   await options.ledger.update('owner','e'.repeat(64),'other-message',0,{turns:[{id:'other-message'}]});
@@ -186,13 +187,13 @@ test('numbered replies require the exact question, including through a restart',
 test('related policy and terms are reviewed together, held terms stay private until explicit release',{skip:!database},async t=>{
   const {options,done,sent}=await fixture(t);
   const reviewed:string[][]=[];
-  const policy={...task,immediate:null,gaps:[]};
+  const policy={...modelTask,immediate:false,gaps:[]};
   const terms={...policy,key:'terms',type:'terms_of_use',delivery:'hold'};
   const service=new LegalHarness({...options,write:async input=>{
     const data=JSON.parse(input.prompt);
     if(data.catalog){
       const tasks=data.turns.length===1?[policy,terms]:[{...policy,action:'done'},
-        {...terms,action:'release',delivery:'here',authority:'latest'}];
+        {...terms,action:'release',delivery:'here',authority:true}];
       return JSON.stringify({...initial,tasks,question:null});
     }
     const original=product(false);
@@ -225,10 +226,10 @@ test('an unrelated verified result can leave while another writer is blocked',{s
   const service=new LegalHarness({...options,waitMs:5,write:async input=>{
     const data=JSON.parse(input.prompt);
     if(data.catalog)return JSON.stringify({...initial,question:null,tasks:['slow','fast'].map(key=>({
-      ...task,key,group:key,type:'answer',gaps:[],immediate:null}))});
+      ...modelTask,key,group:key,type:'answer',gaps:[],immediate:false}))});
     const key=data.tasks[0].key;
     if(key==='slow')await release.promise;
-    return JSON.stringify({items:[{key,answer:key,summary:null,draft:null,openSections:[],changes:[],citations:[]}]});
+    return JSON.stringify({items:[{key,answer:key,summary:null,draft:null,openSections:[],citations:[]}]});
   },send:async(owner,id,key,out)=>{await options.send(owner,id,key,out);first.resolve();}});
   await service.submit(caller,body);
   await first.promise;
@@ -408,4 +409,45 @@ test('native poll selections require the matching options and exact question ID'
   assert.equal((await submit('0'.repeat(64))).status,'unverified');
   assert.equal((await submit(reply_to)).status,'queued');
   await done();
+});
+
+test('a worker cannot invent immediate permission when the client asks to wait',{skip:!database},async t=>{
+  const {options,done,sent,pool}=await fixture(t);
+  const text='Wait to draft until I answer.';
+  options.history.latest=async()=>({direction:'inbound',id:'a',text,createdAt:'2026-01-01T10:00:00Z'});
+  const service=new LegalHarness(options);
+  const reply=await service.submit(caller,body,text);
+  assert.equal(reply.status,'clarify');
+  await done();
+  const {rows:[{state}]}=await pool.query('SELECT state FROM teya_harness_matters');
+  assert.equal(state.scope.tasks[0].action,'wait');
+  assert.equal(state.scope.tasks[0].immediate,null);
+  assert.equal(sent.length,0);
+});
+
+test('a bound vote can be withdrawn or changed until an ordinary turn expires it',{skip:!database},async t=>{
+  const {options,done,sent,pool}=await fixture(t);
+  const service=new LegalHarness(options);
+  const reply=await service.submit(caller,body);
+  await done();
+  const work_id='work_id' in reply&&reply.work_id;
+  const reply_to='question_id' in reply&&reply.question_id;
+  const submit=async(id:string,text:string,binding:unknown=reply_to)=>{
+    options.history.latest=async()=>({direction:'inbound',id,text,createdAt:'2026-01-02T10:00:0'+id+'Z'});
+    const result=await service.submit({...caller,messageId:id},{...body,work_id,reply_to:binding||undefined});
+    await done();
+    return result.status;
+  };
+  assert.equal(await submit('1','[Poll option selected: No]'),'queued');
+  const count=sent.length;
+  assert.equal(await submit('2','[Poll option deselected: No]','0'.repeat(64)),'unverified');
+  assert.equal(await submit('2','[Poll option deselected: No]'),'clarify');
+  assert.equal(sent.length,count);
+  const {rows:[{state}]}=await pool.query('SELECT state FROM teya_harness_matters');
+  assert.equal(state.scope.tasks[0].action,'wait');
+  assert.equal(await submit('3','[Poll option selected: Yes]'),'queued');
+  assert.equal(await submit('4','[Poll option deselected: No]'),'unverified');
+  assert.equal(await submit('5','[Poll option selected: No]'),'queued');
+  assert.equal(await submit('6','Our provider only processes inputs.',''),'queued');
+  assert.equal(await submit('7','[Poll option selected: Yes]'),'unverified');
 });

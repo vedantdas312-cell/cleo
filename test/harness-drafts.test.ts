@@ -82,3 +82,14 @@ test('long open items stay with their section without exceeding the Word heading
   assert.deepEqual(result.blocks[3],{kind:'paragraph',text:'Open item: '+question});
   assert.equal(result.blocks.at(-1)?.text,'Services: '+question);
 });
+
+test('revision evidence comes from changed paragraphs rather than labels or open-item metadata',async()=>{
+  const {changedParagraphs}=await import('../src/harness/compose.ts');
+  const previous=compileHarnessDraft({...base,workingRequested:true,
+    openItems:[{section:'Services',question:'Which services?'}]});
+  const relabelled=compileHarnessDraft({...base,version:3});
+  assert.throws(()=>changedParagraphs(previous,relabelled),/Unchanged revision/);
+  const added='Delete all notes after 14 days.';
+  relabelled.blocks.push({kind:'paragraph',text:added});
+  assert.deepEqual(changedParagraphs(previous,relabelled),[added]);
+});
