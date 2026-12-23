@@ -14,10 +14,16 @@ const TOPICS = {
   ai_governance_policy: ['anthropic-ai-governance-policy-starter'],
   convertible_note: ['cooley-series-seed-notes'],
   seed_equity: ['cooley-series-seed-equity'],
+  advisor_agreement: ['general-legal-advisor-agreement'],
+  cookie_notice: ['general-legal-cookie-notice'],
+  business_associate_agreement: ['general-legal-business-associate-agreement'],
+  commercial_agreement: ['anthropic-commercial-review'],
 } as const;
 
 type DraftType = keyof typeof TOPICS;
 const types = Object.keys(TOPICS) as DraftType[];
+// Additional routes require the harness's independent review and file checks.
+const harnessOnly = new Set<DraftType>(['advisor_agreement','cookie_notice','business_associate_agreement','commercial_agreement']);
 const isType = (type: unknown): type is DraftType => typeof type === 'string' && Object.hasOwn(TOPICS, type);
 const titleHints: Record<DraftType, RegExp> = {
   nda: /\b(?:nda|non\s*disclosure(?:\s+agreement)?|confidentiality\s+(?:agreement|undertaking))\b/,
@@ -30,6 +36,10 @@ const titleHints: Record<DraftType, RegExp> = {
   ai_governance_policy: /\b(?:ai|artificial\s+intelligence)\s+(?:governance\s+)?policy\b/,
   convertible_note: /\b(?:convertible|series\s+seed)\s+notes?\b/,
   seed_equity: /\b(?:series\s+seed\s+(?:preferred|equity|stock)|seed\s+equity)\b/,
+  advisor_agreement: /\badvis[oe]r(?:y)? (?:services? )?agreement\b/,
+  cookie_notice: /\bcookie (?:policy|notice)\b/,
+  business_associate_agreement: /\b(?:baa|business associate (?:agreement|addendum))\b/,
+  commercial_agreement: /\b(?:statement of work|sow|(?:pilot|trial|equipment loan|design partner|consulting|distribution|supply|independent contractor) agreement)\b/,
 };
 
 const ttlMs = 10 * 60_000;
@@ -54,10 +64,10 @@ const route = (type: DraftType) => ({
   instruction: 'Call get_review_skill for each required ID and read the actual references before composing. Pass each returned draft_skill_receipt in draft_skill_receipts on the standalone call. These references do not validate local law or authorize use of an unsuitable template.',
 });
 
-export function draftSkillRoute(type: unknown) {
-  return isType(type) ? { status: 'draft_skill_route', ...route(type) } : {
+export function draftSkillRoute(type: unknown, harness=false) {
+  return isType(type)&&(harness||!harnessOnly.has(type)) ? { status: 'draft_skill_route', ...route(type) } : {
     status: 'draft_type_unsupported',
-    supported_draft_types: types,
+    supported_draft_types: types.filter(t=>harness||!harnessOnly.has(t)),
     instruction: 'Confirm the real document type. SAFE, SAFT and client alert are not supported standalone file types, even with a retrieved workflow. If the real type is unsupported, explain the limitation and do not generate a file or relabel it as a supported type.',
   };
 }
@@ -103,8 +113,8 @@ export class DraftSkillGate {
     }
   }
 
-  check(type: unknown, title: string, receipts: unknown, caller: DraftSkillCaller) {
-    if (!isType(type)) {
+  check(type: unknown, title: string, receipts: unknown, caller: DraftSkillCaller, harness=false) {
+    if (!isType(type)||(!harness&&harnessOnly.has(type))) {
       audit('blocked', { reason: 'unsupported_type' });
       return draftSkillRoute(type);
     }
@@ -113,7 +123,12 @@ export class DraftSkillGate {
       return { status: 'draft_turn_required', instruction: 'No verified message ID. Stop drafting and retry only from a new inbound message with turn context.' };
     }
     const normalized = title.normalize('NFKC').toLowerCase().replace(/\p{Cf}/gu, '').replace(/[^a-z0-9]+/g, ' ');
-    const hints = types.filter(candidate => titleHints[candidate].test(normalized));
+    const hints = types.filter(candidate => (harness||!harnessOnly.has(candidate))&&titleHints[candidate].test(normalized));
+    if(type==='commercial_agreement'&&(hints.some(id=>id!==type)||
+      /\b(?:safe|saft|simple agreement for future (?:equity|tokens?)|client alert|financing|securities|convertible|equity investment)\b/.test(normalized))){
+      audit('blocked',{draft_type:type,reason:'reserved_instrument'});
+      return {status:'draft_type_unresolved',instruction:'Do not relabel a specialized or unsupported document as a commercial agreement.'};
+    }
     // The explicit route governs localized and custom titles. Reject clear conflicts.
     if (hints.length && !hints.includes(type)) {
       audit('blocked', { draft_type: type, reason: 'title_type_mismatch' });

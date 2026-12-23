@@ -47,6 +47,13 @@ export function compileHarnessDraft(input: {
     throw new DocumentError('Provide a positive version, a real YYYY-MM-DD date, and valid draft options.');
   }
   const source = validateDraft(input.draft);
+  // Only the server can set workflow status. Reject stale or duplicated
+  // markers rather than silently deleting a possible client restriction.
+  if(source.blocks.some(({text})=>
+    /^(?:working draft\s*[-–—]\s*do not sign or publish|draft for review|version \d+ · \d{4}-\d{2}-\d{2} · counsel review required|open items)$/iu.test(text)||
+    /(?:^open item:|\[open item:)/iu.test(text))){
+    throw new DocumentError('Draft contains workflow labels. Return only the document body.');
+  }
   const previous = input.previous ? validateDraft(input.previous) : undefined;
   if (previous && JSON.stringify(previous) === JSON.stringify(source)) {
     throw new DocumentError('The proposed draft is unchanged from the previous version.');

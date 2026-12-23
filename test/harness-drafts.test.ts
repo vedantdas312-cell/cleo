@@ -117,3 +117,10 @@ test('heading changes and confirmation of the last gap allow a reviewed revision
   renamed.blocks[1].text='Agreed services';
   assert.deepEqual(changedParagraphs(final,renamed),[]);
 });
+
+test('the writer cannot silently restore the old working label or invent workflow state on a finished revision',()=>{
+  for(const text of ['WORKING DRAFT — DO NOT SIGN OR PUBLISH','Version 1 · 2026-12-23 · Counsel review required',
+    'Open items','Services [Open item: Who is the provider?]','Open item: Which services?']){
+    assert.throws(()=>compileHarnessDraft({...base,draft:{...base.draft,blocks:[{kind:'heading',text},...base.draft.blocks]}}),/workflow labels/);
+  }
+});

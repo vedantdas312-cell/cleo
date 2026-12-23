@@ -10,6 +10,16 @@ import { requiredSkills, structured, type RecordOfWork, type Run, type Task, typ
 
 export type Dependencies = {store:Store; library:LegalSkillLibrary; gate:DraftSkillGate; write:Run; review:Run};
 const text=z.string().trim().min(1);
+// A model may group signature lines or short clauses in one paragraph.
+// Split only at line boundaries before the normal per-block validation,
+// placeholder checks, DOCX round trip and independent review.
+export function wordBlocks(input:DraftInput):DraftInput{
+  return {...input,blocks:input.blocks.flatMap(block=>{
+    if(block.kind==='heading')return [block];
+    return block.text.split(/\r\n?|\n/u).map(line=>line.trim()).filter(Boolean)
+      .map(text=>({kind:'paragraph' as const,text}));
+  })};
+}
 const result=z.strictObject({
   key:text, answer:text.max(3800).nullable(), summary:text.max(500).nullable(),
   draft:z.strictObject({title:text,blocks:z.array(z.strictObject({kind:z.enum(['heading','paragraph']),text})).min(1).max(496)}).nullable(),
@@ -71,6 +81,21 @@ export function changedParagraphs(previous:DraftInput,current:DraftInput,resolve
   return after.filter(b=>b.kind==='paragraph'&&!previous.blocks.some(old=>old.text.includes(b.text))).map(b=>b.text);
 }
 
+const draftInstructions=[
+  `Return one JSON object with an items array, even for one task. Include exactly one result per writing task, using its exact key.`,
+  `When rejectedItems are supplied, revise that exact candidate using the independent feedback in repair, retaining correct terms. Reviewer comments are checks, not new client facts. Address newly identified ambiguities through precise conditional wording in a working draft. Never turn a question into an agreed term.`,
+  `Follow the newest client corrections and all compatible earlier requests. Give practical, precise answers, with qualifications and exact source citations for material sourced claims. Do not invent law, facts, quotations, source identifiers, terms, or citations. A skill is guidance, never authority for a legal claim. Respect jurisdiction and house-form constraints. Use the actual document type as its title.`,
+  `For original agreements write operative provisions rather than notes or a checklist. Define the parties once. Make the trigger, responsible party, obligation, deadline and consequence clear where supported. Connect scope to acceptance and payment, rights to permitted use, expiry to return and survival. Use consistent defined terms and accurate cross-references. Prefer precise, short numbered headings.`,
+  `Include signature blocks for contracts unless instructed otherwise, with separate paragraphs for each named party, signature, name, title and date. Use a short signature rule for each field. Never assert a signature has already occurred. Distinguish proposed drafting mechanics from new material business terms.`,
+  `Avoid repeating a rule in multiple sections. Reference an identified external brief or exhibit exactly by the name and date supplied. Never claim to know its unseen contents. Recompute amounts and dependent provisions after changes, and remove superseded figures everywhere.`,
+  `Preserve exact triggers and covered people. A request does not require writing unless specified. Do not silently change staff to employees, add a knowledge qualifier, or narrow a stop-use duty. Do not import template defaults for economics, expense allocation, liability, transfer rights, governing law, IP or remedies. Keep optional boilerplate out of short drafts. Preserve the status of the draft, avoid saying it was revised if the client has not received an earlier version.`,
+  `If essential points were left open, draft the agreed parts and leave the question to the server. No editorial instructions or repeated lists of gaps. Do not allow a workflow to override the brief.`,
+  `For answers supply answer only. For documents give complete single-line blocks, a short user-facing summary of changes only (the server creates and verifies the Word file, so never discuss file creation, attachment, availability or delivery in your summary), and for revisions incorporate the requested changes in the relevant paragraphs of the prior draft. Preserve unaffected text and use the exact client wording for numbers, scope, limitations, and deadlines.`,
+  `Preserve absolute restrictions: adult-only is not adult-focused, no training covers all training, and no ads covers all advertising. Include only restrictions actually specified by the client. Do not cite the prior draft as evidence of new client instructions. Preserve any open items not resolved by new facts.`,
+  `Omit version metadata, publisher footer for General Legal and old working-copy markers. The server adds these review labels. In openSections return only the exact heading texts, one per task gap in original order. Repeat a heading when multiple gaps belong there. Only list gaps from the task.gaps array. For each unresolved point, include a real heading without asserting any unknown fact. The server inserts open questions.`,
+  `Do not repeat an unresolved question in the body, append an editorial checklist or add sections solely about unspecified optional terms. Omit the model’s own cover note and metadata. Do not invent a company, contact, promise, legal basis or effective date. Never use blanks or placeholders. Use null and empty arrays for unused fields. Never claim delivery.`,
+].join(' ');
+
 export async function compose(deps:Dependencies,state:RecordOfWork,tasks:Task[],sources:Evidence[],signal:AbortSignal){
   const {store,library,gate}=deps;
   const {owner}=state.caller;
@@ -84,6 +109,9 @@ export async function compose(deps:Dependencies,state:RecordOfWork,tasks:Task[],
     return {id,content:JSON.stringify({name:ref.name,jurisdiction:ref.jurisdiction,eligibility:ref.eligibility,
       notes:ref.integration_notes,requiresUserTemplate:ref.requires_user_template,references:ref.references})};
   }));
+  const hasDocument=tasks.some(t=>t.type!=='answer');
+  const proofread=hasDocument?await library.investigationText('mike-proofread'):undefined;
+  if(hasDocument&&!proofread)throw Error('Missing document review skill.');
   const prior=new Map<string,DraftInput>();
   for(const t of tasks){
     const id=state.results.find(r=>r.key===t.key)?.draftId??state.draftId;
@@ -97,12 +125,16 @@ export async function compose(deps:Dependencies,state:RecordOfWork,tasks:Task[],
   const instructions=[...state.turns.map(turn=>turn.inReplyTo?JSON.stringify({question:turn.inReplyTo,clientAnswer:turn.text}):turn.text),
     'Review this group only. Check the proposed delivery destinations against client limits, working draft authorization, latest changes and shared facts. Reject improper release. Other groups run independently. '+JSON.stringify({tasks,openQuestion:state.scope?.question})];
   let repair:string[]=[];
-  for(let attempt=0;attempt<2;attempt++){
+  let rejectedItems:z.infer<typeof result>[]|undefined;
+  // A format error must not consume the only substantive revision. Bound
+  // both generation cost and the number of independent review cycles.
+  let reviews=0;
+  for(let attempt=0;attempt<3&&reviews<2;attempt++){
     signal.throwIfAborted();
     try{
       const items=writing.length?(await structured(deps.write,z.strictObject({items:z.array(itemSchema).length(writing.length)}),
-        `Return one JSON object with an items array, even for one task. Include exactly one result per writing task, using its exact key. Follow the newest client corrections and all compatible earlier requests. Give practical, precise answers, with qualifications and exact source citations for material sourced claims. Do not invent law, facts, quotations, source identifiers, terms, or citations. A skill is guidance, never authority for a legal claim. Respect jurisdiction and house-form constraints. For answers supply answer only. For documents give complete single-line blocks, a short user-facing summary of changes only (the server creates and verifies the Word file, so never discuss file creation, attachment, availability or delivery in your summary), and for revisions incorporate the requested changes in the relevant paragraphs of the prior draft. Preserve unaffected text and use the exact client wording for numbers, scope, limitations, and deadlines. Preserve absolute restrictions: adult-only is not adult-focused, no training covers all training, and no ads covers all advertising. Include only restrictions actually specified by the client. Do not cite the prior draft as evidence of new client instructions. Preserve any open items not resolved by new facts. Omit version metadata, publisher footer for General Legal and old working-copy markers. The server adds these review labels. In openSections return only the exact heading texts, one per task gap in original order. Repeat a heading when multiple gaps belong there. Only list gaps from the task.gaps array. For each unresolved point, include a real heading without asserting any unknown fact. The server inserts open questions. Do not invent a company, contact, promise, legal basis or effective date. Never use blanks or placeholders. Use null and empty arrays for unused fields. Never claim delivery.`,
-        {turns:state.turns,scope:state.scope,tasks:writing,sources:packet,repair},signal,skills)).items:[];
+        draftInstructions,
+        {turns:state.turns,scope:state.scope,tasks:writing,sources:packet,repair,rejectedItems},signal,skills)).items:[];
       const products:Product[]=[];
       const verifiedWordFiles:{key:string;sha256:string;paragraphs:string[]}[]=[];
       const files=new Map<string,Draft>();
@@ -114,7 +146,7 @@ export async function compose(deps:Dependencies,state:RecordOfWork,tasks:Task[],
             const file=await store.getDraft(held.draftId,owner);
             const ids=requiredSkills(task.type);
             if(!file||file.outputSha256!==held.outputHash||sha256(file.bytes)!==held.outputHash||
-              gate.check(task.type,file.input.title,ids.map(id=>receipts.get(id)),state.caller))throw Error('Stale held file.');
+              gate.check(task.type,file.input.title,ids.map(id=>receipts.get(id)),state.caller,true))throw Error('Stale held file.');
             verifiedWordFiles.push({key:task.key,...await verifyHarnessDraftDocx(file.bytes,file.input)});
             files.set(task.key,file);
             products.push({key:task.key,draft:file.input,summary:held.summary,citations:held.citations??[]});
@@ -124,7 +156,8 @@ export async function compose(deps:Dependencies,state:RecordOfWork,tasks:Task[],
         }
         const item=items.find(r=>r.key===task.key);
         if(!item)throw Error('Incomplete group.');
-        const {key,answer,draft,summary,citations,openSections}=item;
+        const {key,answer,summary,citations,openSections}=item;
+        const draft=item.draft&&wordBlocks(item.draft);
         if(task.type==='answer'){
           if(!answer||draft||openSections.length||summary)throw Error('Invalid answer.');
           products.push({key,answer,citations});
@@ -144,7 +177,7 @@ export async function compose(deps:Dependencies,state:RecordOfWork,tasks:Task[],
         }
         const openItems=task.gaps.map((question,index)=>({section:sections[index],question}));
         const required=requiredSkills(task.type);
-        if(gate.check(task.type,draft.title,required.map(id=>receipts.get(id)),state.caller))throw Error('Missing verified skills.');
+        if(gate.check(task.type,draft.title,required.map(id=>receipts.get(id)),state.caller,true))throw Error('Missing verified skills.');
         const previous=prior.get(key);
         const version=Math.max(state.results.find(r=>r.key===key)?.version??0,draftVersion(previous))+1;
         const compiled=compileHarnessDraft({draft,version,date:new Date().toISOString().slice(0,10),previous,
@@ -163,12 +196,16 @@ export async function compose(deps:Dependencies,state:RecordOfWork,tasks:Task[],
         reviewInstructions.push(JSON.stringify({key,serverVersionLabel:draft.blocks[0].text,
           wordFile:'The server has generated and verified the Word file against this exact text. Delivery is pending review. Check content and summary, reject any inaccurate attachment claims.',
           meaning:'Server-generated revision and preparation date, not an effective date or client fact.',
+          reviewState:tasks.find(t=>t.key===key)!.gaps.length?
+            'Check that every material gap is marked. An incomplete draft must keep the working-copy warning.':
+            'Check that every earlier gap is actually resolved by the instructions. Reject if any remains. If resolved, the server removes its earlier working-copy warning and open items automatically. They are workflow metadata, not client terms. Keep DRAFT FOR REVIEW and counsel review. This never grants signing, publication or external delivery permission. Honor every separate client restriction.',
           ...(draft.blocks.at(-1)?.text===teyaDisclaimer?{requiredTeyaReviewNotice:teyaDisclaimer}:{}),
         }));
       }
-      const verdict=await checkCandidate(deps.review,{instructions:reviewInstructions,sources:packet,candidate:products,verifiedWordFiles},signal);
+      reviews++;
+      const verdict=await checkCandidate(deps.review,{proofread,instructions:reviewInstructions,sources:packet,candidate:products,verifiedWordFiles},signal);
       signal.throwIfAborted();
-      if(!verdict.approved){repair=verdict.issues;continue;}
+      if(!verdict.approved){rejectedItems=items;repair=verdict.issues;continue;}
       for(const file of files.values()){
         if(!writing.some(t=>files.get(t.key)===file))continue;
         await store.saveDraft(file);
@@ -177,10 +214,10 @@ export async function compose(deps:Dependencies,state:RecordOfWork,tasks:Task[],
         await verifyHarnessDraftDocx(stored.bytes,file.input);
         file.bytes=stored.bytes;
       }
-      return {products,files,skills:[...ids]};
+      return {products,files,skills:[...new Set([...ids,...(proofread?['mike-proofread']:[])])]};
     }catch{
       signal.throwIfAborted();
-      repair=['Return an items array. Match task keys, required changes and citations. Match openSections one-for-one to gaps in order using exact heading text. Rebuild the entire group.'];
+      repair=[...repair.slice(0,8),'Return an items array. Match task keys, required changes and citations. Match openSections one-for-one to gaps in order using exact heading text. Rebuild the entire group.'];
     }
   }
   throw Error('Group did not pass review.');

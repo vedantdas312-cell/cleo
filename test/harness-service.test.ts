@@ -630,3 +630,42 @@ test('working permission for one named document does not release a separate docu
       {...state,turns:[{...state.turns[0],text:other}]}));
   }
 });
+
+test('a format retry leaves room for independent review and revision of the actual rejected draft',{skip:!database},async t=>{
+  const {options,done,sent}=await fixture(t);
+  let attempts=0,comparisons=0;
+  let catalogIds:string[]=[],repairInput:Record<string,unknown>|undefined;
+  const reviewerSkills:string[][]=[];
+  const service=new LegalHarness({...options,write:async input=>{
+    const packet=JSON.parse(input.prompt);
+    if(packet.catalog){
+      catalogIds=packet.catalog.map((row:string[])=>row[0]);
+      return options.write(input);
+    }
+    attempts++;
+    if(attempts===1)return JSON.stringify({items:[]});
+    const item=product(true);
+    if(attempts===2)item.draft.blocks[1].text='We always delete customer records.';
+    if(attempts===3)repairInput=packet;
+    return JSON.stringify({items:[item]});
+  },review:async input=>{
+    if(JSON.parse(input.prompt).candidate){
+      reviewerSkills.push(input.skills?.map(s=>s.id)??[]);
+      comparisons++;
+      if(comparisons===1)return JSON.stringify({approved:false,issues:['Remove unsupported deletion promise.']});
+    }
+    return approve(input);
+  }});
+  t.after(()=>service.stop());
+  const reply=await service.submit(caller,body,request);
+  assert.equal(reply.status,'clarify');
+  await done();
+  assert.equal(catalogIds.includes('mike-msa-draft'),false);
+  assert.equal(catalogIds.includes('mike-nda-review'),true);
+  assert.deepEqual(reviewerSkills,[['mike-proofread'],['mike-proofread']]);
+  assert.equal(attempts,3);
+  assert.deepEqual(repairInput?.repair,['Remove unsupported deletion promise.']);
+  assert.match(JSON.stringify(repairInput?.rejectedItems),/always delete/);
+  assert.equal(sent.length,1);
+  assert.doesNotMatch(JSON.stringify((await inspectDocx(sent[0].bytes!)).paragraphs),/always delete/);
+});
