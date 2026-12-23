@@ -106,7 +106,9 @@ export class LegalHarness {
       if(current.revision&&(!work_id||Date.parse(prior.turns.at(-1)!.createdAt)>=Date.parse(latest.createdAt)))return stopped;
       const pending=prior.planned===current.revision?prior.scope?.question:null;
       const expected=current.revision?questionId(prior.turns.at(-1)!.id,pending):undefined;
-      const selection=/^\s*(?:[0-9]+|yes|no|y|n|the (?:first|second|third) one)[.!?\s]*$/iu.test(latest.text);
+      const poll=/^\[Poll option (?:selected|deselected): (.+)\]$/u.exec(latest.text.trim());
+      if(poll&&!pending?.choices.includes(poll[1]))return stopped;
+      const selection=!!poll||/^\s*(?:[0-9]+|yes|no|y|n|the (?:first|second|third) one)[.!?\s]*$/iu.test(latest.text);
       if(reply_to&&reply_to!==expected)return stopped;
       if(selection&&(!pending||!reply_to||!prior.questionStatus||prior.questionStatus==='unknown'||
         (/^\d+$/.test(latest.text.trim())&&(!Number(latest.text)||Number(latest.text)>pending.choices.length))))return stopped;
@@ -127,7 +129,7 @@ export class LegalHarness {
       return new Promise<Record<string,unknown>>(resolve=>{
         let waiting=true;
         const finish=()=>{waiting=false;clearTimeout(timer);resolve(queued);};
-        const timer=setTimeout(finish,this.options.waitMs??12000);
+        const timer=setTimeout(finish,this.options.waitMs??45000);
         const offer:Offer=q=>{
           if(!waiting)return false;
           waiting=false;clearTimeout(timer);

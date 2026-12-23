@@ -74,3 +74,11 @@ test('DOCX verification checks complete round trip and required changes', async 
   await assert.rejects(() => verifyHarnessDraftDocx(file.bytes, draft, previous, ['ninety days']), DocumentError);
   await assert.rejects(() => verifyHarnessDraftDocx(file.bytes, draft, draft), DocumentError);
 });
+
+test('long open items stay with their section without exceeding the Word heading limit',()=>{
+  const question='Which services are included? '.repeat(8).trim();
+  const result=compileHarnessDraft({...base,workingRequested:true,openItems:[{section:'Services',question}]});
+  assert.equal(result.blocks[2].text,'Services');
+  assert.deepEqual(result.blocks[3],{kind:'paragraph',text:'Open item: '+question});
+  assert.equal(result.blocks.at(-1)?.text,'Services: '+question);
+});

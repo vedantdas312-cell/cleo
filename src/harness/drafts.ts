@@ -4,7 +4,7 @@ import { draftGaps } from '../draft-readiness.ts';
 
 export type HarnessOpenItem = { section: string; question: string };
 
-const teyaDisclaimer = 'Please note — This document was prepared with the assistance of Teya for your review. It does not constitute legal advice. Receiving or using this document does not, by itself, create an attorney-client relationship with any lawyer or law firm. Please have a qualified attorney review and approve it before relying on, signing or distributing it.';
+export const teyaDisclaimer = 'Please note — This document was prepared with the assistance of Teya for your review. It does not constitute legal advice. Receiving or using this document does not, by itself, create an attorney-client relationship with any lawyer or law firm. Please have a qualified attorney review and approve it before relying on, signing or distributing it.';
 
 // This is the exact publisher footer used by the bundled General Legal forms.
 // Whitespace is flexible because the source templates contain inconsistent spacing.
@@ -64,15 +64,19 @@ export function compileHarnessDraft(input: {
     if (headingIndex < 0) throw new DocumentError(`Open item ${index + 1} must refer to an existing section heading.`);
     return { section, question, headingIndex };
   });
-  const blocks = source.blocks.map((block, index) => {
+  if (draftGaps(source).length) throw new DocumentError('Draft contains unfinished placeholders.');
+  const blocks = source.blocks.flatMap((block, index): DraftInput['blocks'] => {
     let text = input.generalLegal ? removeGeneralLegalBoilerplate(block.text) : block.text.trim();
-    if (!text) return null;
+    if (!text) return [];
     const markers = items.filter(item => item.headingIndex === index);
     if (markers.length) {
-      text += ' ' + markers.map(item => `[Open item: ${item.question}]`).join(' ');
+      const marked = text + ' ' + markers.map(item => `[Open item: ${item.question}]`).join(' ');
+      if (marked.length > 200) return [{ kind: block.kind, text },
+        ...markers.map(item => ({kind: 'paragraph' as const, text: 'Open item: ' + item.question}))];
+      text = marked;
     }
-    return { kind: block.kind, text };
-  }).filter((block): block is NonNullable<typeof block> => block !== null);
+    return [{ kind: block.kind, text }];
+  });
 
   // Remove only the known vendor footer. Other source credits remain untouched.
   if (input.generalLegal) {

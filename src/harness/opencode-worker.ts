@@ -73,6 +73,8 @@ const complete = (job: Job, execution: AbortController) => Effect.scoped(Effect.
     };
     return fetch(endpoint, {method: 'POST', headers, redirect: 'error', signal: request.signal, body: JSON.stringify({
       model: job.agentId, stream: true, stream_options: {include_usage: true}, tool_choice: 'none',
+      ...(job.responseSchema ? {response_format:{type:'json_schema',
+        json_schema:{name:'teya_result',schema:job.responseSchema}}} : {}),
       max_completion_tokens: 8_192,
       messages: [{role: 'system', content: system}, {role: 'user', content: job.prompt}],
     })});

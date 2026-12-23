@@ -8,6 +8,7 @@ export type OpenCodeInput = {
   system: string;
   prompt: string;
   signal?: AbortSignal;
+  responseSchema?: Record<string, unknown>;
   skills?: ReadonlyArray<{id: string; content: string}>;
 };
 
@@ -29,14 +30,14 @@ export function createOpenCodeRunner(config: {
   if (testEndpoint && (apiKey !== 'synthetic-opencode-test-key' || !/^http:\/\/127\.0\.0\.1:[0-9]+$/u.test(testEndpoint)))
     throw new Error('OpenCode test endpoint requires the synthetic test credential and IPv4 loopback.');
 
-  return async ({system, prompt, skills, signal: callerSignal}: OpenCodeInput): Promise<string> => {
+  return async ({system, prompt, skills, responseSchema, signal: callerSignal}: OpenCodeInput): Promise<string> => {
     const deadline = AbortSignal.timeout(timeoutMs);
     const signal = callerSignal ? AbortSignal.any([callerSignal, deadline]) : deadline;
     signal.throwIfAborted();
     const directory = await mkdtemp(join(await realpath(tmpdir()), 'teya-opencode-'));
     try {
       signal.throwIfAborted();
-      const request = JSON.stringify({apiKey, agentId, baseURL: testEndpoint ?? keiki, system, prompt, skills});
+      const request = JSON.stringify({apiKey, agentId, baseURL: testEndpoint ?? keiki, system, prompt, skills, responseSchema});
       return await new Promise<string>((resolve, reject) => {
         const child = spawn(process.execPath, [
           '--disable-warning=ExperimentalWarning', '--max-old-space-size=256', worker,

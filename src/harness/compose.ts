@@ -4,7 +4,7 @@ import { createDraftDocx, type DraftInput } from '../draft-docx.ts';
 import type { Store, Draft } from '../store.ts';
 import type { LegalSkillLibrary } from '../legal-skills.ts';
 import type { DraftSkillGate } from '../draft-skill-gate.ts';
-import { compileHarnessDraft, verifyHarnessDraftDocx } from './drafts.ts';
+import { compileHarnessDraft, verifyHarnessDraftDocx, teyaDisclaimer } from './drafts.ts';
 import { checkCandidate } from './verify.ts';
 import { requiredSkills, structured, type RecordOfWork, type Run, type Task, type Evidence } from './plan.ts';
 
@@ -13,7 +13,7 @@ const text=z.string().trim().min(1);
 const result=z.strictObject({
   key:text, answer:text.max(3800).nullable(), summary:text.max(500).nullable(),
   draft:z.strictObject({title:text,blocks:z.array(z.strictObject({kind:z.enum(['heading','paragraph']),text})).min(1).max(496)}).nullable(),
-  openItems:z.array(z.strictObject({section:text,question:text})),
+  openSections:z.array(text.max(200)).max(12),
   changes:z.array(text).max(40),
   citations:z.array(z.strictObject({id:text,quote:text})),
 });
@@ -76,6 +76,9 @@ export async function compose(deps:Dependencies,state:RecordOfWork,tasks:Task[],
     if(id&&t.type!=='answer')prior.set(t.key,await loadDraft(store,owner,id));
   }
   const writing=tasks.filter(t=>t.action==='prepare');
+  const itemSchema=writing.length===1 ? result.extend({
+    key:z.literal(writing[0].key),openSections:z.array(text.max(200)).length(writing[0].gaps.length),
+  }) : result;
   const packet=[...sources,...Array.from(prior,([key,d])=>({id:'prior-'+key,text:[d.title,...d.blocks.map(b=>b.text)].join('\n')}))];
   const instructions=[...state.turns.map(turn=>turn.inReplyTo?JSON.stringify({question:turn.inReplyTo,clientAnswer:turn.text}):turn.text),
     'Review this group only. Check the proposed delivery destinations against client limits, working draft authorization, latest changes and shared facts. Reject improper release. Other groups run independently. '+JSON.stringify({tasks,openQuestion:state.scope?.question})];
@@ -83,9 +86,9 @@ export async function compose(deps:Dependencies,state:RecordOfWork,tasks:Task[],
   for(let attempt=0;attempt<2;attempt++){
     signal.throwIfAborted();
     try{
-      const items=writing.length?await structured(deps.write,z.array(result).length(writing.length),
-        `Prepare one result for every task in this group, using its exact key. Follow the newest client corrections and all compatible earlier requests. Give practical, precise answers, with qualifications and exact source citations for material sourced claims. Do not invent law, facts, quotations, source identifiers, terms, or citations. A skill is guidance, never authority for a legal claim. Respect jurisdiction and house-form constraints. For answers supply answer only. For documents give complete single-line blocks, a short user-facing summary of changes, and for revisions exact new phrases from changed paragraphs in changes. Preserve unaffected text. Omit version metadata, publisher footer for General Legal and old working-copy markers. The server adds these review labels. For each gap put the exact gap text as question in openItems and match section to a real heading. Never use blanks or placeholders. Use null and empty arrays for unused fields. Never claim delivery.`,
-        {turns:state.turns,scope:state.scope,tasks:writing,sources:packet,repair},signal,skills):[];
+      const items=writing.length?(await structured(deps.write,z.strictObject({items:z.array(itemSchema).length(writing.length)}),
+        `Return one JSON object with an items array, even for one task. Include exactly one result per writing task, using its exact key. Follow the newest client corrections and all compatible earlier requests. Give practical, precise answers, with qualifications and exact source citations for material sourced claims. Do not invent law, facts, quotations, source identifiers, terms, or citations. A skill is guidance, never authority for a legal claim. Respect jurisdiction and house-form constraints. For answers supply answer only. For documents give complete single-line blocks, a short user-facing summary of changes, and for revisions exact new phrases from changed paragraphs in changes. For first drafts changes must be empty. Preserve unaffected text. Omit version metadata, publisher footer for General Legal and old working-copy markers. The server adds these review labels. In openSections return only the exact heading texts, one per task gap in original order. Repeat a heading when multiple gaps belong there. Only list gaps from the task.gaps array. For each unresolved point, include a real heading without asserting any unknown fact. The server inserts open questions. Do not invent a company, contact, promise, legal basis or effective date. Never use blanks or placeholders. Use null and empty arrays for unused fields. Never claim delivery.`,
+        {turns:state.turns,scope:state.scope,tasks:writing,sources:packet,repair},signal,skills)).items:[];
       const products:Product[]=[];
       const files=new Map<string,Draft>();
       for(const task of tasks){
@@ -106,14 +109,14 @@ export async function compose(deps:Dependencies,state:RecordOfWork,tasks:Task[],
         }
         const item=items.find(r=>r.key===task.key);
         if(!item)throw Error('Incomplete group.');
-        const {key,answer,draft,summary,citations,openItems,changes}=item;
+        const {key,answer,draft,summary,citations,openSections,changes}=item;
         if(task.type==='answer'){
-          if(!answer||draft||openItems.length||summary)throw Error('Invalid answer.');
+          if(!answer||draft||openSections.length||summary)throw Error('Invalid answer.');
           products.push({key,answer,citations});
           continue;
         }
-        if(!draft||answer||!summary||openItems.length!==task.gaps.length||
-          task.gaps.some(g=>!openItems.some(o=>o.question===g)))throw Error('Missing draft sections.');
+        if(!draft||answer||!summary||openSections.length!==task.gaps.length)throw Error('Missing draft sections.');
+        const openItems=task.gaps.map((question,index)=>({section:openSections[index],question}));
         const required=requiredSkills(task.type);
         if(gate.check(task.type,draft.title,required.map(id=>receipts.get(id)),state.caller))throw Error('Missing verified skills.');
         const previous=prior.get(key);
@@ -123,12 +126,20 @@ export async function compose(deps:Dependencies,state:RecordOfWork,tasks:Task[],
           openItems,workingRequested:!!task.immediate});
         if(previous&&(!changes.length||body(previous)===body(compiled)))throw Error('Unchanged revision.');
         const {bytes,outputSha256}=await createDraftDocx(compiled);
-        await verifyHarnessDraftDocx(bytes,compiled,previous,changes);
+        await verifyHarnessDraftDocx(bytes,compiled,previous,previous?changes:[]);
         const id=sha256(JSON.stringify(['teya-reviewed-v1',compiled]));
         files.set(key,{owner,id,bytes,input:compiled,filename:'Teya-draft.docx',outputSha256});
         products.push({key,draft:compiled,summary,citations});
       }
-      const verdict=await checkCandidate(deps.review,{instructions,sources:packet,candidate:products},signal);
+      const reviewInstructions=[...instructions];
+      for(const {draft,key} of products){
+        if(!draft)continue;
+        reviewInstructions.push(JSON.stringify({key,serverVersionLabel:draft.blocks[0].text,
+          meaning:'Server-generated revision and preparation date, not an effective date or client fact.',
+          ...(draft.blocks.at(-1)?.text===teyaDisclaimer?{requiredTeyaReviewNotice:teyaDisclaimer}:{}),
+        }));
+      }
+      const verdict=await checkCandidate(deps.review,{instructions:reviewInstructions,sources:packet,candidate:products},signal);
       signal.throwIfAborted();
       if(!verdict.approved){repair=verdict.issues;continue;}
       for(const file of files.values()){
@@ -142,7 +153,7 @@ export async function compose(deps:Dependencies,state:RecordOfWork,tasks:Task[],
       return {products,files,skills:[...ids]};
     }catch{
       signal.throwIfAborted();
-      repair=['Check exact task keys, required changes, answer/document fields, citations and linked open items. Rebuild the entire group.'];
+      repair=['Return an items array. Match task keys, required changes and citations. Match openSections one-for-one to gaps in order using exact heading text. Rebuild the entire group.'];
     }
   }
   throw Error('Group did not pass review.');

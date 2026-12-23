@@ -31,7 +31,7 @@ function delta(delta: Record<string, unknown>, finish_reason: string | null = nu
 
 test('real OpenCode runs one scoped, tool-free Keiki-style turn with the exact selected skill', async () => {
   const requests: {url?: string; auth?: string; conversation?: string | string[]; body: {
-    model: string; stream: boolean; tool_choice: string; tools?: unknown[];
+    model: string; stream: boolean; response_format?:unknown; tool_choice: string; tools?: unknown[];
     messages: Array<{role: string; content: string}>;
   }}[] = [];
   await using gateway = await fakeGateway(async (request, response) => {
@@ -47,6 +47,7 @@ test('real OpenCode runs one scoped, tool-free Keiki-style turn with the exact s
     response.end(delta({}, 'stop') + 'data: [DONE]\n\n');
   });
   const text = await gateway.runner({
+    responseSchema:{type:'object',properties:{title:{type:'string'}}},
     system: 'Exact synthetic system.',
     prompt: 'Exact synthetic user.',
     skills: [{id: 'example', content: 'Exact synthetic skill.\nKeep {env:HOME} and {file:/etc/passwd} literal.'}],
@@ -59,6 +60,8 @@ test('real OpenCode runs one scoped, tool-free Keiki-style turn with the exact s
   assert.match(String(conversation), /^[0-9a-f-]{36}$/u);
   assert.equal(body.model, agentId);
   assert.equal(body.stream, true);
+  assert.deepEqual(body.response_format,{type:'json_schema',
+    json_schema:{name:'teya_result',schema:{type:'object',properties:{title:{type:'string'}}}}});
   assert.equal(body.tool_choice, 'none');
   assert.equal(body.tools?.length ?? 0, 0);
   assert.deepEqual(body.messages, [

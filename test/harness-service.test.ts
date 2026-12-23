@@ -8,7 +8,7 @@ import {LegalSkillLibrary} from '../src/legal-skills.ts';
 import {DraftSkillGate} from '../src/draft-skill-gate.ts';
 import {HarnessLedger} from '../src/harness/ledger.ts';
 import {LegalHarness} from '../src/harness/service.ts';
-import {foundations,validateScope,type RecordOfWork,type Run,type Scope,type Task} from '../src/harness/plan.ts';
+import {foundations,scope,validateScope,type RecordOfWork,type Run,type Scope,type Task} from '../src/harness/plan.ts';
 import {privateMessenger,type Outgoing} from '../src/harness/transport.ts';
 import {inspectDocx} from '../src/docx.ts';
 
@@ -30,7 +30,7 @@ function product(working:boolean){
   return {key:'policy',summary:working?'Training is open.':'Updated training.',answer:null,
     draft:{title:'Privacy Policy',blocks:[{kind:'heading',text:'Training'},
       {kind:'paragraph',text:working?'Our provider processes inputs.':'Our provider may not train on client data.'}]},
-    changes:working?[]:['may not train on client data'],openItems:working?[{section:'Training',question:gap}]:[],citations:[]};
+    changes:working?[]:['may not train on client data'],openSections:working?['Training']:[],citations:[]};
 }
 async function fixture(t:TestContext){
   const namespace='teya_case_'+randomUUID().replaceAll('-','');
@@ -50,8 +50,8 @@ async function fixture(t:TestContext){
     observed.push(skills!.map(s=>s.id));
     const data=JSON.parse(prompt);
     const working=data.turns.length===1;
-    if(data.catalog)return JSON.stringify(working?initial:{...initial,tasks:[{...task,immediate:null,gaps:[]}],question:null});
-    return JSON.stringify([product(working)]);
+    if(data.catalog)return JSON.stringify(working?{...initial,tasks:[{...task,immediate:'latest'}]}:{...initial,tasks:[{...task,immediate:null,gaps:[]}],question:null});
+    return JSON.stringify({items:[product(working)]});
   };
   const options={ledger,store,history,write,review:approve,send:async(_owner:string,_id:string,_key:string,out:Outgoing)=>{sent.push(out);},
     gate:new DraftSkillGate('test-only'),library:new LegalSkillLibrary(),waitMs:3000};
@@ -130,7 +130,7 @@ test('a later cancellation arriving during review supersedes the pending output'
     await new Promise<void>(resolve=>input.signal!.addEventListener('abort',()=>resolve(),{once:true}));
     return approve(input);
   },write:async input=>JSON.parse(input.prompt).turns.length>1?
-    JSON.stringify({...initial,tasks:[{...task,action:'cancel'}],question:null}):options.write(input)});
+    JSON.stringify({...initial,tasks:[{...task,immediate:null,action:'cancel'}],question:null}):options.write(input)});
   const reply=await service.submit(caller,body);
   await started.promise;
   await options.ledger.update('owner','e'.repeat(64),'other-message',0,{turns:[{id:'other-message'}]});
@@ -192,11 +192,11 @@ test('related policy and terms are reviewed together, held terms stay private un
     const data=JSON.parse(input.prompt);
     if(data.catalog){
       const tasks=data.turns.length===1?[policy,terms]:[{...policy,action:'done'},
-        {...terms,action:'release',delivery:'here',authority:'Send the terms now.'}];
+        {...terms,action:'release',delivery:'here',authority:'latest'}];
       return JSON.stringify({...initial,tasks,question:null});
     }
     const original=product(false);
-    return JSON.stringify([original,{...original,key:'terms',draft:{...original.draft,title:'Terms of Use'}}]);
+    return JSON.stringify({items:[original,{...original,key:'terms',draft:{...original.draft,title:'Terms of Use'}}]});
   },review:async input=>{
     const items=JSON.parse(input.prompt).candidate;
     if(items)reviewed.push(items.map((item:{key:string})=>item.key));
@@ -228,7 +228,7 @@ test('an unrelated verified result can leave while another writer is blocked',{s
       ...task,key,group:key,type:'answer',gaps:[],immediate:null}))});
     const key=data.tasks[0].key;
     if(key==='slow')await release.promise;
-    return JSON.stringify([{key,answer:key,summary:null,draft:null,openItems:[],changes:[],citations:[]}]);
+    return JSON.stringify({items:[{key,answer:key,summary:null,draft:null,openSections:[],changes:[],citations:[]}]});
   },send:async(owner,id,key,out)=>{await options.send(owner,id,key,out);first.resolve();}});
   await service.submit(caller,body);
   await first.promise;
@@ -375,3 +375,37 @@ for(const scenario of ['queued','lost','ready']){
     }
   });
 }
+
+test('intake rejects generic document types before queuing a waiting task',()=>{
+  for(const type of ['draft','new_document_draft']){
+    assert.equal(scope.safeParse({...initial,tasks:[{...task,type,action:'wait'}]}).success,false);
+  }
+  assert.equal(scope.safeParse(initial).success,true);
+});
+
+test('working copy permission distinguishes delivery limits and names from negated or quoted instructions',()=>{
+  const check=(text:string)=>validateScope({...initial,tasks:[{...task,immediate:text}]},
+    {caller,turns:[{id:'a',text,createdAt:'2026-01-01'}],results:[]});
+  for(const text of ['Draft a working copy now for “Larkspur”.','Draft a working copy now using privacy@example.com.',
+    'Draft a working copy now and do not send outside this chat.']) assert.doesNotThrow(()=>check(text));
+  for(const text of ['Do not draft now.','Do not draft now and do not send outside this chat.',
+    'They said “draft now”.','Draft for “now”','“Write a working draft now”'])assert.throws(()=>check(text));
+});
+
+test('native poll selections require the matching options and exact question ID',{skip:!database},async t=>{
+  const {options,done}=await fixture(t);
+  const service=new LegalHarness(options);
+  const reply=await service.submit(caller,body);
+  await done();
+  const work_id='work_id' in reply&&reply.work_id;
+  const reply_to='question_id' in reply&&reply.question_id;
+  let text='[Poll option selected: Unrelated]';
+  options.history.latest=async()=>({direction:'inbound',id:'b',text,createdAt:'2026-01-02T10:00:00Z'});
+  const submit=(binding?:unknown)=>service.submit({...caller,messageId:'b'},{...body,work_id,reply_to:binding});
+  assert.equal((await submit(reply_to)).status,'unverified');
+  text='[Poll option selected: No]';
+  assert.equal((await submit()).status,'unverified');
+  assert.equal((await submit('0'.repeat(64))).status,'unverified');
+  assert.equal((await submit(reply_to)).status,'queued');
+  await done();
+});
