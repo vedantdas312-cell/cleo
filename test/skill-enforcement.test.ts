@@ -20,7 +20,7 @@ const draft = { title: 'New Zealand One-Way Non-Disclosure Agreement',
   blocks: [{ kind: 'paragraph', text: 'The recipient may use confidential information only to evaluate the proposed AI workflow.' }] };
 const standalone = { destination: 'standalone', draft_type: 'nda', draft };
 
-async function setup(t: TestContext, library?: LegalSkillLibrary, review?: Review) {
+async function setup(t: TestContext, library?: LegalSkillLibrary, review?: Review, harness?:import('../src/harness/service.ts').LegalHarness) {
   type Stored = Parameters<Store['saveDraft']>[0];
   const saved = new Map<string, Stored>();
   const workflow = new Workflow({
@@ -28,7 +28,7 @@ async function setup(t: TestContext, library?: LegalSkillLibrary, review?: Revie
     getDraft: async (id: string, owner: string) => saved.get(owner + id),
     saveDraft: async (item: Stored) => { saved.set(item.owner + item.id, item); },
   } as unknown as Store, config);
-  const server = createApp(workflow, library, review, signingSecret);
+  const server = createApp(workflow, library, review, signingSecret,undefined,undefined,undefined,harness);
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => server.close());
@@ -164,4 +164,28 @@ test('expired receipts fail closed even for the same caller and turn', async () 
   }
   now += 10 * 60_000;
   assert.equal(gate.check('nda', draft.title, receipts, caller)?.status, 'draft_skills_required');
+});
+
+test('the legal worker requires a private authenticated marked turn and prevents standalone bypass', async t=>{
+  const received:DraftSkillCaller[]=[];
+  const harness={submit:async(caller:DraftSkillCaller,_input:unknown,text:string)=>{
+    received.push(caller);
+    assert.equal(text,'Private AI project text');
+    return {status:'queued'};
+  }} as unknown as import('../src/harness/service.ts').LegalHarness;
+  const {post,saved}=await setup(t,undefined,undefined,harness);
+  const marker={workflow:'legal-v1'};
+  assert.equal((await post('manage_legal_work',marker)).status,'queued');
+  assert.equal(received[0].messageId,'private-test-turn');
+  assert.equal(received[0].auth,'signed');
+  assert.equal((await post('manage_legal_work',{})).code,401);
+  assert.equal((await post('list_review_skills',marker)).code,401);
+  assert.notEqual((await post('manage_legal_work',marker,{direct:false})).status,'queued');
+  assert.equal((await post('manage_legal_work',marker,{message:''})).code,401);
+  assert.equal(received.length,1);
+  const blocked=await post('create_legal_draft',standalone);
+  assert.match(JSON.stringify(blocked),/manage_legal_work/);
+  assert.equal(saved.size,0);
+  const original=await setup(t);
+  assert.equal((await original.post('manage_legal_work',marker)).code,404);
 });
