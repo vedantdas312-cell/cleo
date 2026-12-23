@@ -9,7 +9,7 @@ import {DraftSkillGate} from '../src/draft-skill-gate.ts';
 import {HarnessLedger} from '../src/harness/ledger.ts';
 import {LegalHarness} from '../src/harness/service.ts';
 import {foundations,scope,validateScope,type RecordOfWork,type Run,type Scope,type Task} from '../src/harness/plan.ts';
-import {privateMessenger,type Outgoing} from '../src/harness/transport.ts';
+import {privateMessenger,type Outgoing,type Send} from '../src/harness/transport.ts';
 import {inspectDocx} from '../src/docx.ts';
 
 const database=process.env.INTAKE_TEST_DATABASE_URL;
@@ -740,6 +740,120 @@ test('working permission for one named document does not release a separate docu
     assert.throws(()=>validateScope({...next,tasks:[{...task,immediate:other},terms]},
       {...state,turns:[{...state.turns[0],text:other}]}));
   }
+});
+
+test('a continuity failure is terminal, visible to the caller, duplicates and status, and never starts drafting',{skip:!database},async t=>{
+  const {options,sent,pool}=await fixture(t);
+  let calls=0;
+  options.write=async({prompt})=>{
+    ++calls;
+    assert.ok(JSON.parse(prompt).catalog);
+    return JSON.stringify({...initial,tasks:[modelTask,modelTask]});
+  };
+  const service=new LegalHarness(options);
+  const failure=await service.submit(caller,body);
+  assert.equal(failure.status,'failed');
+  assert.equal('reason' in failure&&failure.reason,'task_continuity');
+  assert.ok('work_id' in failure&&typeof failure.work_id==='string');
+  const work_id=failure.work_id;
+  const duplicate=await service.submit(caller,body);
+  const status=await service.submit(caller,{...body,work_id,status_only:true});
+  for(const observed of [duplicate,status]){
+    assert.equal(observed.status,'failed');
+    assert.equal('reason' in observed&&observed.reason,'task_continuity');
+  }
+  assert.deepEqual((await pool.query('SELECT status, failure, attempt FROM teya_harness_jobs')).rows,
+    [{status:'failed',failure:'task_continuity',attempt:1}]);
+  assert.equal(await options.ledger.claim(),null);
+  assert.equal(calls,2);
+  assert.equal(sent.length,0);
+});
+
+test('a background continuity failure sends at most one private notice and records its receipt',{skip:!database},async t=>{
+  const {options,pool}=await fixture(t);
+  options.waitMs=1;
+  let continuePlanning!:()=>void;
+  const canPlan=new Promise<void>(resolve=>{continuePlanning=resolve;});
+  options.write=async()=>{
+    await canPlan;
+    return JSON.stringify({...initial,tasks:[modelTask,modelTask]});
+  };
+  let notices=0;
+  const send:Send=async(owner,turn,key,output,_signal,receipt)=>{
+    assert.equal(owner,caller.owner);
+    assert.equal(turn,caller.messageId);
+    assert.equal(key,'task-continuity-failed');
+    assert.match(output.text!,/which documents you want now/);
+    assert.ok(receipt);
+    receipt.testProviderReceipt='accepted';
+    ++notices;
+  };
+  const service=new LegalHarness({...options,send});
+  assert.equal((await service.submit(caller,body)).status,'queued');
+  continuePlanning();
+  let deliveries;
+  for(let i=0;i<200;i++){
+    deliveries=(await pool.query('SELECT status, receipt FROM teya_harness_deliveries')).rows;
+    if(deliveries[0]?.status==='sent')break;
+    await wait(15);
+  }
+  assert.deepEqual(deliveries,[{status:'sent',receipt:{testProviderReceipt:'accepted'}}]);
+  assert.equal((await service.submit(caller,body)).status,'failed');
+  assert.equal(await options.ledger.claim(),null);
+  assert.equal(notices,1);
+});
+
+test('a stale continuity failure cannot alter a newer revision or reserve a notice',{skip:!database},async t=>{
+  const {options,pool}=await fixture(t);
+  const {ledger}=options;
+  const matter='stale-continuity';
+  const jobInput={kind:'legal',payload:{}};
+  await ledger.update(caller.owner,matter,'old-turn',0,{},jobInput);
+  const job=await ledger.claim();
+  assert.ok(job);
+  await pool.query("UPDATE teya_harness_jobs SET due_at=clock_timestamp()-interval '1 second'");
+  assert.equal(await ledger.failTaskContinuity(job,async()=>assert.fail('expired lease notice')),false);
+  assert.equal((await ledger.jobOutcome(caller.owner,matter,job.revision)).taskContinuityFailed,false);
+  await ledger.update(caller.owner,matter,'new-turn',1,{},jobInput);
+  assert.equal(await ledger.failTaskContinuity(job,async()=>assert.fail('stale notice')),false);
+  assert.deepEqual((await pool.query('SELECT status, failure FROM teya_harness_jobs ORDER BY revision')).rows,
+    [{status:'superseded',failure:null},{status:'queued',failure:null}]);
+  assert.equal((await pool.query('SELECT 1 FROM teya_harness_deliveries')).rowCount,0);
+});
+
+test('a legacy worker-notice turn fails without a planning diagnosis or a notice',{skip:!database},async t=>{
+  const {options,sent,pool}=await fixture(t);
+  const work_id='c'.repeat(64);
+  const turn={id:'legacy',text:'[Background task 12345678 (worker) finished.]',createdAt:'2026-01-01'};
+  options.write=async()=>{throw Error('An internal notice cannot reach the planner.');};
+  assert.equal(await options.ledger.update(caller.owner,work_id,turn.id,0,
+    {caller:{...caller,messageId:turn.id},turns:[turn],results:[]},{kind:'legal',payload:{}}),'applied');
+  const service=new LegalHarness(options);
+  await service.poll();
+  const status=await service.submit(caller,{...body,work_id,status_only:true});
+  assert.equal(status.status,'failed');
+  assert.equal('reason' in status&&status.reason,'internal_notice');
+  assert.doesNotMatch(String(status.instruction),/match your latest instructions|Background task/);
+  assert.deepEqual((await pool.query('SELECT status, failure FROM teya_harness_jobs')).rows,
+    [{status:'failed',failure:'internal_notice'}]);
+  assert.equal(await options.ledger.claim(),null);
+  assert.equal(sent.length,0);
+});
+
+test('a continuity rejection on an expired lease cannot report a foreground failure or continued queueing',{skip:!database},async t=>{
+  const {options,pool,sent}=await fixture(t);
+  let attempts=0;
+  options.write=async()=>{
+    if(++attempts===2)await pool.query("UPDATE teya_harness_jobs SET due_at=clock_timestamp()-interval '1 second'");
+    return JSON.stringify({...initial,tasks:[modelTask,modelTask]});
+  };
+  const service=new LegalHarness(options);
+  const result=await service.submit(caller,body);
+  assert.equal(result.status,'recorded');
+  assert.match(String(result.instruction),/processing status could not be confirmed/);
+  assert.deepEqual((await pool.query('SELECT status, failure, attempt FROM teya_harness_jobs')).rows,
+    [{status:'leased',failure:null,attempt:1}]);
+  assert.equal(sent.length,0);
 });
 
 test('a format retry leaves room for independent review and revision of the actual rejected draft',{skip:!database},async t=>{

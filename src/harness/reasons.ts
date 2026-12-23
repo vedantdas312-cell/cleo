@@ -9,6 +9,7 @@ export const harnessUnverifiedReasons = [
   'reply_missing_work', 'conflicting_new_and_existing_work',
   'reply_task_closed', 'reply_question_mismatch', 'reply_missing_question_id', 'reply_question_unavailable',
   'reply_question_unconfirmed', 'reply_option_mismatch', 'reply_has_attachment_binding', 'reply_vote_unchanged',
+  'internal_notice', 'ambiguous_notice',
 ] as const;
 
 export type HarnessUnverifiedReason = typeof harnessUnverifiedReasons[number];

@@ -89,20 +89,33 @@ export class HarnessLedger {
     return rows[0] ?? { revision: 0, stateVersion: 0, state: {} };
   }
 
-  async workForOwner(owner:string){
-    const {rows}=await this.pool.query<{matter:string;revision:number;turn:string;types:string[]}>(`
+  async workForOwner(owner:string,binding?:{agent:string;line:string;eventId:string}){
+    const {rows}=await this.pool.query<{matter:string;revision:number;turn:string;types:string[];pending:boolean;recorded:boolean}>(`
       SELECT matter,revision,state->'turns'->-1->>'id' AS turn,
-        ARRAY(SELECT t->>'type' FROM jsonb_array_elements(state->'scope'->'tasks') t) AS types
-      FROM teya_harness_matters WHERE owner=$1 AND revision>0 ORDER BY matter LIMIT 21
-    `,[owner]);
+        ARRAY(SELECT t->>'type' FROM jsonb_array_elements(state->'scope'->'tasks') t) AS types,
+        COALESCE(state->'caller'->>'owner'=$1 AND state->'caller'->>'agent'=$2
+          AND state->'caller'->>'line'=$3 AND state->>'planned'=revision::text
+          AND jsonb_typeof(state->'scope'->'question')='object',false) AS pending,
+        EXISTS(SELECT 1 FROM teya_harness_events e WHERE e.owner=m.owner
+          AND e.matter=m.matter AND e.event_id=$4) AS recorded
+      FROM teya_harness_matters m WHERE owner=$1 AND revision>0
+      ORDER BY recorded DESC,pending DESC,matter LIMIT 21
+    `,[owner,binding?.agent??null,binding?.line??null,binding?.eventId??null]);
     return rows;
   }
 
   async jobStatus(owner:string,matter:string,revision:number){
-    const {rows}=await this.pool.query<{status:string}>(`
-      SELECT status FROM teya_harness_jobs WHERE owner=$1 AND matter=$2 AND revision=$3
+    return (await this.jobOutcome(owner,matter,revision)).status;
+  }
+
+  async jobOutcome(owner:string,matter:string,revision:number){
+    const {rows}=await this.pool.query<{status:string;failure:string|null}>(`
+      SELECT status,failure FROM teya_harness_jobs WHERE owner=$1 AND matter=$2 AND revision=$3
     `,[owner,matter,revision]);
-    return rows[0]?.status??'unknown';
+    const job=rows[0];
+    return {status:job?.status??'unknown',
+      taskContinuityFailed:job?.status==='failed'&&job.failure==='task_continuity',
+      internalNoticeFailed:job?.status==='failed'&&job.failure==='internal_notice'};
   }
 
   async update(
@@ -214,6 +227,37 @@ export class HarnessLedger {
     });
   }
 
+  async failInternalNotice(job:HarnessJob){
+    return this.failJob(job,'internal_notice');
+  }
+
+  async failTaskContinuity(job:HarnessJob,notice?:(signal:AbortSignal,receipt:Record<string,unknown>)=>Promise<void>){
+    return this.failJob(job,'task_continuity',notice);
+  }
+
+  private async failJob(job:HarnessJob,failure:'task_continuity'|'internal_notice',
+    notice?:(signal:AbortSignal,receipt:Record<string,unknown>)=>Promise<void>){
+    const keys=[job.owner,job.matter,job.revision];
+    const fileId='task-continuity-failed';
+    const failed=await transaction(this.pool,async db=>{
+      if(!await this.lockActiveJob(db,job))return false;
+      await this.expireReservations(db,job);
+      await db.query(`UPDATE teya_harness_jobs SET status='failed',lease_id=NULL,failure=$4
+        WHERE owner=$1 AND matter=$2 AND revision=$3`,[...keys,failure]);
+      if(notice)await db.query(`INSERT INTO teya_harness_deliveries (owner,matter,revision,file_id,lease_id,status)
+        VALUES ($1,$2,$3,$4,$5,'reserved') ON CONFLICT DO NOTHING`,[...keys,fileId,job.leaseId]);
+      return true;
+    });
+    if(!failed||!notice)return failed;
+    await transaction(this.pool,async db=>{
+      const current=await db.query(`SELECT 1 FROM teya_harness_matters
+        WHERE owner=$1 AND matter=$2 AND revision=$3 FOR UPDATE`,keys);
+      if(!current.rowCount)return;
+      await this.sendReserved(db,job,fileId,'reserved',notice);
+    });
+    return true;
+  }
+
   async retry(job: HarnessJob, delayMs = 1_000): Promise<boolean> {
     return transaction(this.pool, async db => {
       if (!await this.lockActiveJob(db, job)) return false;
@@ -281,40 +325,45 @@ export class HarnessLedger {
 
     return transaction(this.pool, async db => {
       if (!await this.lockActiveJob(db, job)) return 'stale';
-      const reserved = await db.query(`
-        SELECT receipt FROM teya_harness_deliveries
-        WHERE owner = $1 AND matter = $2 AND revision = $3 AND file_id = $4
-          AND lease_id = $5 AND status = 'reserved'
-      `, [job.owner, job.matter, job.revision, fileId, job.leaseId]);
-      if (!reserved.rowCount) return 'duplicate';
-      // The reservation is already committed. Hold the matter lock for the
-      // bounded dispatch so a correction cannot commit between check and send.
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), deliveryDeadlineMs);
-      const receipt=reserved.rows[0].receipt??{};
-      let outcome: Delivery = 'sent';
-      try {
-        const deadline = new Promise<never>((_, reject) => {
-          controller.signal.addEventListener('abort', () => reject(controller.signal.reason), { once: true });
-        });
-        await Promise.race([send(controller.signal,receipt), deadline]);
-      } catch (error) {
-        outcome = 'unknown';
-        // Only a fresh reservation can prove a send never started. A retry
-        // may follow a process crash after a network request left the host.
-        if(reservation==='reserved'&&error instanceof SupersededBeforeSend&&
-           !receipt.requestedAt&&!receipt.fileAccepted&&!receipt.operationId&&!receipt.key){
-          receipt.supersededBeforeSend=true;
-          receipt.terminal=true;
-        }
-      } finally {
-        clearTimeout(timer);
-      }
-      await db.query(`UPDATE teya_harness_deliveries SET receipt=$5
-        WHERE owner=$1 AND matter=$2 AND revision=$3 AND file_id=$4`,[job.owner,job.matter,job.revision,fileId,receipt]);
-      await this.settle(db, job, fileId, outcome);
-      return receipt.supersededBeforeSend===true?'withheld':outcome;
+      return this.sendReserved(db,job,fileId,reservation,send);
     });
+  }
+
+  private async sendReserved(db:PoolClient,job:HarnessJob,fileId:string,reservation:'reserved'|'replay',
+    send:(signal:AbortSignal,receipt:Record<string,unknown>)=>Promise<void>):Promise<Delivery|'duplicate'|'withheld'>{
+    const reserved = await db.query(`
+      SELECT receipt FROM teya_harness_deliveries
+      WHERE owner = $1 AND matter = $2 AND revision = $3 AND file_id = $4
+        AND lease_id = $5 AND status = 'reserved'
+    `, [job.owner, job.matter, job.revision, fileId, job.leaseId]);
+    if (!reserved.rowCount) return 'duplicate';
+    // The reservation is already committed. Hold the matter lock for the
+    // bounded dispatch so a correction cannot commit between check and send.
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), deliveryDeadlineMs);
+    const receipt=reserved.rows[0].receipt??{};
+    let outcome: Delivery = 'sent';
+    try {
+      const deadline = new Promise<never>((_, reject) => {
+        controller.signal.addEventListener('abort', () => reject(controller.signal.reason), { once: true });
+      });
+      await Promise.race([send(controller.signal,receipt), deadline]);
+    } catch (error) {
+      outcome = 'unknown';
+      // Only a fresh reservation can prove a send never started. A retry
+      // may follow a process crash after a network request left the host.
+      if(reservation==='reserved'&&error instanceof SupersededBeforeSend&&
+         !receipt.requestedAt&&!receipt.fileAccepted&&!receipt.operationId&&!receipt.key){
+        receipt.supersededBeforeSend=true;
+        receipt.terminal=true;
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+    await db.query(`UPDATE teya_harness_deliveries SET receipt=$5
+      WHERE owner=$1 AND matter=$2 AND revision=$3 AND file_id=$4`,[job.owner,job.matter,job.revision,fileId,receipt]);
+    await this.settle(db, job, fileId, outcome);
+    return receipt.supersededBeforeSend===true?'withheld':outcome;
   }
 
   private async lockActiveJob(db: PoolClient, job: HarnessJob): Promise<boolean> {

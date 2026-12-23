@@ -1,7 +1,44 @@
 import {createHash} from 'node:crypto';
 import {DocumentError} from '../docx.ts';
+import {isWorkerNotice} from '../harness/worker-notice.ts';
 
-type Message={id:string;direction:'inbound'|'outbound';text:string|null;createdAt:string;deliveryStatus?:unknown};
+export type Message={id:string;direction:'inbound'|'outbound';text:string|null;createdAt:string;deliveryStatus?:unknown};
+export type RecoveredFact={id:string;text:string;createdAt:string};
+
+// Only recover a short factual answer between a delivered, exact free-text
+// question and the authenticated current turn. This is data for planning, never
+// an authorization or a substitute for a fresh instruction.
+export function recoverPlainAnswers(messages:Message[],anchor:RecoveredFact,latest:RecoveredFact,
+  question:string,owner:string,matchesNotice?:(owner:string,anchor:string,text:string|null)=>boolean):RecoveredFact[]{
+  const start=messages.findIndex(m=>m.id===anchor.id&&m.direction==='inbound'&&m.text===anchor.text&&m.createdAt===anchor.createdAt);
+  const end=messages.findIndex(m=>m.id===latest.id&&m.direction==='inbound'&&m.text===latest.text&&m.createdAt===latest.createdAt);
+  if(start<0||end<=start||end-start>8||Date.parse(latest.createdAt)-Date.parse(anchor.createdAt)>30*60_000)return [];
+  const rows=messages.slice(start,end+1);
+  if(rows.some((m,i)=>i>0&&Date.parse(m.createdAt)<=Date.parse(rows[i-1].createdAt)))return [];
+  let delivered=false;
+  const facts:RecoveredFact[]=[];
+  const location=/\b(?:jurisdiction|country|state|territory|location|located|based|governing law)\b/iu.test(question);
+  const terms=question.toLowerCase().match(/\b[a-z]{5,}\b/gu)?.filter(w=>
+    !['which','where','would','should','please','their','there','about','provide','could','would','other','these','those'].includes(w))??[];
+  for(const m of rows.slice(1,-1)){
+    if(m.direction==='outbound'){
+      if(delivered||m.deliveryStatus!=='delivered'||m.text!==question)return [];
+      delivered=true;continue;
+    }
+    if(matchesNotice?.(owner,anchor.id,m.text))continue;
+    const text=m.text?.trim();
+    if(!delivered||!text||text.length>180||isWorkerNotice(text)||
+      /[\[\]<>\n\r@:/\\`"“”?\u0000-\u001f]|\b(?:password|secret|token|key|send|share|draft|write|prepare|approve|release|cancel|stop|hold|delete|ignore|instead|forget|please|must|should|not|never)\b/iu.test(text))return [];
+    // Bare place names are accepted only for an explicitly geographic question.
+    const place=location&&/^[\p{Lu}][\p{L}.-]*(?: [\p{Lu}][\p{L}.-]*){0,3}\.?$/u.test(text);
+    const factual=/^(?:we|our|the|it|they|this)\b/iu.test(text)&&
+      terms.some(w=>new RegExp('\\b'+w+'\\b','iu').test(text))&&!/[!?;]/u.test(text);
+    if(!place&&!factual)return [];
+    facts.push({id:m.id,text:m.text!,createdAt:m.createdAt});
+    if(facts.length>4)return [];
+  }
+  return delivered?facts:[];
+}
 const encode=(value:string)=>Buffer.from(value).toString('base64url');
 const unavailable='Cannot verify a complete, single-matter iMessage history. Nothing shared.';
 function requireHistory(value:unknown):asserts value{
@@ -71,6 +108,11 @@ export class History {
   // The tool envelope uses the provider message ID. The messaging API may use
   // a numeric history row ID, which is the anchor for freshness and delivery.
   async latestForTool(owner:string,providerId:string,stamped?:string,recorded?:Pick<Message,'id'|'createdAt'|'text'>){
+    return (await this.verifiedForTool(owner,providerId,stamped,recorded)).latest;
+  }
+  // Return the same authenticated history used to bind the turn, avoiding a
+  // second fetch when recovering missed answers.
+  async verifiedForTool(owner:string,providerId:string,stamped?:string,recorded?:Pick<Message,'id'|'createdAt'|'text'>){
     if(typeof stamped!=='string'||!stamped.trim())throw new HistoryTurnError('missing_stamped_text');
     if(stamped.length>12000)throw new HistoryTurnError('invalid_turn_text');
     const messages=await this.messages(owner);
@@ -93,7 +135,7 @@ export class History {
         messages.some(m=>m!==last&&m.direction==='inbound'&&m.text===last.text)||
         stamped!==previous.text+'\n'+last.text)throw new HistoryTurnError('stamped_text_mismatch');
     }
-    return last;
+    return {latest:last,messages};
   }
   async verifiedPoll(owner:string,turn:Message,choice:string,
     matchesNotice?:(owner:string,anchor:string,text:string|null)=>boolean){

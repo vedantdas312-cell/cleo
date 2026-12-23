@@ -239,6 +239,7 @@ test('signed iMessage provider reference records the corresponding history row a
   const ledger={
     workForOwner:async()=>[],
     read:async()=>({revision:0,state:{},stateVersion:0}),
+    jobOutcome:async()=>({status:'queued',taskContinuityFailed:false}),
     update:async(_owner:string,_work:string,id:string)=>{recorded.push(id);return 'duplicate';},
   };
   const harness=new LegalHarness({history,ledger} as unknown as ConstructorParameters<typeof LegalHarness>[0]);

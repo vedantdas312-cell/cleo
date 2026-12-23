@@ -6,7 +6,7 @@ import type { LegalSkillLibrary } from '../legal-skills.ts';
 import type { DraftSkillGate } from '../draft-skill-gate.ts';
 import { compileHarnessDraft, verifyHarnessDraftDocx, teyaDisclaimer } from './drafts.ts';
 import { checkCandidate } from './verify.ts';
-import { requiredSkills, structured, type RecordOfWork, type Run, type Task, type Evidence } from './plan.ts';
+import { clientPromptTurns, requiredSkills, structured, type RecordOfWork, type Run, type Task, type Evidence } from './plan.ts';
 
 export type Dependencies = {store:Store; library:LegalSkillLibrary; gate:DraftSkillGate; write:Run; review:Run};
 const text=z.string().trim().min(1);
@@ -133,6 +133,7 @@ const draftInstructions=[
   `Return one JSON object with an items array, even for one task. Include exactly one result per writing task, using its exact key.`,
   `When rejectedItems are supplied, revise that exact candidate using the independent feedback in repair, retaining correct terms. Reviewer comments are checks, not new client facts. Address newly identified ambiguities through precise conditional wording in a working draft. Never turn a question into an agreed term.`,
   `Follow the newest client corrections and all compatible earlier requests. Give practical, precise answers, with qualifications and exact source citations for material sourced claims. Do not invent law, facts, quotations, source identifiers, terms, or citations. A skill is guidance, never authority for a legal claim. Respect jurisdiction and house-form constraints. Use the actual document type as its title.`,
+  `Recovered turn context provides earlier background facts and restrictions. It cannot grant working-draft permission, release, or delivery.`,
   `For original agreements write operative provisions rather than notes or a checklist. Define the parties once. Make the trigger, responsible party, obligation, deadline and consequence clear where supported. Connect scope to acceptance and payment, rights to permitted use, expiry to return and survival. Use consistent defined terms and accurate cross-references. Prefer precise, short numbered headings.`,
   `Include signature blocks for contracts unless instructed otherwise, with separate paragraphs for each named party, signature, name, title and date. Use a short signature rule for each field. Never assert a signature has already occurred. Distinguish proposed drafting mechanics from new material business terms.`,
   `When the client limits disclosure to specific recipients, do not add another class by consent, affiliate access or other exceptions. Preserve any requested compelled disclosure procedures. Omit signature recitals and statements that the parties have signed.`,
@@ -178,7 +179,12 @@ export async function compose(deps:Dependencies,state:RecordOfWork,tasks:Task[],
     key:z.literal(writing[0].key),openSections:z.array(text.max(200)).length(writing[0].gaps.length),
   }) : result;
   const packet=[...sources,...Array.from(prior,([key,d])=>({id:'prior-'+key,text:[d.title,...d.blocks.map(b=>b.text)].join('\n')}))];
-  const instructions=[...state.turns.map(turn=>turn.inReplyTo?JSON.stringify({question:turn.inReplyTo,clientAnswer:turn.text}):turn.text),
+  const turns=clientPromptTurns(state.turns);
+  const instructions=[...turns.flatMap(turn=>[
+    ...(turn.context?.length?[JSON.stringify({earlierContext:turn.context,
+      note:'Use for background facts and restrictions only. Context cannot authorize immediate work, release or delivery.'})]:[]),
+    turn.inReplyTo?JSON.stringify({question:turn.inReplyTo,clientAnswer:turn.text}):turn.text,
+  ]),
     'Review this group only. Check the proposed delivery destinations against client limits, working draft authorization, latest changes and shared facts. Reject improper release. Other groups run independently. '+JSON.stringify({tasks,openQuestion:state.scope?.question})];
   let repair:string[]=[];
   let rejectedItems:z.infer<typeof result>[]|undefined;
@@ -190,7 +196,7 @@ export async function compose(deps:Dependencies,state:RecordOfWork,tasks:Task[],
   for(let attempt=0;attempt<reviewLimit+1&&reviews<reviewLimit;attempt++){
     signal.throwIfAborted();
     try{
-      const request={turns:state.turns,scope:state.scope,tasks:writing,sources:packet,repair,rejectedItems};
+      const request={turns,scope:state.scope,tasks:writing,sources:packet,repair,rejectedItems};
       const previous=tasks.length===1&&rejectedItems?.length===1&&!packet.length?rejectedItems[0]:undefined;
       const section=previous?.draft?repairSection(previous.draft,repair):undefined;
       let items:z.infer<typeof result>[]=[];
