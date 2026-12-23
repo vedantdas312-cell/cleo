@@ -2,33 +2,61 @@ import type { History } from '../handoff/history.ts';
 import { sha256 } from '../docx.ts';
 
 export type Outgoing = {text:string; bytes?:Buffer; filename?:string};
-export type Send = (owner:string, messageId:string, key:string, output:Outgoing, signal:AbortSignal)=>Promise<void>;
+export type Send = ((owner:string, messageId:string, key:string, output:Outgoing, signal:AbortSignal,
+  receipt?:Record<string,unknown>)=>Promise<void>) & {credentialScope?:string};
 
 export function privateMessenger(history:Pick<History,'destination'|'messages'>,token:string,http=fetch):Send {
-  return async (owner,messageId,key,output,signal)=>{
+  const send:Send=async (owner,messageId,key,output,signal,receipt={})=>{
     const target={conversationId:await history.destination(owner)};
+    if(receipt.destination&&receipt.destination!==sha256(target.conversationId))throw Error('Destination changed.');
+    receipt.destination=sha256(target.conversationId);
     const messages=await history.messages(owner);
     const anchor=messages.findLast(m=>m.direction==='inbound');
     if(!anchor||anchor.id!==messageId||messages.some(m=>m.id!==messageId&&m.direction==='inbound'&&
       Date.parse(m.createdAt)>=Date.parse(anchor.createdAt)))throw Error('New or ambiguous client instruction.');
     signal.throwIfAborted();
-    const headers=new Headers({Authorization:'Bearer '+token,'Idempotency-Key':sha256(JSON.stringify([owner,messageId,key]))});
+    if(receipt.retryAfter&&Number(receipt.retryAfter)>Date.now())throw Error('Operation in progress.');
+    const captionOnly=receipt.fileAccepted===true;
+    const component=captionOnly?key+'-caption':key;
+    const id=sha256(JSON.stringify([owner,messageId,component]));
+    receipt[captionOnly?'captionKey':'key']=id;
+    const headers=new Headers({Authorization:'Bearer '+token,'Idempotency-Key':id});
     let body:FormData|string;
-    if(output.bytes){
+    const file=output.bytes&&!captionOnly?output.bytes:undefined;
+    if(file){
       body=new FormData();
-      body.set('file',new Blob([new Uint8Array(output.bytes)],{type:'application/vnd.openxmlformats-officedocument.wordprocessingml.document'}),output.filename);
+      body.set('file',new Blob([new Uint8Array(file)],{type:'application/vnd.openxmlformats-officedocument.wordprocessingml.document'}),output.filename);
       body.set('target',JSON.stringify(target));
       body.set('caption',output.text);
     }else{
       headers.set('Content-Type','application/json');
       body=JSON.stringify({target,text:output.text,format:'plain'});
     }
-    const response=await http('https://onkeiki.com/api/v1/developer/messaging/'+(output.bytes?'files':'messages'),
+    const response=await http('https://onkeiki.com/api/v1/developer/messaging/'+(file?'files':'messages'),
       {headers,body,signal,redirect:'error',method:'POST'});
-    if(response.status!==201)throw Error('Delivery unconfirmed.');
-    const receipt=await response.json();
-    if(receipt.conversationId!==target.conversationId||receipt.status!=='accepted'||
-      typeof receipt.operationId!=='string'||!receipt.operationId.trim()||receipt.captionDelivered===false)
+    const result=await response.json();
+    if(response.status===409&&result?.code==='operation_in_progress'){
+      const retry=response.headers.get('retry-after')??'';
+      receipt.retryAfter=/^\d+$/.test(retry)?Date.now()+Number(retry)*1000:Date.parse(retry)||Date.now()+5000;
+      throw Error('Operation in progress.');
+    }
+    if(result?.status==='rejected'||result?.code==='idempotency_conflict'){
+      receipt.terminal=true;
+      throw Error('Delivery rejected.');
+    }
+    if(result?.conversationId!==target.conversationId||typeof result.operationId!=='string'||!result.operationId.trim())
       throw Error('Delivery unconfirmed.');
+    const field=captionOnly?'captionOperationId':'operationId';
+    if(receipt[field]&&receipt[field]!==result.operationId)throw Error('Operation changed.');
+    receipt[field]=result.operationId;
+    if(response.status!==201||result.status!=='accepted')throw Error('Delivery unconfirmed.');
+    if(file&&result.captionDelivered===false){
+      receipt.fileAccepted=true;
+      return send(owner,messageId,key,output,signal,receipt);
+    }
+    receipt.accepted=true;
   };
+  // Keiki binds each idempotency key to the issuing credential.
+  send.credentialScope=sha256(token);
+  return send;
 }

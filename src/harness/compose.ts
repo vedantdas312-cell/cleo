@@ -43,6 +43,15 @@ export async function originals(store:Store,owner:string,state:RecordOfWork){
 }
 
 // A changed date, title, version or removed watermark cannot prove a substantive edit.
+export function draftVersion(input?:DraftInput){
+  if(!input)return 0;
+  const line=input.blocks[0]?.text??'';
+  const match=/^Version (\d+) · \d{4}-\d{2}-\d{2} · Counsel review required$/u.exec(line);
+  const number=match?Number(match[1]):1;
+  if(!Number.isSafeInteger(number)||number<1)throw Error('Invalid previous version.');
+  return number;
+}
+
 function body(input:DraftInput){
   return input.blocks.filter(b=>b.kind==='paragraph'&&!/^Version \d+ · \d{4}-\d\d-\d\d · Counsel review required$/u.test(b.text))
     .map(b=>b.text.trim()).join('\n');
@@ -108,7 +117,7 @@ export async function compose(deps:Dependencies,state:RecordOfWork,tasks:Task[],
         const required=requiredSkills(task.type);
         if(gate.check(task.type,draft.title,required.map(id=>receipts.get(id)),state.caller))throw Error('Missing verified skills.');
         const previous=prior.get(key);
-        const version=(state.results.find(r=>r.key===key)?.version??(previous?1:0))+1;
+        const version=Math.max(state.results.find(r=>r.key===key)?.version??0,draftVersion(previous))+1;
         const compiled=compileHarnessDraft({draft,version,date:new Date().toISOString().slice(0,10),previous,
           generalLegal:[...required,...task.specialists.map(s=>s.id)].some(id=>id.startsWith('general-legal-')),
           openItems,workingRequested:!!task.immediate});

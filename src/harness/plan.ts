@@ -48,6 +48,16 @@ export function requiredSkills(type:string):string[] {
   return route.required_skill_ids;
 }
 
+// Require the entire authenticated message. A token selected by a writer
+// ('send' from 'do not send') cannot authorize a privileged transition.
+function grant(text:string,quote:string|null,kind:'working'|'release'){
+  if(!quote||quote!==text.trim()||/["“”`]|\b(?:not|never|unless|if you|wait|stop|hold|private|instead|maybe|don't|don’t|cannot|can't|can’t|said|says|example|quoted|suppose|what if|no longer)\b|[?]/iu.test(text))return false;
+  if(kind==='working')return /\b(?:now|immediately|asap|working draft|rough draft|draft anyway|even if|with open items)\b/iu.test(text)
+    &&/\b(?:draft|write|prepare|make|send|produce|create|give)\b/iu.test(text);
+  return /^(?:(?:yes|please|okay|ok|go ahead and)[, ]+)*(?:send|release|resume|continue|restart|finish|deliver|unpause)\b/iu.test(text)
+    &&!/(?:@|https?:|\b(?:to them|third party|email|drive|lawyer|counsel|instead)\b)/iu.test(text);
+}
+
 export function validateScope(next:Scope, state:RecordOfWork) {
   const keys=new Set(next.tasks.map(t=>t.key));
   if(keys.size!==next.tasks.length || state.scope?.tasks.some(t=>!keys.has(t.key)))throw Error('Lost or duplicate task.');
@@ -58,7 +68,7 @@ export function validateScope(next:Scope, state:RecordOfWork) {
   for(const t of next.tasks){
     const old=state.scope?.tasks.find(o=>o.key===t.key);
     if(old&&((['pause','cancel'].includes(old.action)&&old.action!==t.action&&t.action!=='cancel')||
-      (old.delivery==='hold'&&t.delivery==='here'&&t.action!=='cancel'))&&(!t.authority||!latest.includes(t.authority)))
+      (old.delivery==='hold'&&t.delivery==='here'&&t.action!=='cancel'))&&!grant(latest,t.authority,'release'))
       throw Error('A hold or cancellation must survive intermediate turns.');
     const previous=state.results.find(r=>r.key===t.key);
     if(old&&old.type!==t.type)throw Error('Task type changed.');
@@ -66,12 +76,11 @@ export function validateScope(next:Scope, state:RecordOfWork) {
     if(t.action==='wait'&&!t.gaps.length)throw Error('Missing open item.');
     if(t.action==='release'){
       if(previous?.status!=='private'||previous.working||t.delivery!=='here'||t.gaps.length||
-        !t.authority||!latest.includes(t.authority))throw Error('Release requires a completed held copy and current permission.');
+        !grant(latest,t.authority,'release'))throw Error('Release requires a completed held copy and current permission.');
     }else if(t.action!=='prepare')continue;
     requiredSkills(t.type);
-    if((previous?.status==='unknown'||previous?.status==='ready')&&(!t.authority||!latest.includes(t.authority)))
-      throw Error('Explicit new instructions required.');
-    if(t.gaps.length&&(t.type==='answer'||!t.immediate||!state.turns.some(m=>m.text.includes(t.immediate!))))
+    if(previous?.status==='unknown'||previous?.status==='ready')throw Error('Reconcile previous dispatch first.');
+    if(t.gaps.length&&(t.type==='answer'||!grant(latest,t.immediate,'working')))
       throw Error('Incomplete draft not requested.');
   }
   return next;
@@ -87,7 +96,7 @@ export async function intake(run:Run,library:LegalSkillLibrary,state:RecordOfWor
   }));
   const catalog=(await library.catalog()).map(({id,name,description})=>[id,name,description.slice(0,180)]);
   const types=draftSkillRoute(null);
-  const next=await structured(run,scope,`Scope the whole client request. Newest authenticated turns override older conflicting details. Preserve all compatible instructions. Memory is unverified background only. Apply each intake skill. Record client role, known facts, contradictions, depth, scope and material gaps. Include one task for every deliverable, including independent actions in a mixed message. Use lawve-matter-plan-builder for complex multi-step matters and lawve-ambiguity-stress-test for disputed or unclear language when applicable. Include every requested outcome and previous key. Reuse its key and type. Never infer US, SaaS, territory, collection, tracking, data sharing, AI training or retention. Resolve poll numbers against the previous question. Ask one high-impact question in ordinary words when material facts are missing. Give short distinct choices only when useful. Never request secrets. Wait on affected tasks. If explicitly asked for a draft now, quote the request verbatim in immediate and prepare a working copy with gaps. When the last gap closes automatically prepare the updated copy. Never label a working copy done. Group related results sharing facts for joint checks. Separate independent work. Prepare useful work privately with hold when priorities change. Honor explicit pauses and cancellations. Delivery here is only for the requesting private iMessage thread. Hold if another destination or uncertain. To resume, release a hold or retry uncertain delivery, require explicit permission quoted verbatim from latest in authority. Use release solely to send an unchanged, finished, privately held copy with explicit authority. Use prepare to revise affected work. Keep cancelled and paused states until then. Done only for unchanged completed deliveries. Select exact relevant specialist IDs with reasons. Use answer for substantive answers. For unsupported files explain the limitation without composing a substitute. Never use a template as evidence of governing law.`,
+  const next=await structured(run,scope,`Scope the whole client request. Newest authenticated turns override older conflicting details. Preserve all compatible instructions. Memory is unverified background only. Apply each intake skill. Record client role, known facts, contradictions, depth, scope and material gaps. Include one task for every deliverable, including independent actions in a mixed message. Use lawve-matter-plan-builder for complex multi-step matters and lawve-ambiguity-stress-test for disputed or unclear language when applicable. Include every requested outcome and previous key. Reuse its key and type. Never infer US, SaaS, territory, collection, tracking, data sharing, AI training or retention. Resolve poll numbers against the previous question. Ask one high-impact question in ordinary words when material facts are missing. Give short distinct choices only when useful. Never request secrets. Wait on affected tasks. If explicitly asked for a draft now, quote the entire current client message exactly in immediate and prepare a working copy with gaps. When the last gap closes automatically prepare the updated copy. Never label a working copy done. Group related results sharing facts for joint checks. Separate independent work. Prepare useful work privately with hold when priorities change. Honor explicit pauses and cancellations. Delivery here is only for the requesting private iMessage thread. Hold if another destination or uncertain. To resume, release a hold or retry uncertain delivery, require explicit permission with the entire latest client message in authority. Do not resend unresolved deliveries. Use release solely to send an unchanged, finished, privately held copy with explicit authority. Use prepare to revise affected work. Keep cancelled and paused states until then. Done only for unchanged completed deliveries. Select exact relevant specialist IDs with reasons. Use answer for substantive answers. For unsupported files explain the limitation without composing a substitute. Never use a template as evidence of governing law.`,
     {turns:state.turns,previous:state.scope,results:state.results,sources,memory,catalog,documentTypes:types.supported_draft_types},signal,skills);
   const selected=new Set(catalog.map(([id])=>id));
   if(next.tasks.some(t=>t.specialists.some(s=>!selected.has(s.id))))throw Error('Unknown specialist.');

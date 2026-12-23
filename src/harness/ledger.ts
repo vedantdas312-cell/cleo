@@ -57,9 +57,12 @@ CREATE TABLE IF NOT EXISTS teya_harness_deliveries (
   file_id text NOT NULL,
   lease_id uuid NOT NULL,
   status text NOT NULL CHECK (status IN ('reserved', 'sent', 'unknown')),
+  fingerprint text, receipt jsonb,
   PRIMARY KEY(owner, matter, revision, file_id),
   FOREIGN KEY(owner, matter, revision) REFERENCES teya_harness_jobs
 );
+ALTER TABLE teya_harness_deliveries ADD COLUMN IF NOT EXISTS fingerprint text;
+ALTER TABLE teya_harness_deliveries ADD COLUMN IF NOT EXISTS receipt jsonb;
 `;
 
 export class HarnessLedger {
@@ -83,6 +86,15 @@ export class HarnessLedger {
       FROM teya_harness_matters WHERE owner = $1 AND matter = $2
     `, [owner, matter]);
     return rows[0] ?? { revision: 0, stateVersion: 0, state: {} };
+  }
+
+  async workForOwner(owner:string){
+    const {rows}=await this.pool.query<{matter:string;revision:number;turn:string;types:string[]}>(`
+      SELECT matter,revision,state->'turns'->-1->>'id' AS turn,
+        ARRAY(SELECT t->>'type' FROM jsonb_array_elements(state->'scope'->'tasks') t) AS types
+      FROM teya_harness_matters WHERE owner=$1 AND revision>0 ORDER BY matter LIMIT 21
+    `,[owner]);
+    return rows;
   }
 
   async jobStatus(owner:string,matter:string,revision:number){
@@ -238,15 +250,16 @@ export class HarnessLedger {
   async deliver(
     job: HarnessJob,
     fileId: string,
-    send: (signal: AbortSignal) => Promise<void>,
+    send: (signal: AbortSignal, receipt:Record<string,unknown>) => Promise<void>,
+    fingerprint?:string,
   ): Promise<Delivery | 'duplicate' | 'stale'> {
-    const reservation = await this.reserve(job, fileId);
+    const reservation = await this.reserve(job, fileId, fingerprint);
     if (reservation !== 'reserved') return reservation;
 
     return transaction(this.pool, async db => {
       if (!await this.lockActiveJob(db, job)) return 'stale';
       const reserved = await db.query(`
-        SELECT 1 FROM teya_harness_deliveries
+        SELECT receipt FROM teya_harness_deliveries
         WHERE owner = $1 AND matter = $2 AND revision = $3 AND file_id = $4
           AND lease_id = $5 AND status = 'reserved'
       `, [job.owner, job.matter, job.revision, fileId, job.leaseId]);
@@ -255,17 +268,20 @@ export class HarnessLedger {
       // bounded dispatch so a correction cannot commit between check and send.
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), deliveryDeadlineMs);
+      const receipt=reserved.rows[0].receipt??{};
       let outcome: Delivery = 'sent';
       try {
         const deadline = new Promise<never>((_, reject) => {
           controller.signal.addEventListener('abort', () => reject(controller.signal.reason), { once: true });
         });
-        await Promise.race([send(controller.signal), deadline]);
+        await Promise.race([send(controller.signal,receipt), deadline]);
       } catch {
         outcome = 'unknown';
       } finally {
         clearTimeout(timer);
       }
+      await db.query(`UPDATE teya_harness_deliveries SET receipt=$5
+        WHERE owner=$1 AND matter=$2 AND revision=$3 AND file_id=$4`,[job.owner,job.matter,job.revision,fileId,receipt]);
       await this.settle(db, job, fileId, outcome);
       return outcome;
     });
@@ -300,16 +316,25 @@ export class HarnessLedger {
     `, [job.owner, job.matter, job.revision]);
   }
 
-  private async reserve(job: HarnessJob, fileId: string): Promise<'reserved' | 'duplicate' | 'stale' | 'unknown'> {
+  private async reserve(job: HarnessJob, fileId: string, fingerprint?:string): Promise<'reserved' | 'duplicate' | 'stale' | 'unknown'> {
     return transaction(this.pool, async db => {
       if (!await this.lockActiveJob(db, job)) return 'stale';
       const keys = [job.owner, job.matter, job.revision, fileId];
       const result = await db.query(`
-        INSERT INTO teya_harness_deliveries (owner, matter, revision, file_id, lease_id, status)
-        VALUES ($1, $2, $3, $4, $5, 'reserved')
+        INSERT INTO teya_harness_deliveries (owner, matter, revision, file_id, lease_id, status, fingerprint)
+        VALUES ($1, $2, $3, $4, $5, 'reserved',$6)
         ON CONFLICT DO NOTHING
-      `, [...keys, job.leaseId]);
+      `, [...keys, job.leaseId,fingerprint??null]);
       if (result.rowCount) return 'reserved';
+      // Reconcile only the very same provider operation on a later lease.
+      // Callers without a byte-bound idempotency contract cannot replay.
+      if(fingerprint){
+        const replay=await db.query(`UPDATE teya_harness_deliveries SET status='reserved',lease_id=$5
+          WHERE owner=$1 AND matter=$2 AND revision=$3 AND file_id=$4 AND lease_id<>$5
+          AND fingerprint=$6 AND status='unknown' AND (receipt->>'terminal') IS DISTINCT FROM 'true'`,
+          [...keys,job.leaseId,fingerprint]);
+        if(replay.rowCount)return 'reserved';
+      }
       const { rows } = await db.query<{ status: string }>(`
         SELECT status FROM teya_harness_deliveries
         WHERE owner = $1 AND matter = $2 AND revision = $3 AND file_id = $4
