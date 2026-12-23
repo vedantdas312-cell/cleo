@@ -31,7 +31,7 @@ jobs:
           --health-retries 10
     env:
       INTAKE_TEST_DATABASE_URL: postgresql://postgres:local-test-only@127.0.0.1:5432/cleotest
-    runs-on: ubuntu-24.04
+    runs-on: jog
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -58,7 +58,13 @@ jobs:
       - name: Exercise board playback with isolated audio
         run: |
           npm install --prefix "$RUNNER_TEMP/board" --ignore-scripts --no-audit --no-fund playwright-core@1.66.1
-          CHROME_BIN="$(command -v google-chrome)" NODE_PATH="$RUNNER_TEMP/board/node_modules" node --test test/board-player.browser.mjs
+          if CHROME_BIN="$(command -v google-chrome)"; then
+            export CHROME_BIN
+          else
+            unset CHROME_BIN
+            "$RUNNER_TEMP/board/node_modules/.bin/playwright-core" install --with-deps --only-shell chromium
+          fi
+          NODE_PATH="$RUNNER_TEMP/board/node_modules" node --test test/board-player.browser.mjs
       - name: Package Teya public cards
         run: node scripts/build-public-cards.mjs
       - run: npm audit --audit-level=high
@@ -66,7 +72,7 @@ jobs:
 
   container:
     name: Container and database
-    runs-on: ubuntu-24.04
+    runs-on: jog
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -84,15 +90,14 @@ jobs:
           load: true
           tags: cleo-ci:test
           build-args: CLEO_BUILD_SHA=${{ github.sha }}
-          cache-from: type=gha,scope=cleo-container-v1
-          cache-to: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && 'type=gha,scope=cleo-container-v1,mode=max,ignore-error=true' || '' }}
+          # Jog scopes BuildKit layers by branch and PR. Do not export a second shared cache.
       - name: Check startup, access checks, Word download and persistence
         run: node scripts/ci-container-smoke.mjs cleo-ci:test "$GITHUB_SHA"
 
   delivery:
     name: Checked source package
     needs: [quality, container]
-    runs-on: ubuntu-24.04
+    runs-on: jog
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
