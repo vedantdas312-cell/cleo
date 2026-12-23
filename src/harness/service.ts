@@ -17,6 +17,7 @@ type Options=Dependencies & {ledger:HarnessLedger; history:Pick<History,'latest'
   memory?:Pick<Supermemory,'add'|'recall'>; waitMs?:number};
 const lease=15*60_000;
 const stopped={status:'unverified',instruction:'Do not draft, send or claim completion. Recover work and source IDs privately from tool results. Never ask the client for internal IDs. Ask for the full current request in their own words if needed.'};
+const malformed={status:'unverified',instruction:'No request recorded. Fix the tool arguments privately and retry once on this turn. For a clearly distinct new request without an attachment use exactly {"workflow":"legal-v1","new_work":true}. For a continuation preserve the verified work_id, any required reply_to, source_id or draft_id and all status-only restrictions. Omit unused fields. Never guess IDs, drop a restriction, treat a continuation as new or repeat a failed retry. Do not ask for a generic confirmation or offer a substitute draft.'};
 const unboundReply={status:'unverified',instruction:'No answer recorded. Do not draft, send or claim completion. Call manage_legal_work with workflow=legal-v1, the same work_id and status_only=true. Compare the original question and choices with pending and votes. Only if the actual question answered is unambiguous and verified, retry once with that work_id and reply_to set to its exact question_id. Never guess from a choice alone. Otherwise ask the client to answer that specific question in their own words. Never expose internal IDs or offer a draft in chat.'};
 type Question=NonNullable<Scope['question']>;
 type Offer=(question:Question)=>boolean;
@@ -64,6 +65,7 @@ export class LegalHarness {
   async submit(caller:DraftSkillCaller,input:unknown,stamped?:string,report?:(reason:HarnessUnverifiedReason)=>void){
     const reject=(reason:HarnessUnverifiedReason)=>{
       try{report?.(reason);}catch{/* Diagnostics cannot change the result. */}
+      if(reason==='invalid_arguments')return malformed;
       return reason==='unconfirmed_reply'?unboundReply:stopped;
     };
     const parsed=handoff.safeParse(input);

@@ -125,6 +125,19 @@ test('missing facts wait without an explicit immediate instruction, late questio
   assert.match(sent[0].text,/1\. Yes\n2\. No/);
 });
 
+test('malformed worker arguments get a private recovery instruction without starting work',{skip:!database},async t=>{
+  const {options,observed,pool,sent}=await fixture(t);
+  const service=new LegalHarness(options);
+  for(const input of [{...body,work_id:'company'},{...body,draft_id:''},{...body,text:request}]){
+    const reply=await service.submit(caller,input);
+    assert.equal(reply.status,'unverified');
+    assert.match(String('instruction' in reply&&reply.instruction),/retry once/);
+    assert.doesNotMatch(JSON.stringify(reply),/Write our privacy/);
+  }
+  assert.equal((await pool.query('SELECT 1 FROM teya_harness_jobs')).rowCount,0);
+  assert.deepEqual([observed.length,sent.length],[0,0]);
+});
+
 test('a repeated independent rejection blocks delivery after a single repair attempt',{skip:!database},async t=>{
   const {options,sent,done,observed}=await fixture(t);
   const service=new LegalHarness({...options,review:async input=>JSON.parse(input.prompt).candidate?
@@ -372,6 +385,35 @@ test('restart resumes a reviewed checkpoint and recognizes an accepted receipt w
   assert.equal(sent.length,2);
   assert.deepEqual(sent[0],sent[1]);
   assert.equal(observed.length,2);
+});
+
+test('a narrow revision edits the reviewed original and rechecks the exact rebuilt Word copy',{skip:!database},async t=>{
+  const {options,done,sent}=await fixture(t);
+  let edits=0,comparisons=0;
+  const service=new LegalHarness({...options,write:async input=>{
+    const data=JSON.parse(input.prompt);
+    if(data.catalog)return JSON.stringify({...initial,tasks:[{...modelTask,gaps:[],immediate:false}],question:null});
+    if(data.turns.length===1){
+      const item=product(false);
+      item.draft.blocks.push({kind:'heading',text:'Retention'},{kind:'paragraph',text:'We retain recordings for 30 days.'});
+      return JSON.stringify({items:[item]});
+    }
+    edits++;
+    return JSON.stringify({edits:[{before:'30 days',after:'15 days'}],summary:'Updated retention.',citations:[]});
+  },review:async input=>{
+    if(JSON.parse(input.prompt).candidate)comparisons++;
+    return approve(input);
+  }});
+  t.after(()=>service.stop());
+  const reply=await service.submit(caller,body);
+  await done();
+  options.history.latest=async()=>({id:'b',text:'Change retention to 15 days. Keep everything else.',direction:'inbound',createdAt:'2026-01-02T10:00:00Z'});
+  await service.submit({...caller,messageId:'b'},{...body,work_id:'work_id' in reply&&reply.work_id});
+  await done();
+  assert.deepEqual([edits,comparisons,sent.length],[1,2,2]);
+  const paragraphs=async(index:number)=>(await inspectDocx(sent[index].bytes!)).paragraphs.map(p=>p.text);
+  const expected=(await paragraphs(0)).map(p=>p.replace('Version 1 ·','Version 2 ·').replace('30 days','15 days'));
+  assert.deepEqual(await paragraphs(1),expected);
 });
 
 test('a correction before the first upload withholds the old version and allows exactly one revised file',{skip:!database},async t=>{
