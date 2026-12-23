@@ -33,7 +33,12 @@ highlight focus target=ask color=gold
 stroke emphasis pts=139,194;164,192;204,191;220,193 color=gold`);
 
 async function open(t,board,blocked=false,preview=false,reduced=false){
-  const browser=await chromium.launch({executablePath:process.env.CHROME_BIN,args:['--autoplay-policy='+(blocked?'document-user-activation-required':'no-user-gesture-required')]});
+  // Keep the blocked-policy cases independent of Chromium's media engagement
+  // exceptions. The player still has to unlock real audio on a trusted gesture.
+  const args=blocked?['--autoplay-policy=document-user-activation-required',
+    '--disable-features=PreloadMediaEngagementData,MediaEngagementBypassAutoplayPolicies']:
+    ['--autoplay-policy=no-user-gesture-required'];
+  const browser=await chromium.launch({executablePath:process.env.CHROME_BIN,args});
   t.after(()=>browser.close());
   const page=await browser.newPage({hasTouch:true,viewport:{width:390,height:844},serviceWorkers:'block',reducedMotion:reduced?'reduce':'no-preference'});
   page.setDefaultTimeout(16000);
@@ -65,7 +70,21 @@ async function open(t,board,blocked=false,preview=false,reduced=false){
       if(window.framesSeen.at(-1)!==count)window.framesSeen.push(count);
     }).observe(document,{subtree:true,childList:true});
   });
+  await page.bringToFront();
   await page.goto(url);
+  if(blocked){
+    try{
+      await page.locator('[data-start]').waitFor();
+    }catch(error){
+      t.diagnostic(JSON.stringify({posts,errors,board:await page.evaluate(()=>({
+        focused:document.hasFocus(),visibility:document.visibilityState,
+        activated:navigator.userActivation.hasBeenActive,
+        status:document.querySelector('[data-status]')?.textContent,
+        bounds:document.querySelector('svg.chalk')?.getBoundingClientRect().toJSON(),
+      }))}));
+      throw error;
+    }
+  }
   return {page,posts};
 }
 test('opens blank, draws to the audio clock, pauses and replays without another POST',async t=>{
