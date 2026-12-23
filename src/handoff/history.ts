@@ -55,7 +55,22 @@ export class History {
     return messages.sort((a,b)=>Date.parse(a.createdAt)-Date.parse(b.createdAt));
   }
   async latest(owner:string){
+    return this.latestInbound(await this.messages(owner));
+  }
+  // Keiki's ChannelEnvelope.messageId names a provider message. Its messaging
+  // API exposes a separate history row ID. Keep the row ID for every subsequent
+  // freshness check, deduplication key and delivery. Never use model input here.
+  async latestForTool(owner:string,providerId:string,stamped?:string){
     const messages=await this.messages(owner);
+    const last=this.latestInbound(messages);
+    if(last.id===providerId)return last;
+    requireHistory(typeof stamped==='string'&&stamped.trim()&&last.text===stamped&&
+      /^\d+$/u.test(last.id)&&/[^0-9]/u.test(providerId)&&providerId.trim()&&
+      !messages.some(m=>m.id===providerId)&&
+      messages.filter(m=>m.direction==='inbound'&&m.text===stamped).length===1);
+    return last;
+  }
+  private latestInbound(messages:Message[]){
     const last=messages.findLast(m=>m.direction==='inbound');
     requireHistory(last);
     const age=Date.now()-Date.parse(last.createdAt);

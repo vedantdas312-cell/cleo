@@ -12,10 +12,10 @@ import type { Send } from './transport.ts';
 
 const id=z.string().regex(/^[a-f0-9]{64}$/);
 const handoff=z.strictObject({workflow:z.literal('legal-v1'),status_only:z.boolean().optional(),new_work:z.boolean().optional(),work_id:id.optional(),reply_to:id.optional(),source_id:id.optional(),draft_id:id.optional()});
-type Options=Dependencies & {ledger:HarnessLedger; history:Pick<History,'latest'>; send:Send;
+type Options=Dependencies & {ledger:HarnessLedger; history:Pick<History,'latest'> & Partial<Pick<History,'latestForTool'>>; send:Send;
   memory?:Pick<Supermemory,'add'|'recall'>; waitMs?:number};
 const lease=15*60_000;
-const stopped={status:'unverified',instruction:'Do not draft, send or claim completion. Confirm the current private request and exact work or source ID.'};
+const stopped={status:'unverified',instruction:'Do not draft, send or claim completion. Recover work and source IDs privately from tool results. Never ask the client for internal IDs. Ask for the full current request in their own words if needed.'};
 type Question=NonNullable<Scope['question']>;
 type Offer=(question:Question)=>boolean;
 
@@ -63,12 +63,14 @@ export class LegalHarness {
     const parsed=handoff.safeParse(input);
     if(!caller.messageId||!parsed.success)return stopped;
     const {work_id,source_id,draft_id,reply_to}=parsed.data;
-    const {owner,messageId}=caller;
+    const {owner,messageId:providerId}=caller;
     if((source_id&&draft_id)||(reply_to&&!work_id))return stopped;
     const {ledger,history,store}=this.options;
-    const latest=await history.latest(owner).catch(()=>undefined);
-    if(!latest||latest.id!==messageId||!latest.text?.trim()||latest.text.length>12000||
+    const latest=await (history.latestForTool?history.latestForTool(owner,providerId,stamped):history.latest(owner)).catch(()=>undefined);
+    if(!latest||(!history.latestForTool&&latest.id!==providerId)||!latest.text?.trim()||latest.text.length>12000||
       (stamped!==undefined&&stamped!==latest.text))return stopped;
+    const messageId=latest.id;
+    caller={...caller,messageId};
     if(source_id&&!await store.getSource(source_id,owner))return stopped;
     if(draft_id&&!await store.getDraft(draft_id,owner))return stopped;
     const matter=work_id??sha256(JSON.stringify(['work',owner,messageId]));

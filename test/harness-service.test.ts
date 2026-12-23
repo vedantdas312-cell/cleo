@@ -556,3 +556,34 @@ test('waiting for a region before drafting is not a permanent hold after the nat
   assert.equal(state.scope.tasks[0].delivery,'here');
   assert.equal(sent.length,0);
 });
+
+test('a provider ID binds only to one fresh, exact direct inbound request and uses the history ID throughout',{skip:!database},async t=>{
+  const {History}=await import('../src/handoff/history.ts');
+  const {options,done,sent,pool}=await fixture(t);
+  const history=new History('synthetic','test',async()=>undefined);
+  const now=Date.now();
+  const current={id:'1234567',text:request,direction:'inbound' as const,createdAt:new Date(now).toISOString()};
+  const previous={...current,id:'1234566',createdAt:new Date(now-30000).toISOString()};
+  let rows=[current];
+  history.messages=async()=>rows;
+  const service=new LegalHarness({...options,history});
+  const webhook={...caller,messageId:'provider-102'};
+  const rejected=async()=>assert.equal((await service.submit(webhook,body,request)).status,'unverified');
+  assert.equal((await service.submit(webhook,body)).status,'unverified');
+  assert.equal((await service.submit({...caller,messageId:previous.id},body,request)).status,'unverified');
+  rows=[previous,current];await rejected();
+  rows=[{...previous,id:webhook.messageId,text:'Other'},current];await rejected();
+  rows=[{...current,text:'A newer instruction'}];await rejected();
+  rows=[{...current,createdAt:new Date(now-360000).toISOString()}];await rejected();
+  rows=[{...previous,createdAt:current.createdAt,text:'Other'},current];await rejected();
+  assert.equal(sent.length,0);
+  rows=[current];
+  const reply=await service.submit(webhook,body,request);
+  assert.equal(reply.status,'clarify');
+  await done();
+  const {rows:[{state}]}=await pool.query('SELECT state FROM teya_harness_matters');
+  assert.equal(state.caller.messageId,current.id);
+  assert.equal(state.turns[0].id,current.id);
+  assert.equal((await service.submit(webhook,body,request)).status,'recorded');
+  assert.equal(sent.length,1);
+});
