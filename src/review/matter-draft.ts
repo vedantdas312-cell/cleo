@@ -46,7 +46,7 @@ async function sourcesCurrent(db:Pool|PoolClient,m:Matter,refs:unknown) {
 }
 
 export async function matterDraft(intake:Intake,history:Pick<History,'latest'>|undefined,m:Matter,
-  i:Record<string,unknown>,context?:Proof,write=publish) {
+  i:Record<string,unknown>,context?:Proof,write=publish,reviewer?:import('../harness/plan.ts').Run) {
   const message=privateDraftTurn(context),{pool,env}=intake;
   const stale=()=>revisit('Recheck the current private turn, review completion, unshared client folder and source quotations with review_evidence (recall_context=true).');
   const optedOut={status:'drive_destination_conflict',instruction:'No file published. This full review only delivers to the existing private Drive matter. Confirm how the client wants to proceed before publishing; do not send a chat attachment or switch destinations.'};
@@ -67,6 +67,18 @@ export async function matterDraft(intake:Intake,history:Pick<History,'latest'>|u
   const last=await latest();
   if(last?.id!==message||!hasDraftTurnText(context,last.text))return stale();
   if(draftDriveOptOut(context,last.text))return optedOut;
+  if(reviewer){
+    const refs=i.sources as {page_id:string;quote:string}[];
+    const {rows}=await pool.query<{id:string;text:string}>(`
+      SELECT p.id::text AS id,p.content AS text FROM cr_pages p JOIN cr_files f ON f.id=p.file_id
+      JOIN cr_matters m ON m.id=f.matter WHERE m.owner=$1 AND m.id=$2 AND m.revision=$3
+      AND p.blocked IS NULL AND p.note IS NOT NULL ORDER BY p.id`,[m.owner,m.id,m.revision]);
+    const {checkCandidate}=await import('../harness/verify.ts');
+    const candidate=[{key:'matter',draft,citations:refs.map(r=>({id:r.page_id,quote:r.quote}))}];
+    if(!last.text?.trim()||!rows.length||!(await checkCandidate(reviewer,{instructions:[last.text],sources:rows,candidate},
+      AbortSignal.timeout(85000))).approved)return revisit('Independent review could not verify the draft against the evidence. Nothing published.');
+    if((await latest())?.id!==message||!await current(pool))return stale();
+  }
   const digestBytes=hash(bytes);
   const legacy='Requested draft v'+m.revision+' - '+digest(message).slice(0,16)+'.docx';
   // Keep the original Drive ID on retries of a pre-release matter draft. If

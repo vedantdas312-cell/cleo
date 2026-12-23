@@ -1,0 +1,374 @@
+import { randomUUID } from 'node:crypto';
+import type { Pool, PoolClient } from 'pg';
+import { transaction } from '../intake/access.ts';
+
+type State = Record<string, unknown>;
+type JobInput = { kind: string; payload: State };
+export type HarnessJob = JobInput & {
+  owner: string;
+  matter: string;
+  revision: number;
+  leaseId: string;
+  attempt: number;
+};
+type Matter = { revision: number; stateVersion: number; state: State };
+type Delivery = 'sent' | 'unknown';
+
+const maxAttempts = 5;
+const deliveryDeadlineMs = 20_000;
+
+const schema = `
+CREATE TABLE IF NOT EXISTS teya_harness_matters (
+  owner text NOT NULL,
+  matter text NOT NULL,
+  revision integer NOT NULL DEFAULT 0,
+  state_version integer NOT NULL DEFAULT 0,
+  state jsonb NOT NULL DEFAULT '{}',
+  PRIMARY KEY(owner, matter)
+);
+CREATE TABLE IF NOT EXISTS teya_harness_events (
+  owner text NOT NULL,
+  matter text NOT NULL,
+  event_id text NOT NULL,
+  PRIMARY KEY(owner, matter, event_id),
+  FOREIGN KEY(owner, matter) REFERENCES teya_harness_matters
+);
+CREATE TABLE IF NOT EXISTS teya_harness_jobs (
+  owner text NOT NULL,
+  matter text NOT NULL,
+  revision integer NOT NULL,
+  kind text NOT NULL,
+  payload jsonb NOT NULL,
+  status text NOT NULL DEFAULT 'queued'
+    CHECK (status IN ('queued', 'leased', 'done', 'failed', 'superseded')),
+  due_at timestamptz NOT NULL DEFAULT now(),
+  lease_id uuid,
+  attempt integer NOT NULL DEFAULT 0,
+  failure text,
+  PRIMARY KEY(owner, matter, revision),
+  FOREIGN KEY(owner, matter) REFERENCES teya_harness_matters
+);
+CREATE INDEX IF NOT EXISTS teya_harness_jobs_due
+  ON teya_harness_jobs (due_at, owner, matter, revision) WHERE status IN ('queued', 'leased');
+CREATE TABLE IF NOT EXISTS teya_harness_deliveries (
+  owner text NOT NULL,
+  matter text NOT NULL,
+  revision integer NOT NULL,
+  file_id text NOT NULL,
+  lease_id uuid NOT NULL,
+  status text NOT NULL CHECK (status IN ('reserved', 'sent', 'unknown')),
+  fingerprint text, receipt jsonb,
+  PRIMARY KEY(owner, matter, revision, file_id),
+  FOREIGN KEY(owner, matter, revision) REFERENCES teya_harness_jobs
+);
+ALTER TABLE teya_harness_deliveries ADD COLUMN IF NOT EXISTS fingerprint text;
+ALTER TABLE teya_harness_deliveries ADD COLUMN IF NOT EXISTS receipt jsonb;
+`;
+
+export class HarnessLedger {
+  private readonly pool: Pool;
+
+  constructor(pool: Pool) {
+    this.pool = pool;
+  }
+
+  async init(): Promise<void> {
+    await transaction(this.pool, async db => {
+      // Concurrent startup processes must create the schema in sequence.
+      await db.query('SELECT pg_advisory_xact_lock(750451, 1)');
+      await db.query(schema);
+    });
+  }
+
+  async read(owner: string, matter: string): Promise<Matter> {
+    const { rows } = await this.pool.query<Matter>(`
+      SELECT revision, state_version AS "stateVersion", state
+      FROM teya_harness_matters WHERE owner = $1 AND matter = $2
+    `, [owner, matter]);
+    return rows[0] ?? { revision: 0, stateVersion: 0, state: {} };
+  }
+
+  async workForOwner(owner:string){
+    const {rows}=await this.pool.query<{matter:string;revision:number;turn:string;types:string[]}>(`
+      SELECT matter,revision,state->'turns'->-1->>'id' AS turn,
+        ARRAY(SELECT t->>'type' FROM jsonb_array_elements(state->'scope'->'tasks') t) AS types
+      FROM teya_harness_matters WHERE owner=$1 AND revision>0 ORDER BY matter LIMIT 21
+    `,[owner]);
+    return rows;
+  }
+
+  async jobStatus(owner:string,matter:string,revision:number){
+    const {rows}=await this.pool.query<{status:string}>(`
+      SELECT status FROM teya_harness_jobs WHERE owner=$1 AND matter=$2 AND revision=$3
+    `,[owner,matter,revision]);
+    return rows[0]?.status??'unknown';
+  }
+
+  async update(
+    owner: string,
+    matter: string,
+    eventId: string,
+    expectedRevision: number,
+    state: State,
+    job?: JobInput,
+    expectedStateVersion?: number,
+  ): Promise<'applied' | 'duplicate' | 'stale'> {
+    return transaction(this.pool, async db => {
+      const keys = [owner, matter];
+      // A retry might omit the continuation ID or supply a different one.
+      // One authenticated message can advance at most one legal workflow.
+      if(job?.kind==='legal'){
+        await db.query('SELECT pg_advisory_xact_lock(hashtext($1))',[JSON.stringify([owner,eventId])]);
+        const recorded=await db.query('SELECT matter FROM teya_harness_events WHERE owner=$1 AND event_id=$2',[owner,eventId]);
+        if(recorded.rowCount)return recorded.rows[0].matter===matter?'duplicate':'stale';
+      }
+      await db.query(`
+        INSERT INTO teya_harness_matters (owner, matter) VALUES ($1, $2) ON CONFLICT DO NOTHING
+      `, keys);
+      const { rows: [current] } = await db.query<Omit<Matter, 'state'>>(`
+        SELECT revision, state_version AS "stateVersion"
+        FROM teya_harness_matters WHERE owner = $1 AND matter = $2 FOR UPDATE
+      `, keys);
+      const seen = await db.query(`
+        SELECT 1 FROM teya_harness_events WHERE owner = $1 AND matter = $2 AND event_id = $3
+      `, [...keys, eventId]);
+      if (seen.rowCount) return 'duplicate';
+      if (current.revision !== expectedRevision
+        || (expectedStateVersion !== undefined && current.stateVersion !== expectedStateVersion)) return 'stale';
+
+      const revision = current.revision + 1;
+      await db.query(`
+        UPDATE teya_harness_matters
+        SET revision = $3, state_version = state_version + 1, state = $4
+        WHERE owner = $1 AND matter = $2
+      `, [...keys, revision, state]);
+      await db.query('INSERT INTO teya_harness_events (owner, matter, event_id) VALUES ($1, $2, $3)', [...keys, eventId]);
+      await db.query(`
+        UPDATE teya_harness_jobs SET status = 'superseded', lease_id = NULL
+        WHERE owner = $1 AND matter = $2 AND revision < $3 AND status IN ('queued', 'leased')
+      `, [...keys, revision]);
+      await db.query(`
+        UPDATE teya_harness_deliveries SET status = 'unknown'
+        WHERE owner = $1 AND matter = $2 AND revision < $3 AND status = 'reserved'
+      `, [...keys, revision]);
+      if (job) {
+        await db.query(`
+          INSERT INTO teya_harness_jobs (owner, matter, revision, kind, payload)
+          VALUES ($1, $2, $3, $4, $5)
+        `, [...keys, revision, job.kind, job.payload]);
+      }
+      return 'applied';
+    });
+  }
+
+  async claim(leaseMs = 300_000, owner?: string, matter?: string): Promise<HarnessJob | null> {
+    const leaseId = randomUUID();
+    for (;;) {
+      const claimed = await transaction(this.pool, async db => {
+        const { rows: [job] } = await db.query<HarnessJob & { status: string }>(`
+          WITH candidate AS (
+            SELECT owner, matter, revision FROM teya_harness_jobs
+            WHERE status IN ('queued', 'leased') AND due_at <= statement_timestamp()
+              AND ($1::text IS NULL OR owner = $1) AND ($2::text IS NULL OR matter = $2)
+            ORDER BY due_at, owner, matter, revision
+            LIMIT 1 FOR UPDATE SKIP LOCKED
+          )
+          UPDATE teya_harness_jobs AS jobs SET
+            status = CASE WHEN attempt >= $5 THEN 'failed' ELSE 'leased' END,
+            failure = CASE WHEN attempt >= $5 THEN 'lease_expired' ELSE failure END,
+            lease_id = CASE WHEN attempt >= $5 THEN NULL ELSE $3::uuid END,
+            attempt = LEAST(attempt + 1, $5),
+            due_at = clock_timestamp() + $4::integer * interval '1 millisecond'
+          FROM candidate
+          WHERE (jobs.owner, jobs.matter, jobs.revision) = (candidate.owner, candidate.matter, candidate.revision)
+          RETURNING jobs.owner, jobs.matter, jobs.revision, kind, payload, lease_id AS "leaseId", attempt, status
+        `, [owner ?? null, matter ?? null, leaseId, leaseMs, maxAttempts]);
+        if (job) await this.expireReservations(db, job);
+        return job;
+      });
+      if (!claimed) return null;
+      const { status, ...job } = claimed;
+      if (status === 'leased') return job;
+    }
+  }
+
+  async save(job: HarnessJob, state: State): Promise<boolean> {
+    return transaction(this.pool, async db => {
+      if (!await this.lockActiveJob(db, job)) return false;
+      await this.writeState(db, job, state);
+      return true;
+    });
+  }
+
+  async finish(job: HarnessJob, updatedState?: State): Promise<boolean> {
+    return transaction(this.pool, async db => {
+      if (!await this.lockActiveJob(db, job)) return false;
+      await this.expireReservations(db, job);
+      await db.query(`
+        UPDATE teya_harness_jobs SET status = 'done', lease_id = NULL, failure = NULL
+        WHERE owner = $1 AND matter = $2 AND revision = $3
+      `, [job.owner, job.matter, job.revision]);
+      if (updatedState !== undefined) await this.writeState(db, job, updatedState);
+      return true;
+    });
+  }
+
+  async retry(job: HarnessJob, delayMs = 1_000): Promise<boolean> {
+    return transaction(this.pool, async db => {
+      if (!await this.lockActiveJob(db, job)) return false;
+      await this.expireReservations(db, job);
+      await db.query(`
+        UPDATE teya_harness_jobs SET
+          status = CASE WHEN attempt >= $5 THEN 'failed' ELSE 'queued' END,
+          lease_id = NULL, failure = 'worker_error',
+          due_at = clock_timestamp() + $4::integer * interval '1 millisecond'
+        WHERE owner = $1 AND matter = $2 AND revision = $3
+      `, [job.owner, job.matter, job.revision, delayMs, maxAttempts]);
+      return true;
+    });
+  }
+
+  async disposition(job:HarnessJob,fileId:string):Promise<'sent'|'unknown'|undefined>{
+    const {rows}=await this.pool.query<{status:string}>(`
+      SELECT status FROM teya_harness_deliveries WHERE owner=$1 AND matter=$2 AND revision=$3 AND file_id=$4
+    `,[job.owner,job.matter,job.revision,fileId]);
+    return rows.length?(rows[0].status==='sent'?'sent':'unknown'):undefined;
+  }
+
+  // A later customer turn can supersede generation but cannot erase a
+  // provider operation. Only check a known operation with its original key.
+  async reconcilePrior(job:HarnessJob,revision:number,fileId:string,fingerprint:string,
+    check:(receipt:Record<string,unknown>)=>Promise<void>):Promise<'sent'|'unsent'|'unknown'>{
+    if(revision>=job.revision)throw Error('Expected an older operation.');
+    const keys=[job.owner,job.matter,revision,fileId];
+    const {rows:[row]}=await this.pool.query(`
+      SELECT status,fingerprint,receipt FROM teya_harness_deliveries
+      WHERE owner=$1 AND matter=$2 AND revision=$3 AND file_id=$4`,keys);
+    if(!row)return 'unsent';
+    if(row.status==='sent'||row.receipt?.fileAccepted)return 'sent';
+    if(row.receipt?.rejected)return 'unsent';
+    if(!fingerprint||row.fingerprint!==fingerprint||!row.receipt?.operationId||!row.receipt?.key)return 'unknown';
+    try{await check(row.receipt);}catch{return 'unknown';}
+    await this.pool.query(`UPDATE teya_harness_deliveries SET status='sent',receipt=$5
+      WHERE owner=$1 AND matter=$2 AND revision=$3 AND file_id=$4 AND status='unknown' AND fingerprint=$6`,
+      [...keys,row.receipt,fingerprint]);
+    return 'sent';
+  }
+
+  async reserveDelivery(job: HarnessJob, fileId: string): Promise<'reserved' | 'duplicate' | 'stale'> {
+    const reservation = await this.reserve(job, fileId);
+    return reservation === 'unknown' ? 'duplicate' : reservation;
+  }
+
+  async settleDelivery(job: HarnessJob, fileId: string, outcome: Delivery): Promise<boolean> {
+    return transaction(this.pool, async db => {
+      if (!await this.lockActiveJob(db, job)) return false;
+      return this.settle(db, job, fileId, outcome);
+    });
+  }
+
+  async deliver(
+    job: HarnessJob,
+    fileId: string,
+    send: (signal: AbortSignal, receipt:Record<string,unknown>) => Promise<void>,
+    fingerprint?:string,
+  ): Promise<Delivery | 'duplicate' | 'stale'> {
+    const reservation = await this.reserve(job, fileId, fingerprint);
+    if (reservation !== 'reserved') return reservation;
+
+    return transaction(this.pool, async db => {
+      if (!await this.lockActiveJob(db, job)) return 'stale';
+      const reserved = await db.query(`
+        SELECT receipt FROM teya_harness_deliveries
+        WHERE owner = $1 AND matter = $2 AND revision = $3 AND file_id = $4
+          AND lease_id = $5 AND status = 'reserved'
+      `, [job.owner, job.matter, job.revision, fileId, job.leaseId]);
+      if (!reserved.rowCount) return 'duplicate';
+      // The reservation is already committed. Hold the matter lock for the
+      // bounded dispatch so a correction cannot commit between check and send.
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), deliveryDeadlineMs);
+      const receipt=reserved.rows[0].receipt??{};
+      let outcome: Delivery = 'sent';
+      try {
+        const deadline = new Promise<never>((_, reject) => {
+          controller.signal.addEventListener('abort', () => reject(controller.signal.reason), { once: true });
+        });
+        await Promise.race([send(controller.signal,receipt), deadline]);
+      } catch {
+        outcome = 'unknown';
+      } finally {
+        clearTimeout(timer);
+      }
+      await db.query(`UPDATE teya_harness_deliveries SET receipt=$5
+        WHERE owner=$1 AND matter=$2 AND revision=$3 AND file_id=$4`,[job.owner,job.matter,job.revision,fileId,receipt]);
+      await this.settle(db, job, fileId, outcome);
+      return outcome;
+    });
+  }
+
+  private async lockActiveJob(db: PoolClient, job: HarnessJob): Promise<boolean> {
+    const keys = [job.owner, job.matter, job.revision];
+    const current = await db.query(`
+      SELECT 1 FROM teya_harness_matters WHERE owner = $1 AND matter = $2 AND revision = $3 FOR UPDATE
+    `, keys);
+    if (!current.rowCount) return false;
+    const lease = await db.query(`
+      SELECT 1 FROM teya_harness_jobs
+      WHERE owner = $1 AND matter = $2 AND revision = $3 AND status = 'leased'
+        AND lease_id = $4 AND due_at > clock_timestamp()
+      FOR UPDATE
+    `, [...keys, job.leaseId]);
+    return Boolean(lease.rowCount);
+  }
+
+  private async writeState(db: PoolClient, job: HarnessJob, state: State): Promise<void> {
+    await db.query(`
+      UPDATE teya_harness_matters SET state = $3, state_version = state_version + 1
+      WHERE owner = $1 AND matter = $2
+    `, [job.owner, job.matter, state]);
+  }
+
+  private async expireReservations(db: PoolClient, job: HarnessJob): Promise<void> {
+    await db.query(`
+      UPDATE teya_harness_deliveries SET status = 'unknown'
+      WHERE owner = $1 AND matter = $2 AND revision = $3 AND status = 'reserved'
+    `, [job.owner, job.matter, job.revision]);
+  }
+
+  private async reserve(job: HarnessJob, fileId: string, fingerprint?:string): Promise<'reserved' | 'duplicate' | 'stale' | 'unknown'> {
+    return transaction(this.pool, async db => {
+      if (!await this.lockActiveJob(db, job)) return 'stale';
+      const keys = [job.owner, job.matter, job.revision, fileId];
+      const result = await db.query(`
+        INSERT INTO teya_harness_deliveries (owner, matter, revision, file_id, lease_id, status, fingerprint)
+        VALUES ($1, $2, $3, $4, $5, 'reserved',$6)
+        ON CONFLICT DO NOTHING
+      `, [...keys, job.leaseId,fingerprint??null]);
+      if (result.rowCount) return 'reserved';
+      // Reconcile only the very same provider operation on a later lease.
+      // Callers without a byte-bound idempotency contract cannot replay.
+      if(fingerprint){
+        const replay=await db.query(`UPDATE teya_harness_deliveries SET status='reserved',lease_id=$5
+          WHERE owner=$1 AND matter=$2 AND revision=$3 AND file_id=$4 AND lease_id<>$5
+          AND fingerprint=$6 AND status='unknown' AND (receipt->>'terminal') IS DISTINCT FROM 'true'`,
+          [...keys,job.leaseId,fingerprint]);
+        if(replay.rowCount)return 'reserved';
+      }
+      const { rows } = await db.query<{ status: string }>(`
+        SELECT status FROM teya_harness_deliveries
+        WHERE owner = $1 AND matter = $2 AND revision = $3 AND file_id = $4
+      `, keys);
+      return rows[0]?.status === 'unknown' ? 'unknown' : 'duplicate';
+    });
+  }
+
+  private async settle(db: PoolClient, job: HarnessJob, fileId: string, outcome: Delivery): Promise<boolean> {
+    const result = await db.query(`
+      UPDATE teya_harness_deliveries SET status = $6
+      WHERE owner = $1 AND matter = $2 AND revision = $3 AND file_id = $4
+        AND lease_id = $5 AND status = 'reserved'
+    `, [job.owner, job.matter, job.revision, fileId, job.leaseId, outcome]);
+    return Boolean(result.rowCount);
+  }
+}

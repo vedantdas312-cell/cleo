@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "reviewedOn": "2026-10-31",
-  "scope": "Selected MIT and Apache-2.0 workflow text plus CC0-1.0 General Legal templates; per-entry licences retained. No application engines, datasets, models or binary templates.",
+  "reviewedOn": "2026-12-23",
+  "scope": "Selected MIT and Apache-2.0 workflow text and references plus CC0-1.0 General Legal templates; per-entry licences retained. No application engines, datasets, models or binary templates.",
   "skills": [
     {
       "id": "anthropic-ai-governance-aia-generation",
@@ -1573,8 +1573,8 @@
       "files": [
         {
           "path": "skills/legal/cleo/cleo-document-drafting/SKILL.md",
-          "bytes": 4196,
-          "sha256": "c20019a3bb59207073d6f126e4a5ac625428e5fbf12c098f1b1d70100625781d"
+          "bytes": 4325,
+          "sha256": "55554225b052c75156726de59b33b24e91c65037bd8e83dd29e6343ea5eb4623"
         }
       ]
     },
@@ -1647,7 +1647,7 @@
       "legalAccuracy": "not-validated; verify current authority and actual business practices",
       "integrationNotes": [
         "Read the complete template and scope notes before drafting. <mark> fields are placeholders, not instructions. Keep unknown facts conspicuous and return a completion checklist separately.",
-        "Preserve the General Legal credit by default. CC0 permits commercial reuse without mandatory attribution; source asks for the credit. Do not claim General Legal reviewed, endorsed or represents this user.",
+        "Keep the original General Legal attribution and license in this internal catalog. Do not add a General Legal end-credit to client-facing output. CC0 permits commercial reuse without mandatory attribution; do not imply General Legal reviewed, endorsed or represents this user.",
         "No General Legal attorney-service MCP connection is installed. No source DOCX files or repository scripts are imported. This is a text template, not a guarantee of layout fidelity or legal sufficiency.",
         "US-oriented startup advisor services, equity compensation, IP assignment and confidentiality."
       ],
@@ -1691,7 +1691,7 @@
       "legalAccuracy": "not-validated; verify current authority and actual business practices",
       "integrationNotes": [
         "Read the complete template and scope notes before drafting. <mark> fields are placeholders, not instructions. Keep unknown facts conspicuous and return a completion checklist separately.",
-        "Preserve the General Legal credit by default. CC0 permits commercial reuse without mandatory attribution; source asks for the credit. Do not claim General Legal reviewed, endorsed or represents this user.",
+        "Keep the original General Legal attribution and license in this internal catalog. Do not add a General Legal end-credit to client-facing output. CC0 permits commercial reuse without mandatory attribution; do not imply General Legal reviewed, endorsed or represents this user.",
         "No General Legal attorney-service MCP connection is installed. No source DOCX files or repository scripts are imported. This is a text template, not a guarantee of layout fidelity or legal sufficiency.",
         "US HIPAA business associate addendum; establish covered entity and business associate roles first."
       ],
@@ -1740,7 +1740,7 @@
       "legalAccuracy": "not-validated; verify current authority and actual business practices",
       "integrationNotes": [
         "Read the complete template and scope notes before drafting. <mark> fields are placeholders, not instructions. Keep unknown facts conspicuous and return a completion checklist separately.",
-        "Preserve the General Legal credit by default. CC0 permits commercial reuse without mandatory attribution; source asks for the credit. Do not claim General Legal reviewed, endorsed or represents this user.",
+        "Keep the original General Legal attribution and license in this internal catalog. Do not add a General Legal end-credit to client-facing output. CC0 permits commercial reuse without mandatory attribution; do not imply General Legal reviewed, endorsed or represents this user.",
         "No General Legal attorney-service MCP connection is installed. No source DOCX files or repository scripts are imported. This is a text template, not a guarantee of layout fidelity or legal sufficiency.",
         "Website/app cookies and tracking disclosures. Must match actual tracking practices and relevant jurisdictions."
       ],
@@ -1788,7 +1788,7 @@
       "legalAccuracy": "not-validated; verify current authority and actual business practices",
       "integrationNotes": [
         "Read the complete template and scope notes before drafting. <mark> fields are placeholders, not instructions. Keep unknown facts conspicuous and return a completion checklist separately.",
-        "Preserve the General Legal credit by default. CC0 permits commercial reuse without mandatory attribution; source asks for the credit. Do not claim General Legal reviewed, endorsed or represents this user.",
+        "Keep the original General Legal attribution and license in this internal catalog. Do not add a General Legal end-credit to client-facing output. CC0 permits commercial reuse without mandatory attribution; do not imply General Legal reviewed, endorsed or represents this user.",
         "No General Legal attorney-service MCP connection is installed. No source DOCX files or repository scripts are imported. This is a text template, not a guarantee of layout fidelity or legal sufficiency.",
         "Provider-side DPA for US, EU/EEA, UK and Swiss personal data; verify transfers and completed annexes."
       ],
@@ -1831,7 +1831,7 @@
       "legalAccuracy": "not-validated; verify current authority and actual business practices",
       "integrationNotes": [
         "Read the complete template and scope notes before drafting. <mark> fields are placeholders, not instructions. Keep unknown facts conspicuous and return a completion checklist separately.",
-        "Preserve the General Legal credit by default. CC0 permits commercial reuse without mandatory attribution; source asks for the credit. Do not claim General Legal reviewed, endorsed or represents this user.",
+        "Keep the original General Legal attribution and license in this internal catalog. Do not add a General Legal end-credit to client-facing output. CC0 permits commercial reuse without mandatory attribution; do not imply General Legal reviewed, endorsed or represents this user.",
         "No General Legal attorney-service MCP connection is installed. No source DOCX files or repository scripts are imported. This is a text template, not a guarantee of layout fidelity or legal sufficiency.",
         "Provider-side US DPA. Confirm privacy-law applicability and actual security/subprocessor practices."
       ],
@@ -1874,7 +1874,7 @@
       "legalAccuracy": "not-validated; verify current authority and actual business practices",
       "integrationNotes": [
         "Read the complete template and scope notes before drafting. <mark> fields are placeholders, not instructions. Keep unknown facts conspicuous and return a completion checklist separately.",
-        "Preserve the General Legal credit by default. CC0 permits commercial reuse without mandatory attribution; source asks for the credit. Do not claim General Legal reviewed, endorsed or represents this user.",
+        "Keep the original General Legal attribution and license in this internal catalog. Do not add a General Legal end-credit to client-facing output. CC0 permits commercial reuse without mandatory attribution; do not imply General Legal reviewed, endorsed or represents this user.",
         "No General Legal attorney-service MCP connection is installed. No source DOCX files or repository scripts are imported. This is a text template, not a guarantee of layout fidelity or legal sufficiency.",
         "California exempt employees only; not a universal employment agreement. Confirm classification and all compensation/equity terms."
       ],
@@ -1917,7 +1917,7 @@
       "legalAccuracy": "not-validated; verify current authority and actual business practices",
       "integrationNotes": [
         "Read the complete template and scope notes before drafting. <mark> fields are placeholders, not instructions. Keep unknown facts conspicuous and return a completion checklist separately.",
-        "Preserve the General Legal credit by default. CC0 permits commercial reuse without mandatory attribution; source asks for the credit. Do not claim General Legal reviewed, endorsed or represents this user.",
+        "Keep the original General Legal attribution and license in this internal catalog. Do not add a General Legal end-credit to client-facing output. CC0 permits commercial reuse without mandatory attribution; do not imply General Legal reviewed, endorsed or represents this user.",
         "No General Legal attorney-service MCP connection is installed. No source DOCX files or repository scripts are imported. This is a text template, not a guarantee of layout fidelity or legal sufficiency.",
         "Technology services, software, platform and integration services MSA; confirm service scope, payment and allocation of risk."
       ],
@@ -1961,7 +1961,7 @@
       "legalAccuracy": "not-validated; verify current authority and actual business practices",
       "integrationNotes": [
         "Read the complete template and scope notes before drafting. <mark> fields are placeholders, not instructions. Keep unknown facts conspicuous and return a completion checklist separately.",
-        "Preserve the General Legal credit by default. CC0 permits commercial reuse without mandatory attribution; source asks for the credit. Do not claim General Legal reviewed, endorsed or represents this user.",
+        "Keep the original General Legal attribution and license in this internal catalog. Do not add a General Legal end-credit to client-facing output. CC0 permits commercial reuse without mandatory attribution; do not imply General Legal reviewed, endorsed or represents this user.",
         "No General Legal attorney-service MCP connection is installed. No source DOCX files or repository scripts are imported. This is a text template, not a guarantee of layout fidelity or legal sufficiency.",
         "Two-way confidentiality for a prospective business relationship."
       ],
@@ -2010,7 +2010,7 @@
       "legalAccuracy": "not-validated; verify current authority and actual business practices",
       "integrationNotes": [
         "Read the complete template and scope notes before drafting. <mark> fields are placeholders, not instructions. Keep unknown facts conspicuous and return a completion checklist separately.",
-        "Preserve the General Legal credit by default. CC0 permits commercial reuse without mandatory attribution; source asks for the credit. Do not claim General Legal reviewed, endorsed or represents this user.",
+        "Keep the original General Legal attribution and license in this internal catalog. Do not add a General Legal end-credit to client-facing output. CC0 permits commercial reuse without mandatory attribution; do not imply General Legal reviewed, endorsed or represents this user.",
         "No General Legal attorney-service MCP connection is installed. No source DOCX files or repository scripts are imported. This is a text template, not a guarantee of layout fidelity or legal sufficiency.",
         "Confidentiality where one party discloses protected information; confirm which party the user represents."
       ],
@@ -2059,7 +2059,7 @@
       "legalAccuracy": "not-validated; verify current authority and actual business practices",
       "integrationNotes": [
         "Read the complete template and scope notes before drafting. <mark> fields are placeholders, not instructions. Keep unknown facts conspicuous and return a completion checklist separately.",
-        "Preserve the General Legal credit by default. CC0 permits commercial reuse without mandatory attribution; source asks for the credit. Do not claim General Legal reviewed, endorsed or represents this user.",
+        "Keep the original General Legal attribution and license in this internal catalog. Do not add a General Legal end-credit to client-facing output. CC0 permits commercial reuse without mandatory attribution; do not imply General Legal reviewed, endorsed or represents this user.",
         "No General Legal attorney-service MCP connection is installed. No source DOCX files or repository scripts are imported. This is a text template, not a guarantee of layout fidelity or legal sufficiency.",
         "US-company privacy-policy starting point with EEA/UK disclosures; source assumes no EEA/UK establishment. Not a universal EU privacy policy."
       ],
@@ -2108,7 +2108,7 @@
       "legalAccuracy": "not-validated; verify current authority and actual business practices",
       "integrationNotes": [
         "Read the complete template and scope notes before drafting. <mark> fields are placeholders, not instructions. Keep unknown facts conspicuous and return a completion checklist separately.",
-        "Preserve the General Legal credit by default. CC0 permits commercial reuse without mandatory attribution; source asks for the credit. Do not claim General Legal reviewed, endorsed or represents this user.",
+        "Keep the original General Legal attribution and license in this internal catalog. Do not add a General Legal end-credit to client-facing output. CC0 permits commercial reuse without mandatory attribution; do not imply General Legal reviewed, endorsed or represents this user.",
         "No General Legal attorney-service MCP connection is installed. No source DOCX files or repository scripts are imported. This is a text template, not a guarantee of layout fidelity or legal sufficiency.",
         "US-focused privacy-policy starting point. Source heading inconsistently mentions GDPR; verify scope rather than relying on its label."
       ],
@@ -2157,7 +2157,7 @@
       "legalAccuracy": "not-validated; verify current authority and actual business practices",
       "integrationNotes": [
         "Read the complete template and scope notes before drafting. <mark> fields are placeholders, not instructions. Keep unknown facts conspicuous and return a completion checklist separately.",
-        "Preserve the General Legal credit by default. CC0 permits commercial reuse without mandatory attribution; source asks for the credit. Do not claim General Legal reviewed, endorsed or represents this user.",
+        "Keep the original General Legal attribution and license in this internal catalog. Do not add a General Legal end-credit to client-facing output. CC0 permits commercial reuse without mandatory attribution; do not imply General Legal reviewed, endorsed or represents this user.",
         "No General Legal attorney-service MCP connection is installed. No source DOCX files or repository scripts are imported. This is a text template, not a guarantee of layout fidelity or legal sufficiency.",
         "Website terms with arbitration, class-action waiver and other US-oriented provisions; assess suitability for intended users and jurisdictions."
       ],
@@ -4383,6 +4383,181 @@
       "legalAccuracy": "not-validated; verify current authority and user playbook",
       "integrationNotes": ["Imported as reviewed reference text; no executable imports or external actions.", "Cleo/Teya guardrails preserve group privacy, requested voice and explanation, and explicit draft approval gates.", "Pinned upstream Apache-2.0 LICENSE.txt and NOTICE.txt are retained with attribution."],
       "files": [{"path":"skills/legal/cleo/skala-term-sheet-review/SKILL.md","sha256":"3391859cc9631d6afe0824fb7046ea6ea416dd170565cc5e5284c9c630b7a381","bytes":5761}]
-    }
+    },
+  {
+    "id": "lawve-matter-intake-scoping",
+    "name": "Matter intake and scoping",
+    "description": "Organize client and matter material, identify conflicts and gaps, and capture a scoped baseline for lawyer review.",
+    "jurisdiction": "User-specified; source includes common-law and US examples that must be checked",
+    "language": "English",
+    "license": "Apache-2.0",
+    "sourceRepository": "lawve-ai/awesome-legal-skills",
+    "sourceRevision": "829a008d77f36f64dddd5739e3b5a029bd379eec",
+    "sourcePath": "skills/matter-intake-scoping-scott-margetts/SKILL.md",
+    "author": "Scott Margetts",
+    "path": "skills/legal/vendor/lawve/awesome-legal-skills/matter-intake-scoping-scott-margetts/SKILL.md",
+    "supportingFiles": [
+      "skills/legal/vendor/lawve/awesome-legal-skills/matter-intake-scoping-scott-margetts/LICENSE.txt",
+      "skills/legal/vendor/lawve/awesome-legal-skills/matter-intake-scoping-scott-margetts/references/standing-assumptions.md",
+      "skills/legal/vendor/lawve/awesome-legal-skills/matter-intake-scoping-scott-margetts/references/matter-type-profiles/template.md"
+    ],
+    "requiresUserTemplate": false,
+    "status": "available-reference; source and integration limits checked per request",
+    "legalAccuracy": "Workflow method only; jurisdiction and legal claims require current verification",
+    "integrationNotes": [
+      "Imported source text is preserved verbatim. Source references to firm knowledge are supplied only as blank templates here; no firm assumptions or matter-type profiles have been populated. Treat those inputs as unavailable and disclose the gap.",
+      "Source output instructions assume DOCX generation and matter-folder storage. Use only Teya tools actually available; do not claim DOCX layout, storage or delivery unless verified.",
+      "Collect and organize evidence only. A scope, fee, proposal or engagement commitment remains for the authorized lawyer and client."
+    ],
+    "files": [
+      {
+        "path": "skills/legal/vendor/lawve/awesome-legal-skills/matter-intake-scoping-scott-margetts/SKILL.md",
+        "sha256": "347da5729b76c7f69da6a246b02d9cd92fe301a0cd9e40172e9a58a1298d3c82",
+        "bytes": 28557,
+        "sourceSha256": "347da5729b76c7f69da6a246b02d9cd92fe301a0cd9e40172e9a58a1298d3c82",
+        "sourceBytes": 28557
+      },
+      {
+        "path": "skills/legal/vendor/lawve/awesome-legal-skills/matter-intake-scoping-scott-margetts/LICENSE.txt",
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "bytes": 11358,
+        "sourceSha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "sourceBytes": 11358
+      },
+      {
+        "path": "skills/legal/vendor/lawve/awesome-legal-skills/matter-intake-scoping-scott-margetts/references/standing-assumptions.md",
+        "sha256": "5f935a704fe826e4bd86b0539f1bbe62193484354edbc41b037979fdb7542b50",
+        "bytes": 4492,
+        "sourceSha256": "5f935a704fe826e4bd86b0539f1bbe62193484354edbc41b037979fdb7542b50",
+        "sourceBytes": 4492
+      },
+      {
+        "path": "skills/legal/vendor/lawve/awesome-legal-skills/matter-intake-scoping-scott-margetts/references/matter-type-profiles/template.md",
+        "sha256": "a0130b8f078ef55c4ab515a9a206096e4429a3bde3d966e2714b694506528237",
+        "bytes": 5911,
+        "sourceSha256": "a0130b8f078ef55c4ab515a9a206096e4429a3bde3d966e2714b694506528237",
+        "sourceBytes": 5911
+      }
+    ]
+  },
+  {
+    "id": "lawve-matter-plan-builder",
+    "name": "Matter plan builder",
+    "description": "Turn a confirmed scope into phases, deliverables, owners, dependencies, assumptions and decision gates for lawyer review.",
+    "jurisdiction": "User-specified; source examples include US-oriented legal practice assumptions",
+    "language": "English",
+    "license": "Apache-2.0",
+    "sourceRepository": "lawve-ai/awesome-legal-skills",
+    "sourceRevision": "829a008d77f36f64dddd5739e3b5a029bd379eec",
+    "sourcePath": "skills/matter-plan-builder-scott-margetts/SKILL.md",
+    "author": "Scott Margetts",
+    "path": "skills/legal/vendor/lawve/awesome-legal-skills/matter-plan-builder-scott-margetts/SKILL.md",
+    "supportingFiles": [
+      "skills/legal/vendor/lawve/awesome-legal-skills/matter-plan-builder-scott-margetts/LICENSE.txt"
+    ],
+    "requiresUserTemplate": false,
+    "status": "available-reference; source and integration limits checked per request",
+    "legalAccuracy": "Workflow method only; not a source of law",
+    "integrationNotes": [
+      "Imported source text is preserved verbatim. Treat its examples as prompts, not confirmed facts or firm policies; obtain matter details and approvals from the user.",
+      "A plan does not approve scope, fees, staffing, deadlines or external commitments. No source-specific plugins, scripts or connectors are installed."
+    ],
+    "files": [
+      {
+        "path": "skills/legal/vendor/lawve/awesome-legal-skills/matter-plan-builder-scott-margetts/SKILL.md",
+        "sha256": "76b4c3481a10cfe3779e4426f0c34039b27fd52357a9d4cd04fe9e95c9929d81",
+        "bytes": 33858,
+        "sourceSha256": "76b4c3481a10cfe3779e4426f0c34039b27fd52357a9d4cd04fe9e95c9929d81",
+        "sourceBytes": 33858
+      },
+      {
+        "path": "skills/legal/vendor/lawve/awesome-legal-skills/matter-plan-builder-scott-margetts/LICENSE.txt",
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "bytes": 11358,
+        "sourceSha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "sourceBytes": 11358
+      }
+    ]
+  },
+  {
+    "id": "lawve-ambiguity-stress-test",
+    "name": "Interpretive ambiguity stress test",
+    "description": "Find plausible competing readings of a legal text and describe the dispute scenarios, likely outcome and possible redraft.",
+    "jurisdiction": "Jurisdiction-neutral scan; source outcome analysis uses United States interpretive doctrines unless replaced and disclosed",
+    "language": "English",
+    "license": "Apache-2.0",
+    "sourceRepository": "lawve-ai/awesome-legal-skills",
+    "sourceRevision": "829a008d77f36f64dddd5739e3b5a029bd379eec",
+    "sourcePath": "skills/ambiguity-stress-test-seth-chandler/SKILL.md",
+    "author": "Seth J. Chandler",
+    "path": "skills/legal/vendor/lawve/awesome-legal-skills/ambiguity-stress-test-seth-chandler/SKILL.md",
+    "supportingFiles": [
+      "skills/legal/vendor/lawve/awesome-legal-skills/ambiguity-stress-test-seth-chandler/LICENSE.txt",
+      "skills/legal/vendor/lawve/awesome-legal-skills/ambiguity-stress-test-seth-chandler/NOTICE.txt",
+      "skills/legal/vendor/lawve/awesome-legal-skills/ambiguity-stress-test-seth-chandler/resources/contract.md",
+      "skills/legal/vendor/lawve/awesome-legal-skills/ambiguity-stress-test-seth-chandler/resources/opinion.md",
+      "skills/legal/vendor/lawve/awesome-legal-skills/ambiguity-stress-test-seth-chandler/resources/regulation.md",
+      "skills/legal/vendor/lawve/awesome-legal-skills/ambiguity-stress-test-seth-chandler/resources/statute.md"
+    ],
+    "requiresUserTemplate": false,
+    "status": "available-reference; source and integration limits checked per request",
+    "legalAccuracy": "Interpretive method only; verify governing law and current authority",
+    "integrationNotes": [
+      "Imported source text and contract, statute, regulation and opinion profiles are preserved verbatim. Load only the profile matching the supplied document.",
+      "Use only connected, actually available research sources. State what was checked and what was not; do not invent case-law research. Outside the United States, qualify outcome analysis or use verified local doctrine.",
+      "Interpretive scenarios are not findings about validity or legal advice. Do not use shell, install software, or run source-repository scripts."
+    ],
+    "files": [
+      {
+        "path": "skills/legal/vendor/lawve/awesome-legal-skills/ambiguity-stress-test-seth-chandler/SKILL.md",
+        "sha256": "5e2c93b0d381cf916eb34a623806602142a18fab4597c7e77382a618ff46e964",
+        "bytes": 19070,
+        "sourceSha256": "5e2c93b0d381cf916eb34a623806602142a18fab4597c7e77382a618ff46e964",
+        "sourceBytes": 19070
+      },
+      {
+        "path": "skills/legal/vendor/lawve/awesome-legal-skills/ambiguity-stress-test-seth-chandler/LICENSE.txt",
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "bytes": 11358,
+        "sourceSha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "sourceBytes": 11358
+      },
+      {
+        "path": "skills/legal/vendor/lawve/awesome-legal-skills/ambiguity-stress-test-seth-chandler/NOTICE.txt",
+        "sha256": "df98c943119540da5595c1ae323ab2484aa2e9fa7621583a525e0b46af73ca59",
+        "bytes": 1587,
+        "sourceSha256": "df98c943119540da5595c1ae323ab2484aa2e9fa7621583a525e0b46af73ca59",
+        "sourceBytes": 1587
+      },
+      {
+        "path": "skills/legal/vendor/lawve/awesome-legal-skills/ambiguity-stress-test-seth-chandler/resources/contract.md",
+        "sha256": "5adb879bb7d9581bb7c3ab2b11b4f1dc21013ee1199183734b78da05237534c2",
+        "bytes": 7472,
+        "sourceSha256": "5adb879bb7d9581bb7c3ab2b11b4f1dc21013ee1199183734b78da05237534c2",
+        "sourceBytes": 7472
+      },
+      {
+        "path": "skills/legal/vendor/lawve/awesome-legal-skills/ambiguity-stress-test-seth-chandler/resources/opinion.md",
+        "sha256": "510f37cd2ea877916ae850f7473132b0af95c7fe97835be7607c21263c3d1153",
+        "bytes": 12617,
+        "sourceSha256": "510f37cd2ea877916ae850f7473132b0af95c7fe97835be7607c21263c3d1153",
+        "sourceBytes": 12617
+      },
+      {
+        "path": "skills/legal/vendor/lawve/awesome-legal-skills/ambiguity-stress-test-seth-chandler/resources/regulation.md",
+        "sha256": "12306df046a0ef0d92a108d67be777fd23c1fa03ba5579e2f3367c706e52433d",
+        "bytes": 8827,
+        "sourceSha256": "12306df046a0ef0d92a108d67be777fd23c1fa03ba5579e2f3367c706e52433d",
+        "sourceBytes": 8827
+      },
+      {
+        "path": "skills/legal/vendor/lawve/awesome-legal-skills/ambiguity-stress-test-seth-chandler/resources/statute.md",
+        "sha256": "5473be65f5bd53bb0f8a1abf4a87a51d2bea582124ad969163f7c8ef66601ef0",
+        "bytes": 9989,
+        "sourceSha256": "5473be65f5bd53bb0f8a1abf4a87a51d2bea582124ad969163f7c8ef66601ef0",
+        "sourceBytes": 9989
+      }
+    ]
+  }
   ]
 }

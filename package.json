@@ -28,15 +28,19 @@
   "dependencies": {
     "@matbee/libreoffice-converter": "2.7.2",
     "@openai/agents": "0.21.0",
+    "@opencode/core": "2.6.7",
+    "@opencode/sdk": "2.6.7",
     "@xmldom/xmldom": "^0.9.12",
     "diff": "^9.0.0",
+    "effect": "4.1.0",
     "html-to-text": "10.0.1",
     "htmlparser2": "10.1.0",
     "jose": "^6.3.1",
     "jszip": "^3.10.2",
     "pdfkit": "^0.20.2",
     "pg": "^8.23.1",
-    "ws": "8.23.3"
+    "ws": "8.23.3",
+    "zod": "4.6.7"
   },
   "devDependencies": {
     "@types/html-to-text": "^9.0.4",
@@ -51,5 +55,15 @@
   },
   "workspaces": [
     "web"
-  ]
+  ],
+  "overrides": {
+    "domutils": "4.1.2",
+    "tar": "8.1.12",
+    "gitlab-ai-provider": {
+      "zod": "$zod"
+    },
+    "ws": "$ws",
+    "glob": "15.0.10",
+    "minimatch": "11.0.22"
+  }
 }

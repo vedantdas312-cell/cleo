@@ -1,0 +1,558 @@
+import test,{type TestContext} from 'node:test';
+import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
+import {setTimeout as wait} from 'node:timers/promises';
+import {Pool} from 'pg';
+import {PostgresStore} from '../src/store.ts';
+import {LegalSkillLibrary} from '../src/legal-skills.ts';
+import {DraftSkillGate} from '../src/draft-skill-gate.ts';
+import {HarnessLedger} from '../src/harness/ledger.ts';
+import {LegalHarness} from '../src/harness/service.ts';
+import {foundations,scope,validateScope,type RecordOfWork,type Run,type Scope,type Task} from '../src/harness/plan.ts';
+import {privateMessenger,type Outgoing} from '../src/harness/transport.ts';
+import {inspectDocx} from '../src/docx.ts';
+
+const database=process.env.INTAKE_TEST_DATABASE_URL;
+const caller={agent:'teya',line:'line',auth:'signed' as const,owner:'owner',messageId:'a'};
+const gap='Can your provider train on client data?';
+const request='Write our privacy policy now, even if a point is open.';
+const task:Task={key:'policy',group:'privacy',objective:'Write a short policy.',type:'privacy_policy',
+  action:'prepare',delivery:'here',authority:null,immediate:request,gaps:[gap],decision:'Client requests a working copy.',specialists:[]};
+const initial:Scope={goal:'Privacy policy',depth:'Short',facts:[],tasks:[task],
+  question:{task:'policy',text:gap,choices:['Yes','No']}};
+const modelTask={...task,immediate:true,authority:false};
+const body={workflow:'legal-v1'};
+const approve:Run=async({prompt})=>{
+  const data=JSON.parse(prompt);
+  return JSON.stringify(data.candidate?{approved:true,issues:[]}:
+    {covered:data.sources.map((s:{id:string})=>s.id),expectations:['Check latest instructions'],findings:[],openItems:[]});
+};
+function product(working:boolean){
+  return {key:'policy',summary:working?'Training is open.':'Updated training.',answer:null,
+    draft:{title:'Privacy Policy',blocks:[{kind:'heading',text:'Training'},
+      {kind:'paragraph',text:working?'Our provider processes inputs.':'Our provider may not train on client data.'}]},
+    openSections:working?['Training']:[],citations:[]};
+}
+async function fixture(t:TestContext){
+  const namespace='teya_case_'+randomUUID().replaceAll('-','');
+  const pool=new Pool({connectionString:database,options:'-c search_path='+namespace});
+  const store=new PostgresStore(database!);
+  await store.pool.end();
+  store.pool=pool;
+  t.after(async()=>{await pool.query('DROP SCHEMA IF EXISTS '+namespace+' CASCADE');await pool.end();});
+  await pool.query('CREATE SCHEMA '+namespace);
+  await store.migrate();
+  const ledger=new HarnessLedger(pool);
+  await ledger.init();
+  const sent:Outgoing[]=[];
+  const observed:string[][]=[];
+  const history={latest:async()=>({id:'a',text:request,direction:'inbound' as const,createdAt:'2026-01-01T10:00:00Z'})};
+  const write:Run=async({prompt,skills})=>{
+    observed.push(skills!.map(s=>s.id));
+    const data=JSON.parse(prompt);
+    const working=data.turns.length===1;
+    if(data.catalog)return JSON.stringify(working?{...initial,tasks:[modelTask]}:{...initial,tasks:[{...modelTask,immediate:false,gaps:[]}],question:null});
+    return JSON.stringify({items:[product(working)]});
+  };
+  const options={ledger,store,history,write,review:approve,send:async(_owner:string,_id:string,_key:string,out:Outgoing)=>{sent.push(out);},
+    gate:new DraftSkillGate('test-only'),library:new LegalSkillLibrary(),waitMs:3000};
+  const done=async()=>{
+    for(let i=0;i<200;i++){
+      const rows=await pool.query("SELECT status FROM teya_harness_jobs WHERE status NOT IN ('done','superseded')");
+      if(!rows.rowCount)return;
+      await wait(15);
+    }
+    assert.fail('Queue did not settle');
+  };
+  return {options,observed,sent,pool,done};
+}
+
+test('standalone policy uses scoped skills, sends a reviewed working file and resumes once after restart',{skip:!database},async t=>{
+  const {options,observed,sent,done}=await fixture(t);
+  const first=new LegalHarness(options);
+  const reply=await first.submit(caller,body,request);
+  assert.equal(reply.status,'clarify');
+  assert.deepEqual('choices' in reply&&reply.choices,['Yes','No']);
+  await done();
+  const work_id=String('work_id' in reply&&reply.work_id);
+  assert.deepEqual(observed[0],[...foundations,'lawve-matter-intake-scoping']);
+  assert.deepEqual(observed[1],['cleo-document-drafting','general-legal-privacy-policy-gdpr','general-legal-privacy-policy-us']);
+  assert.equal(sent.length,1);
+  const text=async(i:number)=>(await inspectDocx(sent[i].bytes!)).paragraphs.map(p=>p.text).join('\n');
+  assert.match(await text(0),/WORKING DRAFT.*DO NOT SIGN/);
+  assert.match(await text(0),/Open item: Can your provider/);
+  assert.doesNotMatch(await text(0),/General Legal/);
+  first.stop();
+  await options.ledger.update('owner','e'.repeat(64),'other-message',0,{turns:[{id:'other-message'}]});
+  options.history.latest=async()=>({id:'b',text:'2, no training.',direction:'inbound',createdAt:'2026-01-02T10:00:00Z'});
+  const next=new LegalHarness(options);
+  const submit=()=>next.submit({...caller,messageId:'b'},{...body,work_id});
+  await Promise.all([submit(),submit()]);
+  await done();
+  await submit();
+  assert.equal(sent.length,2);
+  assert.match(await text(1),/Version 2.*\nTraining\nOur provider may not train/u);
+  assert.doesNotMatch(await text(1),/WORKING DRAFT|Open item|General Legal/u);
+  const saved=(await options.ledger.read('owner',work_id)).state as RecordOfWork;
+  assert.equal(saved.results[0].status,'accepted');
+  assert.equal(saved.turns.length,2);
+  assert.equal((await next.submit({...caller,owner:'another-owner',messageId:'b'},{...body,work_id})).status,'unverified');
+  assert.equal((await next.submit({...caller,messageId:'b'},{...body,source_id:saved.results[0].draftId})).status,'unverified');
+});
+
+test('missing facts wait without an explicit immediate instruction, late questions use plain iMessage once',{skip:!database},async t=>{
+  const {options,sent,done}=await fixture(t);
+  const service=new LegalHarness({...options,waitMs:0,write:async()=>{
+    await wait(12);
+    return JSON.stringify({...initial,tasks:[{...modelTask,action:'wait',immediate:false}]});
+  }});
+  await service.submit(caller,body);await done();
+  assert.equal(sent.length,1);
+  assert.equal(sent[0].bytes,undefined);
+  assert.match(sent[0].text,/1\. Yes\n2\. No/);
+});
+
+test('independent rejection blocks delivery after a single repair attempt',{skip:!database},async t=>{
+  const {options,sent,done,observed}=await fixture(t);
+  const service=new LegalHarness({...options,review:async input=>JSON.parse(input.prompt).candidate?
+    JSON.stringify({approved:false,issues:['Unverified claim']}):approve(input)});
+  await service.submit(caller,body);await done();
+  assert.equal(sent.length,1);
+  assert.equal(sent[0].bytes,undefined);
+  assert.match(sent[0].text,/couldn’t verify/);
+  assert.equal(observed.length,3);
+});
+
+test('a later cancellation arriving during review supersedes the pending output',{skip:!database},async t=>{
+  const {options,sent,done}=await fixture(t);
+  const started=Promise.withResolvers<void>();
+  const service=new LegalHarness({...options,review:async input=>{
+    started.resolve();
+    await new Promise<void>(resolve=>input.signal!.addEventListener('abort',()=>resolve(),{once:true}));
+    return approve(input);
+  },write:async input=>JSON.parse(input.prompt).turns.length>1?
+    JSON.stringify({...initial,tasks:[{...modelTask,immediate:false,action:'cancel'}],question:null}):options.write(input)});
+  const reply=await service.submit(caller,body);
+  await started.promise;
+  await options.ledger.update('owner','e'.repeat(64),'other-message',0,{turns:[{id:'other-message'}]});
+  options.history.latest=async()=>({id:'b',text:'Stop.',direction:'inbound',createdAt:'2026-01-01T10:01:00Z'});
+  await service.submit({...caller,messageId:'b'},{...body,work_id:'work_id' in reply&&reply.work_id});
+  await done();
+  assert.equal(sent.length,0);
+});
+
+test('scope rejects lost tasks, silent releases and invented permission for incomplete drafts',()=>{
+  const state:RecordOfWork={caller,turns:[{id:'a',text:'Please advise',createdAt:'2026-03-01'}],results:[],
+    scope:{...initial,tasks:[{...task,delivery:'hold'}]}};
+  assert.throws(()=>validateScope({...initial,tasks:[]},state),/Lost/);
+  assert.throws(()=>validateScope(initial,state),/hold/);
+  assert.throws(()=>validateScope(initial,{...state,scope:undefined}),/Incomplete/);
+});
+
+test('private transport uses the exact verified destination and never retries ambiguous responses',async()=>{
+  let posts=0;
+  let latest='a';
+  const send=privateMessenger({destination:async()=> 'verified',
+    messages:async()=>[{id:latest,direction:'inbound',text:'test',createdAt:'2026-02-01'}]},'test-only',async(url,init)=>{
+      posts++;
+      assert.match(String(url),/messaging\/files$/);
+      assert.equal((init!.body as FormData).get('target'),'{"conversationId":"verified"}');
+      assert.equal((init!.headers as Headers).get('Idempotency-Key')?.length,64);
+      return Response.json({status:'queued',conversationId:'verified',operationId:'op'},{status:202});
+    });
+  const attempt=()=>send('owner','a','result',{text:'file',filename:'policy.docx',bytes:Buffer.from('x')},new AbortController().signal);
+  await assert.rejects(attempt(),/unconfirmed/);
+  latest='b';
+  await assert.rejects(attempt(),/instruction/);
+  assert.equal(posts,1);
+});
+
+test('numbered replies require the exact question, including through a restart',{skip:!database},async t=>{
+  const {options,done,sent}=await fixture(t);
+  const first=new LegalHarness(options);
+  const question=await first.submit(caller,body);
+  await done();
+  const work_id='work_id' in question&&question.work_id;
+  const reply_to='question_id' in question&&question.question_id;
+  options.history.latest=async()=>({direction:'inbound',id:'b',text:'2',createdAt:'2026-01-02T10:00:00Z'});
+  const restart=new LegalHarness(options);
+  assert.equal((await restart.submit({...caller,messageId:'b'},{...body,work_id})).status,'unverified');
+  assert.equal((await restart.submit({...caller,messageId:'b'},{...body,work_id,reply_to:'0'.repeat(64)})).status,'unverified');
+  await restart.submit({...caller,messageId:'b'},{...body,work_id,reply_to});
+  await done();
+  assert.equal(sent.length,2);
+  assert.equal((await options.ledger.read('owner',String(work_id))).revision,2);
+});
+
+test('related policy and terms are reviewed together, held terms stay private until explicit release',{skip:!database},async t=>{
+  const {options,done,sent}=await fixture(t);
+  const reviewed:string[][]=[];
+  const policy={...modelTask,immediate:false,gaps:[]};
+  const terms={...policy,key:'terms',type:'terms_of_use',delivery:'hold'};
+  const service=new LegalHarness({...options,write:async input=>{
+    const data=JSON.parse(input.prompt);
+    if(data.catalog){
+      const tasks=data.turns.length===1?[policy,terms]:[{...policy,action:'done'},
+        {...terms,action:'release',delivery:'here',authority:true}];
+      return JSON.stringify({...initial,tasks,question:null});
+    }
+    const original=product(false);
+    return JSON.stringify({items:[original,{...original,key:'terms',draft:{...original.draft,title:'Terms of Use'}}]});
+  },review:async input=>{
+    const items=JSON.parse(input.prompt).candidate;
+    if(items)reviewed.push(items.map((item:{key:string})=>item.key));
+    return approve(input);
+  }});
+  const first=await service.submit(caller,body);
+  await done();
+  const work_id=String('work_id' in first&&first.work_id);
+  const read=async()=>(await options.ledger.read('owner',work_id)).state as RecordOfWork;
+  const before=(await read()).results.find(r=>r.key==='terms')!;
+  assert.equal(before.status,'private');
+  await options.ledger.update('owner','e'.repeat(64),'other-message',0,{turns:[{id:'other-message'}]});
+  assert.deepEqual(sent.map(s=>s.filename),['Teya-policy-v1.docx']);
+  options.history.latest=async()=>({id:'b',text:'Send the terms now.',direction:'inbound',createdAt:'2026-01-01T10:02:00Z'});
+  await service.submit({...caller,messageId:'b'},{...body,work_id});
+  await done();
+  assert.deepEqual(reviewed,[['policy','terms'],['terms']]);
+  assert.deepEqual(sent.map(s=>s.filename),['Teya-policy-v1.docx','Teya-terms-v1.docx']);
+  assert.equal((await read()).results.find(r=>r.key==='terms')!.outputHash,before.outputHash);
+});
+
+test('an unrelated verified result can leave while another writer is blocked',{skip:!database},async t=>{
+  const {options,done,sent}=await fixture(t);
+  const release=Promise.withResolvers<void>();
+  const first=Promise.withResolvers<void>();
+  const service=new LegalHarness({...options,waitMs:5,write:async input=>{
+    const data=JSON.parse(input.prompt);
+    if(data.catalog)return JSON.stringify({...initial,question:null,tasks:['slow','fast'].map(key=>({
+      ...modelTask,key,group:key,type:'answer',gaps:[],immediate:false}))});
+    const key=data.tasks[0].key;
+    if(key==='slow')await release.promise;
+    return JSON.stringify({items:[{key,answer:key,summary:null,draft:null,openSections:[],citations:[]}]});
+  },send:async(owner,id,key,out)=>{await options.send(owner,id,key,out);first.resolve();}});
+  await service.submit(caller,body);
+  await first.promise;
+  assert.deepEqual(sent.map(s=>s.text),['fast']);
+  release.resolve();
+  await done();
+  assert.deepEqual(sent.map(s=>s.text),['fast','slow']);
+});
+
+test('a missing work ID resolves in the owner ledger and cannot silently fork a correction',{skip:!database},async t=>{
+  const {options,done,sent}=await fixture(t);
+  const service=new LegalHarness(options);
+  const result=await service.submit(caller,body);
+  await done();
+  const work_id=String('work_id' in result&&result.work_id);
+  options.history.latest=async()=>({id:'b',text:'Actually, no training.',direction:'inbound',createdAt:'2026-01-02T10:00:00Z'});
+  const next={...caller,messageId:'b'};
+  assert.equal((await service.submit(next,body)).status,'resolve_work');
+  const status=await service.submit(next,{...body,work_id,status_only:true});
+  assert.equal('questionStatus' in status&&status.questionStatus,'offered');
+  assert.equal((await options.ledger.workForOwner(caller.owner)).length,1);
+  assert.equal((await options.ledger.workForOwner('other')).length,0);
+  assert.equal(sent.length,1);
+});
+
+test('working and release grants reject negation, quotes, stale permission and fragments',()=>{
+  const prior={...initial,tasks:[{...task,delivery:'hold' as const}]};
+  const state=(text:string):RecordOfWork=>({caller,turns:[{id:'a',text:request,createdAt:'2026-01-01'},
+    {id:'b',text,createdAt:'2026-01-02'}],results:[]});
+  for(const text of ['Do not send','He said “send now”','Send to them','Maybe send it','Never draft now']){
+    assert.throws(()=>validateScope({...initial,tasks:[{...task,authority:text}]},{...state(text),scope:prior}));
+    assert.throws(()=>validateScope(initial,state(text)));
+  }
+  assert.throws(()=>validateScope({...initial,tasks:[{...task,immediate:'draft'}]},state('I need a draft now')));
+});
+
+test('a partial file receipt sends only the missing caption, preserving both operation IDs',async()=>{
+  const calls:string[]=[];
+  const receipt:Record<string,unknown>={};
+  const send=privateMessenger({destination:async()=> 'verified',
+    messages:async()=>[{id:'a',direction:'inbound',text:'test',createdAt:'2026-02-01'}]},'test-only',async(url,init)=>{
+      calls.push(String(url).split('/').at(-1)!);
+      if(calls.length===2)assert.equal(JSON.parse(String(init!.body)).text,'Summary');
+      return Response.json({status:'accepted',conversationId:'verified',operationId:'op'+calls.length,
+        captionDelivered:false},{status:201});
+    });
+  await send('owner','a','result',{text:'Summary',filename:'policy.docx',bytes:Buffer.from('x')},new AbortController().signal,receipt);
+  assert.deepEqual(calls,['files','messages']);
+  assert.equal(receipt.operationId,'op1');
+  assert.equal(receipt.captionOperationId,'op2');
+  assert.notEqual(receipt.key,receipt.captionKey);
+});
+
+test('restart reconciles a queued operation with the same key and file bytes without rewriting',{skip:!database},async t=>{
+  const {options,pool,observed}=await fixture(t);
+  const calls:{key:string;bytes:Buffer}[]=[];
+  const send=privateMessenger({destination:async()=> 'verified',messages:async()=>[await options.history.latest()]},
+    'test-only',async(_url,init)=>{
+      const file=(init!.body as FormData).get('file') as Blob;
+      calls.push({key:(init!.headers as Headers).get('Idempotency-Key')!,bytes:Buffer.from(await file.arrayBuffer())});
+      return Response.json({status:calls.length===1?'queued':'accepted',conversationId:'verified',operationId:'op'},
+        {status:calls.length===1?202:201});
+    });
+  const result=await new LegalHarness({...options,send}).submit(caller,body);
+  const work=String('work_id' in result&&result.work_id);
+  for(let i=0;i<100&&await options.ledger.jobStatus('owner',work,1)!=='queued';i++)await wait(15);
+  assert.equal(calls.length,1);
+  await pool.query("UPDATE teya_harness_jobs SET due_at=now() WHERE status='queued'");
+  await new LegalHarness({...options,send}).poll();
+  assert.equal(calls.length,2);
+  assert.deepEqual(calls[0],calls[1]);
+  assert.equal(observed.length,2);
+  const {rows:[row]}=await pool.query("SELECT receipt,status FROM teya_harness_deliveries WHERE file_id='result-policy'");
+  assert.equal(row.receipt.operationId,'op');
+  assert.equal(row.status,'sent');
+});
+
+test('restart resumes a reviewed checkpoint and recognizes an accepted receipt without resending',{skip:!database},async t=>{
+  const {options,done,sent,pool,observed}=await fixture(t);
+  const result=await new LegalHarness(options).submit(caller,body);
+  await done();
+  const work=String('work_id' in result&&result.work_id);
+  const reset=async()=>{
+    await pool.query("UPDATE teya_harness_matters SET state=jsonb_set(state,'{results,0,status}',to_jsonb('ready'::text))");
+    await pool.query("UPDATE teya_harness_jobs SET status='queued',due_at=now()");
+  };
+  await reset();
+  await new LegalHarness(options).poll();
+  assert.equal(sent.length,1);
+  assert.equal(((await options.ledger.read('owner',work)).state as RecordOfWork).results[0].status,'accepted');
+  // Simulate process loss after saving the verified group but before dispatch.
+  await reset();
+  await pool.query("DELETE FROM teya_harness_deliveries WHERE file_id='result-policy'");
+  await new LegalHarness(options).poll();
+  assert.equal(sent.length,2);
+  assert.deepEqual(sent[0],sent[1]);
+  assert.equal(observed.length,2);
+});
+
+for(const scenario of ['queued','lost','ready']){
+  test('a correction supersedes '+scenario+' work without discarding the new request',{skip:!database},async t=>{
+    const {options,pool,observed}=await fixture(t);
+    const calls:{key:string;bytes:Buffer}[]=[];
+    const send=privateMessenger({destination:async()=> 'verified',messages:async()=>[await options.history.latest()]},
+      'test-only',async(_url,init)=>{
+        const file=(init!.body as FormData).get('file') as Blob;
+        const key=(init!.headers as Headers).get('Idempotency-Key')!;
+        calls.push({key,bytes:Buffer.from(await file.arrayBuffer())});
+        if(scenario==='lost')throw Error('Network failed after write.');
+        const first=calls.length===1;
+        return Response.json({status:first?'queued':'accepted',conversationId:'verified',
+          operationId:key===calls[0].key?'op1':'op2'},{status:first?202:201});
+      });
+    const harness=new LegalHarness({...options,send});
+    const result=await harness.submit(caller,body);
+    const work_id=String('work_id' in result&&result.work_id);
+    for(let i=0;i<100&&await options.ledger.jobStatus('owner',work_id,1)!=='queued';i++)await wait(15);
+    assert.equal(calls.length,1);
+    if(scenario==='ready'){
+      await pool.query("DELETE FROM teya_harness_deliveries WHERE file_id='result-policy'");
+      await pool.query("UPDATE teya_harness_matters SET state=jsonb_set(state,'{results,0,status}',to_jsonb('ready'::text))");
+      calls.length=0;
+    }
+    options.history.latest=async()=>({id:'b',text:'Our provider may not train on client data.',direction:'inbound',createdAt:'2026-01-02T10:00:00Z'});
+    await harness.submit({...caller,messageId:'b'},{...body,work_id});
+    const after=(await options.ledger.read('owner',work_id)).state as RecordOfWork;
+    assert.equal(after.turns.length,2);
+    assert.equal(after.results[0].revision,2);
+    assert.equal(observed.length,4);
+    if(scenario==='queued'){
+      assert.equal(calls.length,3);
+      assert.deepEqual(calls[0],calls[1]);
+      assert.notEqual(calls[2].key,calls[1].key);
+      assert.equal(after.results[0].status,'accepted');
+      assert.match(after.results[0].summary!,/replaces version 1/);
+    }else if(scenario==='lost'){
+      assert.equal(calls.length,1);
+      assert.equal(after.unresolved?.length,1);
+      assert.equal(after.results[0].status,'ready');
+      assert.deepEqual(after.blocked,['privacy']);
+    }else{
+      assert.equal(calls.length,1);
+      assert.match((await inspectDocx(calls[0].bytes)).paragraphs[2].text,/Version 2/);
+    }
+  });
+}
+
+test('intake rejects generic document types before queuing a waiting task',()=>{
+  for(const type of ['draft','new_document_draft']){
+    assert.equal(scope.safeParse({...initial,tasks:[{...task,type,action:'wait'}]}).success,false);
+  }
+  assert.equal(scope.safeParse(initial).success,true);
+});
+
+test('working copy permission distinguishes delivery limits and names from negated or quoted instructions',()=>{
+  const check=(text:string)=>validateScope({...initial,tasks:[{...task,immediate:text}]},
+    {caller,turns:[{id:'a',text,createdAt:'2026-01-01'}],results:[]});
+  for(const text of ['Draft a working copy now for “Larkspur”.','Draft a working copy now using privacy@example.com.',
+    'Draft a working copy now and do not send outside this chat.']) assert.doesNotThrow(()=>check(text));
+  for(const text of ['Do not draft now.','Do not draft now and do not send outside this chat.',
+    'They said “draft now”.','Draft for “now”','“Write a working draft now”'])assert.throws(()=>check(text));
+});
+
+test('native poll selections require the matching options and exact question ID',{skip:!database},async t=>{
+  const {options,done}=await fixture(t);
+  const service=new LegalHarness(options);
+  const reply=await service.submit(caller,body);
+  await done();
+  const work_id='work_id' in reply&&reply.work_id;
+  const reply_to='question_id' in reply&&reply.question_id;
+  let text='[Poll option selected: Unrelated]';
+  options.history.latest=async()=>({direction:'inbound',id:'b',text,createdAt:'2026-01-02T10:00:00Z'});
+  const submit=(binding?:unknown)=>service.submit({...caller,messageId:'b'},{...body,work_id,reply_to:binding});
+  assert.equal((await submit(reply_to)).status,'unverified');
+  text='[Poll option selected: No]';
+  assert.equal((await submit()).status,'unverified');
+  assert.equal((await submit('0'.repeat(64))).status,'unverified');
+  assert.equal((await submit(reply_to)).status,'queued');
+  await done();
+});
+
+test('a worker cannot invent immediate permission when the client asks to wait',{skip:!database},async t=>{
+  const {options,done,sent,pool}=await fixture(t);
+  const text='Wait to draft until I answer.';
+  options.history.latest=async()=>({direction:'inbound',id:'a',text,createdAt:'2026-01-01T10:00:00Z'});
+  const service=new LegalHarness(options);
+  const reply=await service.submit(caller,body,text);
+  assert.equal(reply.status,'clarify');
+  await done();
+  const {rows:[{state}]}=await pool.query('SELECT state FROM teya_harness_matters');
+  assert.equal(state.scope.tasks[0].action,'wait');
+  assert.equal(state.scope.tasks[0].immediate,null);
+  assert.equal(sent.length,0);
+});
+
+test('a bound vote can be withdrawn or changed even after an intervening turn',{skip:!database},async t=>{
+  const {options,done,sent,pool}=await fixture(t);
+  const service=new LegalHarness(options);
+  const reply=await service.submit(caller,body);
+  await done();
+  const work_id='work_id' in reply&&reply.work_id;
+  const reply_to='question_id' in reply&&reply.question_id;
+  const submit=async(id:string,text:string,binding:unknown=reply_to)=>{
+    options.history.latest=async()=>({direction:'inbound',id,text,createdAt:'2026-01-02T10:00:0'+id+'Z'});
+    const result=await service.submit({...caller,messageId:id},{...body,work_id,reply_to:binding||undefined});
+    await done();
+    return result.status;
+  };
+  assert.equal(await submit('1','[Poll option selected: No]'),'queued');
+  const count=sent.length;
+  assert.equal(await submit('2','[Poll option deselected: No]','0'.repeat(64)),'unverified');
+  assert.equal(await submit('2','[Poll option deselected: No]'),'clarify');
+  assert.equal(sent.length,count);
+  const {rows:[{state}]}=await pool.query('SELECT state FROM teya_harness_matters');
+  assert.equal(state.scope.tasks[0].action,'wait');
+  assert.equal(await submit('3','[Poll option selected: Yes]'),'queued');
+  assert.equal(await submit('4','[Poll option deselected: No]'),'unverified');
+  assert.equal(await submit('5','[Poll option selected: No]'),'queued');
+  assert.equal(await submit('6','Our provider only processes inputs.',''),'queued');
+  assert.equal(await submit('7','[Poll option selected: Yes]'),'queued');
+  assert.equal(await submit('8','[Poll option selected: Other]'),'unverified');
+});
+
+test('withdrawal cancels a draft already being written for the selected vote',{skip:!database},async t=>{
+  const {options,done,sent}=await fixture(t);
+  const service=new LegalHarness(options);
+  const reply=await service.submit(caller,body);
+  await done();
+  const work_id='work_id' in reply&&reply.work_id;
+  const reply_to='question_id' in reply&&reply.question_id;
+  const count=sent.length;
+  const original=options.write;
+  const started=Promise.withResolvers<AbortSignal>();
+  options.write=async input=>{
+    if(!JSON.parse(input.prompt).catalog){
+      const signal=input.signal!;started.resolve(signal);
+      await new Promise<void>(resolve=>signal.addEventListener('abort',()=>resolve(),{once:true}));
+      throw Error('Cancelled');
+    }
+    return original(input);
+  };
+  options.history.latest=async()=>({direction:'inbound',id:'b',text:'[Poll option selected: No]',createdAt:'2026-01-02T10:00:00Z'});
+  const voting=service.submit({...caller,messageId:'b'},{...body,work_id,reply_to});
+  const signal=await Promise.race([started.promise,wait(3000,undefined,{ref:false})]);
+  assert.ok(signal);
+  options.history.latest=async()=>({direction:'inbound',id:'c',text:'[Poll option deselected: No]',createdAt:'2026-01-02T10:00:01Z'});
+  assert.equal((await service.submit({...caller,messageId:'c'},{...body,work_id,reply_to})).status,'clarify');
+  await voting;
+  await done();
+  assert.ok(signal.aborted);
+  assert.equal(sent.length,count);
+});
+
+test('a vote continues intake without silently reversing a private delivery hold',{skip:!database},async t=>{
+  const {options,done,sent,pool}=await fixture(t);
+  const original=options.write;
+  options.write=async input=>{
+    const data=JSON.parse(input.prompt);
+    if(data.deliveryCheck)return JSON.stringify({intakeOnly:[]});
+    if(data.catalog&&data.turns.length===1)return JSON.stringify({...initial,
+      tasks:[{...modelTask,action:'wait',immediate:false,delivery:'hold'}]});
+    return original(input);
+  };
+  const service=new LegalHarness(options);
+  const reply=await service.submit(caller,body);
+  await done();
+  const work_id='work_id' in reply&&reply.work_id;
+  const reply_to='question_id' in reply&&reply.question_id;
+  options.history.latest=async()=>({direction:'inbound',id:'b',text:'[Poll option selected: No]',createdAt:'2026-01-02T10:00:00Z'});
+  await service.submit({...caller,messageId:'b'},{...body,work_id,reply_to});
+  await done();
+  const {rows:[{state}]}=await pool.query('SELECT state FROM teya_harness_matters');
+  assert.equal(state.results[0].status,'private');
+  assert.equal(sent.length,0);
+});
+
+test('a topic label is rebound to a real heading before Word verification and review',{skip:!database},async t=>{
+  const {options,done,sent}=await fixture(t);
+  const original=options.write;
+  let repairs=0;
+  options.write=async input=>{
+    const data=JSON.parse(input.prompt);
+    if(data.catalog)return original(input);
+    if(data.questions){
+      repairs++;
+      assert.deepEqual(data.questions,[gap]);
+      return JSON.stringify({sections:['Training']});
+    }
+    return JSON.stringify({items:[{...product(true),openSections:['Provider data use']}]});
+  };
+  await new LegalHarness(options).submit(caller,body);
+  await done();
+  assert.equal(repairs,1);
+  const file=sent.find(x=>x.bytes);
+  assert.ok(file?.bytes);
+  const doc=await inspectDocx(file.bytes);
+  assert.ok(doc.paragraphs.some(p=>p.text==='Training [Open item: '+gap+']'));
+});
+
+test('waiting for a region before drafting is not a permanent hold after the native vote',{skip:!database},async t=>{
+  const {options,done,sent,pool}=await fixture(t);
+  const original=options.write;
+  options.history.latest=async()=>({direction:'inbound',id:'a',text:'Write a policy. Wait for my region choice before drafting.',createdAt:'2026-01-01T10:00:00Z'});
+  options.write=async input=>{
+    const data=JSON.parse(input.prompt);
+    if(data.deliveryCheck)return JSON.stringify({intakeOnly:['policy']});
+    if(data.catalog&&data.turns.length===1)return JSON.stringify({...initial,
+      question:{task:'policy',text:'Launch region?',choices:['US only','EU only']},
+      tasks:[{...modelTask,action:'wait',gaps:['Launch region?'],immediate:false,delivery:'hold'}]});
+    if(data.catalog&&data.turns.length===2)return JSON.stringify({...initial,
+      tasks:[{...modelTask,action:'wait',immediate:false}]});
+    return original(input);
+  };
+  const service=new LegalHarness(options);
+  const reply=await service.submit(caller,body);
+  await done();
+  const work_id='work_id' in reply&&reply.work_id;
+  const reply_to='question_id' in reply&&reply.question_id;
+  options.history.latest=async()=>({direction:'inbound',id:'b',text:'[Poll option selected: US only]',createdAt:'2026-01-02T10:00:00Z'});
+  const next=await service.submit({...caller,messageId:'b'},{...body,work_id,reply_to});
+  await done();
+  assert.equal('question' in next&&next.question,gap);
+  const {rows:[{state}]}=await pool.query('SELECT state FROM teya_harness_matters');
+  assert.equal(state.scope.tasks[0].delivery,'here');
+  assert.equal(sent.length,0);
+});

@@ -58,11 +58,30 @@ if (process.env.CLEO_REVIEW_ENABLED==='true') {
 }
 const exampleDelivery = review && process.env.KEIKI_NOTICE_API_KEY
   ? new ExampleDelivery(process.env.KEIKI_NOTICE_API_KEY) : undefined;
-const server = createApp(workflow,undefined,review,process.env.KEIKI_IDENTITY_SECRET,voice,narration,exampleDelivery);
+let harness:import('../src/harness/service.ts').LegalHarness|undefined;
+if(process.env.TEYA_HARNESS_ENABLED==='true'){
+  if(!(store instanceof PostgresStore)||!review?.history||!config.keikiIdentity)throw Error('Enable verified review before legal work.');
+  const {LegalHarness}=await import('../src/harness/service.ts');
+  const {HarnessLedger}=await import('../src/harness/ledger.ts');
+  const {createOpenCodeRunner}=await import('../src/harness/opencode.ts');
+  const {privateMessenger}=await import('../src/harness/transport.ts');
+  const {DraftSkillGate}=await import('../src/draft-skill-gate.ts');
+  const {LegalSkillLibrary}=await import('../src/legal-skills.ts');
+  const apiKey=required('KEIKI_WORKER_KEY');
+  harness=new LegalHarness({store,ledger:new HarnessLedger(store.pool),history:review.history,memory:review.memory,
+    library:new LegalSkillLibrary(),gate:new DraftSkillGate(config.downloadSecret),
+    write:createOpenCodeRunner({apiKey,agentId:required('KEIKI_PAGE_AGENT')}),
+    review:createOpenCodeRunner({apiKey,agentId:required('KEIKI_REVIEW_AGENT')}),
+    send:privateMessenger(review.history,required('KEIKI_NOTICE_API_KEY'))});
+  review.draftReviewer=harness.review;
+  await harness.start();
+}
+const server = createApp(workflow,undefined,review,process.env.KEIKI_IDENTITY_SECRET,voice,narration,exampleDelivery,harness);
 server.listen(port, process.env.CLEO_LOCAL_DB ? '127.0.0.1' : '0.0.0.0', () => console.log(`Cleo backend listening on port ${port}.`));
 let stopping = false;
 async function shutdown() {
   if (stopping) return; stopping = true;
+  harness?.stop();
   review?.dispatch.stop();
   server.close(() => { matter?.close(); if (store instanceof PostgresStore) void store.pool.end(); else store.db.close(); });
 }

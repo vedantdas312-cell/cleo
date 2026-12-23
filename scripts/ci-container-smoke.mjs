@@ -31,13 +31,13 @@ let base;
 async function request(path, options) {
   return fetch(`${base}${path}`, { ...options, signal: AbortSignal.timeout(5000), redirect: 'error' });
 }
-async function ready() {
+async function ready(container=name, enabled=false) {
   for (let attempt = 0; attempt < 60; attempt++) {
-    assert.equal(docker('inspect', '--format', '{{.State.Running}}', name).trim(), 'true', 'The test container exited during startup.');
+    assert.equal(docker('inspect', '--format', '{{.State.Running}}', container).trim(), 'true', 'The test container exited during startup.');
     try {
       const response = await request('/health');
       if (response.ok) {
-        assert.deepEqual(await response.json(), { ok: true, service: 'cleo-redlines', revision: process.argv[3] ?? 'development' });
+        assert.deepEqual(await response.json(), { ok: true, service: 'cleo-redlines', ...(enabled?{legalHarness:true}:{}), revision: process.argv[3] ?? 'development' });
         return;
       }
     } catch { /* Wait for PostgreSQL initialization and migrations. */ }
@@ -158,6 +158,21 @@ try {
       assert.equal((await store.pool.query('SELECT count(*)::int AS n FROM cleo_drafts')).rows[0].n,2);
     } finally {await store.pool.end();}
   `);
+  // Start the opt-in worker separately with a fresh database and the exact
+  // production image. Neither check can contact a real provider.
+  const worker=name+'-harness';
+  docker('run','--detach','--name',worker,'--publish','127.0.0.1::18789',
+    ...keys.flatMap(key=>['--env',key]),'--env','TEYA_HARNESS_ENABLED=true',image);
+  try{
+    const endpoint=docker('port',worker,'18789/tcp').trim();
+    assert.match(endpoint,/^127\.0\.0\.1:\d+$/);
+    base='http://'+endpoint;
+    await ready(worker,true);
+    assert.equal((await request('/tools/manage_legal_work',{method:'POST',body})).status,401);
+    const blocked=await request('/tools/create_legal_draft',{method:'POST',body,
+      headers:{'content-type':'application/json','x-orchid-api-key':environment.KEIKI_WEBHOOK_KEY}});
+    assert.match(JSON.stringify(await blocked.json()),/manage_legal_work/);
+  }finally{docker('rm','--force','--volumes',worker);}
   console.log('Two-user access, isolated PostgreSQL ownership and recipients, restart persistence, and Word checksums passed. No message sent.');
 } catch (error) {
   try {
