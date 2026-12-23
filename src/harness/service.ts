@@ -11,7 +11,7 @@ import { intake, foundations, type RecordOfWork, type Scope } from './plan.ts';
 import type { Send } from './transport.ts';
 
 const id=z.string().regex(/^[a-f0-9]{64}$/);
-const handoff=z.strictObject({workflow:z.literal('legal-v1'),work_id:id.optional(),reply_to:id.optional(),source_id:id.optional(),draft_id:id.optional()});
+const handoff=z.strictObject({workflow:z.literal('legal-v1'),status_only:z.boolean().optional(),work_id:id.optional(),reply_to:id.optional(),source_id:id.optional(),draft_id:id.optional()});
 type Options=Dependencies & {ledger:HarnessLedger; history:Pick<History,'latest'>; send:Send;
   memory?:Pick<Supermemory,'add'|'recall'>; waitMs?:number};
 const lease=15*60_000;
@@ -70,6 +70,18 @@ export class LegalHarness {
     if(!latest||latest.id!==messageId||!latest.text?.trim()||latest.text.length>12000||
       (stamped!==undefined&&stamped!==latest.text))return stopped;
     const matter=work_id??sha256(JSON.stringify(['work',owner,messageId]));
+    if(parsed.data.status_only){
+      if(!work_id||source_id||draft_id||reply_to)return stopped;
+      const snapshot=await ledger.read(owner,matter);
+      if(!snapshot.revision)return stopped;
+      const state=snapshot.state as RecordOfWork;
+      return {status:await ledger.jobStatus(owner,matter,snapshot.revision),work_id:matter,
+        tasks:state.scope?.tasks.map(t=>{
+          const item=state.results.find(r=>r.key===t.key);
+          return {key:t.key,type:t.type,action:t.action,blocked:state.blocked?.includes(t.group),
+            lastVersion:item?.version,working:item?.working,lastDelivery:item?.status};
+        }),instruction:'Report the recorded state only. Provider acceptance does not prove receipt. Never attach a previous file or retry a send from status.'};
+    }
     if(source_id&&!await store.getSource(source_id,owner))return stopped;
     if(draft_id&&!await store.getDraft(draft_id,owner))return stopped;
     const questionId=(turn:string)=>sha256(JSON.stringify([owner,matter,turn,'intake']));
@@ -229,9 +241,19 @@ export class LegalHarness {
           if(entry.status==='unknown'){state.blocked.push(group);break;}
         }
       }
-      if(state.blocked.length)console.warn('Legal group blocked pending review.');
+      if(state.blocked.length){
+        console.warn('Legal group blocked pending review.');
+        const failed=tasks.some(t=>state.blocked?.includes(t.group)&&t.delivery==='here'&&!match(t.key));
+        if(failed)await dispatch('verification-failed',{text:'I couldn’t verify part of this request, so I’ve held that work back. I can try again if you’d like.'});
+      }
       await ledger.finish(job,state);
     }catch{
+      if(!controller.signal.aborted&&job.attempt>=5){
+        const {state}=await ledger.read(owner,matter);
+        const turn=(state as RecordOfWork).turns?.at(-1);
+        if(turn)await ledger.deliver(job,'intake-failed',s=>send(owner,turn.id,'intake-failed',
+          {text:'I couldn’t confirm the latest version of your request. Please check with me before relying on an earlier copy.'},s));
+      }
       if(!controller.signal.aborted)await ledger.retry(job,Math.min(job.attempt*5000,30000));
     }finally{
       controller.abort();

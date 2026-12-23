@@ -85,6 +85,13 @@ export class HarnessLedger {
     return rows[0] ?? { revision: 0, stateVersion: 0, state: {} };
   }
 
+  async jobStatus(owner:string,matter:string,revision:number){
+    const {rows}=await this.pool.query<{status:string}>(`
+      SELECT status FROM teya_harness_jobs WHERE owner=$1 AND matter=$2 AND revision=$3
+    `,[owner,matter,revision]);
+    return rows[0]?.status??'unknown';
+  }
+
   async update(
     owner: string,
     matter: string,

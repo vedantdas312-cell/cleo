@@ -115,7 +115,9 @@ test('independent rejection blocks delivery after a single repair attempt',{skip
   const service=new LegalHarness({...options,review:async input=>JSON.parse(input.prompt).candidate?
     JSON.stringify({approved:false,issues:['Unverified claim']}):approve(input)});
   await service.submit(caller,body);await done();
-  assert.equal(sent.length,0);
+  assert.equal(sent.length,1);
+  assert.equal(sent[0].bytes,undefined);
+  assert.match(sent[0].text,/couldn’t verify/);
   assert.equal(observed.length,3);
 });
 
