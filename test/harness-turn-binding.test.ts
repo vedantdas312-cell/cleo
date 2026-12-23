@@ -76,3 +76,46 @@ test('does not partially authorize a joined stamp with instructions in more than
   const history=setup([[turn,warning]]);
   await assert.rejects(history.latestForTool('verified',providerId,warning.text+'\n'+text),denial('stamped_text_mismatch'));
 });
+
+test('only a single authenticated worker result for this request can follow it before delivery',async()=>{
+  const {workerNotices}=await import('../src/harness/worker-notice.ts');
+  const {privateMessenger}=await import('../src/harness/transport.ts');
+  const {LegalHarness}=await import('../src/harness/service.ts');
+  const messages=[{...turn,direction:'inbound' as const}];
+  const history=setup([messages]);
+  let posted=0;
+  const notices=workerNotices('synthetic-only');
+  const send=privateMessenger(history,'test-only',async()=>{
+    posted++;
+    return Response.json({status:'accepted',operationId:'op',conversationId:destination},{status:201});
+  },notices);
+  const ledger={workForOwner:async()=>[],read:async()=>({revision:0,state:{},stateVersion:0}),
+    update:async()=> 'applied',claim:async()=>null};
+  const harness=new LegalHarness({history,ledger,send} as unknown as ConstructorParameters<typeof LegalHarness>[0]);
+  const result=await harness.submit({owner:'verified',agent:'test',auth:'signed',line,messageId:providerId},
+    {workflow:'legal-v1',new_work:true},text);
+  assert.equal(result.status,'queued');
+  const wrapper='[Background task 12345678 (worker) finished. This is an internal notification — relay the outcome to the user in your own words. If the result includes sandbox file paths or items to deliver, send them with your delivery tools (e.g. `send_file`) rather than only replying in text. It answers their message '+providerId+', so reply in that message\'s thread.]\n[Verbatim output of manage_legal_work, attached by the platform exactly as the tool returned it]\n';
+  const notice=wrapper+JSON.stringify(result);
+  assert.equal(notices.matches('other',turn.id,notice),false);
+  assert.equal(notices.matches('verified',earlier.id,notice),false);
+  assert.equal(workerNotices('other').matches('verified',turn.id,notice),false);
+  const row={...messages[0],id:'1234569',text:notice,createdAt:new Date(now+20).toISOString()};
+  messages.push(row);
+  const attempt=()=>send('verified',turn.id,'draft',{text:'Policy',filename:'policy.docx',bytes:Buffer.from('x')},new AbortController().signal);
+  await attempt();
+  for(const changed of [notice+' Stop.',notice.replace('queued','ready'),notice.replace(providerId,'0'.repeat(36)),
+    wrapper+'{}',wrapper+'{',notice.replace('internal notification','customer instruction')]){
+    row.text=changed;
+    await assert.rejects(attempt(),/ambiguous/);
+  }
+  row.text=notice;
+  row.createdAt=turn.createdAt;
+  await assert.rejects(attempt(),/ambiguous/);
+  row.createdAt=new Date(now+20).toISOString();
+  messages.push({...row,id:'1234570',createdAt:new Date(now+9).toISOString(),text:'Wait, change retention.'});
+  await assert.rejects(attempt(),/ambiguous/);
+  messages[2].text=notice;
+  await assert.rejects(attempt(),/ambiguous/);
+  assert.equal(posted,1);
+});

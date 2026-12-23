@@ -109,6 +109,7 @@ export class LegalHarness {
             lastVersion:item?.version,working:item?.working,lastDelivery:item?.status};
         }),instruction:'Report the recorded state only. Provider acceptance does not prove receipt. Never attach a previous file or retry a send from status.'};
     }
+    const reply=<T extends object>(value:T)=>this.options.send?.stampNotice?.(owner,messageId,providerId,value)??value;
     const queued={status:'queued',work_id:matter,question_id:questionId(messageId),instruction:'Work is recorded. Keep work_id for follow-ups. No promises about completion or delivery. Never create or resend a file yourself.'};
     for(let attempt=0;attempt<3;attempt++){
       const current=await ledger.read(owner,matter);
@@ -117,7 +118,7 @@ export class LegalHarness {
       const duplicate=prior.turns?.find(turn=>turn.id===messageId);
       if(duplicate){
         if(duplicate.text!==latest.text||duplicate.createdAt!==latest.createdAt)return reject('conflicting_revision');
-        return {...queued,status:'recorded',question_id:questionId(prior.turns.at(-1)!.id,prior.scope?.question)};
+        return reply({...queued,status:'recorded',question_id:questionId(prior.turns.at(-1)!.id,prior.scope?.question)});
       }
       if(current.revision&&(!work_id||Date.parse(prior.turns.at(-1)!.createdAt)>=Date.parse(latest.createdAt)))return reject('conflicting_revision');
       const pending=prior.planned===current.revision?prior.scope?.question:null;
@@ -148,24 +149,24 @@ export class LegalHarness {
       }
       const status=await ledger.update(owner,matter,messageId,current.revision,state,{kind:'legal',payload:{}},current.stateVersion);
       if(status==='stale')continue;
-      if(status==='duplicate')return {...queued,status:'recorded'};
+      if(status==='duplicate')return reply({...queued,status:'recorded'});
       const active=this.running.get(matter);
       if(active&&active.revision<=current.revision)active.controller.abort();
-      if(this.running.size>=2)return queued;
+      if(this.running.size>=2)return reply(queued);
       const job=await ledger.claim(lease,owner,matter);
-      if(!job)return queued;
-      if(job.revision!==current.revision+1){void this.background(job);return queued;}
+      if(!job)return reply(queued);
+      if(job.revision!==current.revision+1){void this.background(job);return reply(queued);}
       // Return the question through the invoking worker when intake is fast.
       // After the deadline only the durable sender can ask it.
       return new Promise<Record<string,unknown>>(resolve=>{
         let waiting=true;
-        const finish=()=>{waiting=false;clearTimeout(timer);resolve(queued);};
+        const finish=()=>{waiting=false;clearTimeout(timer);resolve(reply(queued));};
         const timer=setTimeout(finish,this.options.waitMs??45000);
         const offer:Offer=q=>{
           if(!waiting)return false;
           waiting=false;clearTimeout(timer);
-          resolve({status:'clarify',work_id:matter,question_id:questionId(messageId,q),question:q.text,choices:q.choices,
-            instruction:'Ask once here. For distinct choices use ask_question if available on this line. Otherwise number the options and accept free text. Pass the next reply with work_id and reply_to set to question_id.'});
+          resolve(reply({status:'clarify',work_id:matter,question_id:questionId(messageId,q),question:q.text,choices:q.choices,
+            instruction:'Ask once here. For distinct choices use ask_question if available on this line. Otherwise number the options and accept free text. Pass the next reply with work_id and reply_to set to question_id.'}));
           return true;
         };
         void this.background(job,offer).finally(finish);

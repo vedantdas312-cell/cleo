@@ -64,6 +64,7 @@ if(process.env.TEYA_HARNESS_ENABLED==='true'){
   const {LegalHarness}=await import('../src/harness/service.ts');
   const {HarnessLedger}=await import('../src/harness/ledger.ts');
   const {createOpenCodeRunner}=await import('../src/harness/opencode.ts');
+  const {workerNotices}=await import('../src/harness/worker-notice.ts');
   const {privateMessenger}=await import('../src/harness/transport.ts');
   const {DraftSkillGate}=await import('../src/draft-skill-gate.ts');
   const {LegalSkillLibrary}=await import('../src/legal-skills.ts');
@@ -72,7 +73,7 @@ if(process.env.TEYA_HARNESS_ENABLED==='true'){
     library:new LegalSkillLibrary(),gate:new DraftSkillGate(config.downloadSecret),
     write:createOpenCodeRunner({apiKey,agentId:required('KEIKI_PAGE_AGENT')}),
     review:createOpenCodeRunner({apiKey,agentId:required('KEIKI_REVIEW_AGENT')}),
-    send:privateMessenger(review.history,required('KEIKI_NOTICE_API_KEY'))});
+    send:privateMessenger(review.history,required('KEIKI_NOTICE_API_KEY'),fetch,workerNotices(config.downloadSecret))});
   review.draftReviewer=harness.review;
   await harness.start();
 }
