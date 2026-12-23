@@ -118,6 +118,7 @@ const draftInstructions=[
   `If essential points were left open, draft the agreed parts and leave the question to the server. No editorial instructions or repeated lists of gaps. Do not allow a workflow to override the brief.`,
   `For answers supply answer only. For documents give complete single-line blocks, a short user-facing summary of changes only (the server creates and verifies the Word file, so never discuss file creation, attachment, availability or delivery in your summary), and for revisions incorporate the requested changes in the relevant paragraphs of the prior draft. Preserve unaffected text and use the exact client wording for numbers, scope, limitations, and deadlines.`,
   `Preserve absolute restrictions: adult-only is not adult-focused, no training covers all training, and no ads covers all advertising. Include only restrictions actually specified by the client. Do not cite the prior draft as evidence of new client instructions. Preserve any open items not resolved by new facts.`,
+  `For privacy notices, state exactly what is collected and whether that list is exclusive. Translate each negative into a distinct plain-language commitment. For instance, no sale of data means "We do not sell your information", not "We do not use information for sales". Name the vendor and its stated function only. A right to unsubscribe does not specify a mechanism. A duration does not establish a start date. Do not infer either. Keep supplied deadlines intact. Write in the operator’s voice without attributing statements to a briefing.`,
   `Omit version metadata, publisher footer for General Legal and old working-copy markers. The server adds these review labels. In openSections return only the exact heading texts, one per task gap in original order. Repeat a heading when multiple gaps belong there. Only list gaps from the task.gaps array. For each unresolved point, include a real heading without asserting any unknown fact. The server inserts open questions.`,
   `Do not repeat an unresolved question in the body, append an editorial checklist or add sections solely about unspecified optional terms. Omit the model’s own cover note and metadata. Do not invent a company, contact, promise, legal basis or effective date. Never use blanks or placeholders. Use null and empty arrays for unused fields. Never claim delivery.`,
 ].join(' ');
@@ -155,7 +156,9 @@ export async function compose(deps:Dependencies,state:RecordOfWork,tasks:Task[],
   // A format error must not consume the only substantive revision. Bound
   // both generation cost and the number of independent review cycles.
   let reviews=0;
-  for(let attempt=0;attempt<3&&reviews<2;attempt++){
+  const findings=new Set<string>();
+  const reviewLimit=hasDocument&&writing.some(t=>t.type!=='answer')?3:2;
+  for(let attempt=0;attempt<reviewLimit+1&&reviews<reviewLimit;attempt++){
     signal.throwIfAborted();
     try{
       const request={turns:state.turns,scope:state.scope,tasks:writing,sources:packet,repair,rejectedItems};
@@ -241,7 +244,15 @@ export async function compose(deps:Dependencies,state:RecordOfWork,tasks:Task[],
       reviews++;
       const verdict=await checkCandidate(deps.review,{proofread,instructions:reviewInstructions,sources:packet,candidate:products,verifiedWordFiles},signal);
       signal.throwIfAborted();
-      if(!verdict.approved){rejectedItems=items;repair=verdict.issues;continue;}
+      if(!verdict.approved){
+        // A repair can introduce a distinct defect. Keep all earlier constraints
+        // and recheck the complete file. Never loop on an unchanged rejection.
+        if(verdict.issues.every(issue=>findings.has(issue)))break;
+        for(const issue of verdict.issues)findings.add(issue);
+        rejectedItems=items;
+        repair=[...findings];
+        continue;
+      }
       for(const file of files.values()){
         if(!writing.some(t=>files.get(t.key)===file))continue;
         await store.saveDraft(file);

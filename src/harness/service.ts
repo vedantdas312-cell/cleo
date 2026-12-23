@@ -17,6 +17,7 @@ type Options=Dependencies & {ledger:HarnessLedger; history:Pick<History,'latest'
   memory?:Pick<Supermemory,'add'|'recall'>; waitMs?:number};
 const lease=15*60_000;
 const stopped={status:'unverified',instruction:'Do not draft, send or claim completion. Recover work and source IDs privately from tool results. Never ask the client for internal IDs. Ask for the full current request in their own words if needed.'};
+const unboundReply={status:'unverified',instruction:'No answer recorded. Do not draft, send or claim completion. Call manage_legal_work with workflow=legal-v1, the same work_id and status_only=true. Compare the original question and choices with pending and votes. Only if the actual question answered is unambiguous and verified, retry once with that work_id and reply_to set to its exact question_id. Never guess from a choice alone. Otherwise ask the client to answer that specific question in their own words. Never expose internal IDs or offer a draft in chat.'};
 type Question=NonNullable<Scope['question']>;
 type Offer=(question:Question)=>boolean;
 
@@ -63,7 +64,7 @@ export class LegalHarness {
   async submit(caller:DraftSkillCaller,input:unknown,stamped?:string,report?:(reason:HarnessUnverifiedReason)=>void){
     const reject=(reason:HarnessUnverifiedReason)=>{
       try{report?.(reason);}catch{/* Diagnostics cannot change the result. */}
-      return stopped;
+      return reason==='unconfirmed_reply'?unboundReply:stopped;
     };
     const parsed=handoff.safeParse(input);
     if(!parsed.success)return reject('invalid_arguments');
@@ -76,13 +77,15 @@ export class LegalHarness {
     const {ledger,history,store}=this.options;
     let latest:Awaited<ReturnType<History['latest']>>;
     try{
-      latest=await (history.latestForTool?history.latestForTool(owner,providerId,stamped):history.latest(owner));
+      const previous=work_id&&stamped?.includes('\n')?
+        ((await ledger.read(owner,work_id)).state as RecordOfWork).turns?.at(-1):undefined;
+      latest=await (history.latestForTool?history.latestForTool(owner,providerId,stamped,previous):history.latest(owner));
     }catch(error){
       return reject(error instanceof HistoryTurnError?error.reason:'history_unavailable');
     }
     if(!history.latestForTool&&latest.id!==providerId)return reject('turn_id_mismatch');
     if(typeof latest.text!=='string'||!latest.text.trim()||latest.text.length>12000)return reject('invalid_turn_text');
-    if(stamped!==undefined&&stamped!==latest.text)return reject('stamped_text_mismatch');
+    if(stamped!==undefined&&stamped!==latest.text&&!history.latestForTool)return reject('stamped_text_mismatch');
     const messageId=latest.id;
     caller={...caller,messageId};
     if(source_id&&!await store.getSource(source_id,owner))return reject('unknown_source');
@@ -245,6 +248,7 @@ export class LegalHarness {
         const result=await ledger.deliver(job,key,(s,receipt)=>send(owner,messageId,key,output,AbortSignal.any([signal,s]),receipt),
           fingerprint(messageId,key,output));
         if(result==='stale')throw Error('Superseded.');
+        if(result==='withheld')return 'withheld' as const;
         return result==='sent'?'accepted' as const:'unknown' as const;
       };
       if(question&&(!state.questionStatus||state.questionStatus==='unknown')){
@@ -254,7 +258,10 @@ export class LegalHarness {
         // pending question for status recovery without logging a false send.
         if(offer&&await ledger.save(job,state)&&(await this.options.history.latest(owner)).id===messageId&&offer(question))state.questionStatus='offered';
         else if(await ledger.disposition(job,'question')==='sent')state.questionStatus='accepted';
-        else state.questionStatus=await dispatch('question',{text});
+        else {
+          const result=await dispatch('question',{text});
+          state.questionStatus=result==='withheld'?undefined:result;
+        }
         await save();
       }
       const active=turn.pollId&&!turn.selected?[]:tasks.filter(t=>t.action==='prepare'||t.action==='release');
@@ -311,6 +318,7 @@ export class LegalHarness {
           const key='result-'+t.key;
           const sent=await ledger.disposition(job,key);
           if(sent==='sent')entry.status='accepted';
+          else if(sent==='withheld')entry.status='withheld';
           else{
             const output=await artifact(entry);
             if(state.sourceDigest!==sha256(JSON.stringify(await originals(store,owner,state))))throw Error('Source changed.');

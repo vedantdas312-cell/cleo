@@ -125,7 +125,7 @@ test('missing facts wait without an explicit immediate instruction, late questio
   assert.match(sent[0].text,/1\. Yes\n2\. No/);
 });
 
-test('independent rejection blocks delivery after a single repair attempt',{skip:!database},async t=>{
+test('a repeated independent rejection blocks delivery after a single repair attempt',{skip:!database},async t=>{
   const {options,sent,done,observed}=await fixture(t);
   const service=new LegalHarness({...options,review:async input=>JSON.parse(input.prompt).candidate?
     JSON.stringify({approved:false,issues:['Unverified claim']}):approve(input)});
@@ -134,6 +134,38 @@ test('independent rejection blocks delivery after a single repair attempt',{skip
   assert.equal(sent[0].bytes,undefined);
   assert.match(sent[0].text,/couldn’t verify/);
   assert.equal(observed.length,3);
+});
+
+test('a new defect in a repair gets one last complete review with earlier feedback preserved',{skip:!database},async t=>{
+  const {options,sent,done}=await fixture(t);
+  const defects=['Clarify retention start.','Preserve the email-only restriction.'];
+  let comparisons=0;
+  const feedback:string[][]=[];
+  const service=new LegalHarness({...options,write:async input=>{
+    const data=JSON.parse(input.prompt);
+    if(data.catalog)return options.write(input);
+    feedback.push(data.repair);
+    const item=product(true);
+    item.draft.blocks[1].text=['Retention is six months.','Retention runs from sign-up.','We collect only email. Retention runs from sign-up.'][comparisons];
+    return JSON.stringify({items:[item]});
+  },review:async input=>{
+    const data=JSON.parse(input.prompt);
+    if(data.candidate){
+      assert.equal(sent.length,0);
+      assert.equal(input.skills?.[0].id,'mike-proofread');
+      if(comparisons===2)assert.match(JSON.stringify(data.verifiedWordFiles),/only email/);
+      const issue=defects[comparisons++];
+      if(issue)return JSON.stringify({approved:false,issues:[issue]});
+    }
+    return approve(input);
+  }});
+  t.after(()=>service.stop());
+  await service.submit(caller,body);
+  await done();
+  assert.deepEqual(feedback,[[],[defects[0]],defects]);
+  assert.equal(comparisons,3);
+  assert.equal(sent.length,1);
+  assert.match(JSON.stringify((await inspectDocx(sent[0].bytes!)).paragraphs),/only email/);
 });
 
 test('a later cancellation arriving during review supersedes the pending output',{skip:!database},async t=>{
@@ -342,6 +374,37 @@ test('restart resumes a reviewed checkpoint and recognizes an accepted receipt w
   assert.equal(observed.length,2);
 });
 
+test('a correction before the first upload withholds the old version and allows exactly one revised file',{skip:!database},async t=>{
+  const {options,done,pool}=await fixture(t);
+  const first=await options.history.latest();
+  const correction={...first,id:'b',text:'No provider training.',createdAt:'2026-01-01T10:00:30Z'};
+  const files:Buffer[]=[];
+  const send=privateMessenger({destination:async()=> 'verified',messages:async()=>[first,correction]},
+    'test-only',async(_url,init)=>{
+      files.push(Buffer.from(await ((init!.body as FormData).get('file') as Blob).arrayBuffer()));
+      return Response.json({status:'accepted',conversationId:'verified',operationId:'op'},{status:201});
+    });
+  const service=new LegalHarness({...options,send});
+  t.after(()=>service.stop());
+  const reply=await service.submit(caller,body);
+  await done();
+  const work_id=String('work_id' in reply&&reply.work_id);
+  const before=(await options.ledger.read('owner',work_id)).state as RecordOfWork;
+  assert.equal(before.results[0].status,'withheld');
+  assert.equal(files.length,0);
+  const {rows:[row]}=await pool.query('SELECT receipt FROM teya_harness_deliveries');
+  assert.equal(row.receipt.supersededBeforeSend,true);
+  assert.equal(row.receipt.requestedAt,undefined);
+  options.history.latest=async()=>correction;
+  await service.submit({...caller,messageId:'b'},{...body,work_id});
+  await done();
+  const after=(await options.ledger.read('owner',work_id)).state as RecordOfWork;
+  assert.equal(after.results[0].status,'accepted');
+  assert.equal(after.results[0].version,2);
+  assert.equal(files.length,1);
+  assert.match(JSON.stringify((await inspectDocx(files[0])).paragraphs),/may not train/);
+});
+
 for(const scenario of ['queued','lost','ready']){
   test('a correction supersedes '+scenario+' work without discarding the new request',{skip:!database},async t=>{
     const {options,pool,observed}=await fixture(t);
@@ -418,9 +481,14 @@ test('native poll selections require the matching options and exact question ID'
   const submit=(binding?:unknown)=>service.submit({...caller,messageId:'b'},{...body,work_id,reply_to:binding});
   assert.equal((await submit(reply_to)).status,'unverified');
   text='[Poll option selected: No]';
-  assert.equal((await submit()).status,'unverified');
+  const missing=await submit();
+  assert.equal(missing.status,'unverified');
+  assert.match(String('instruction' in missing&&missing.instruction),/status_only=true/);
   assert.equal((await submit('0'.repeat(64))).status,'unverified');
-  assert.equal((await submit(reply_to)).status,'queued');
+  const recovered=await service.submit({...caller,messageId:'b'},{...body,work_id,status_only:true});
+  assert.equal('question_id' in recovered&&recovered.question_id,reply_to);
+  assert.deepEqual('pending' in recovered&&recovered.pending,initial.question);
+  assert.equal((await submit('question_id' in recovered&&recovered.question_id)).status,'queued');
   await done();
 });
 

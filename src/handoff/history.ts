@@ -70,7 +70,7 @@ export class History {
   }
   // The tool envelope uses the provider message ID. The messaging API may use
   // a numeric history row ID, which is the anchor for freshness and delivery.
-  async latestForTool(owner:string,providerId:string,stamped?:string){
+  async latestForTool(owner:string,providerId:string,stamped?:string,recorded?:Pick<Message,'id'|'createdAt'|'text'>){
     if(typeof stamped!=='string'||!stamped.trim())throw new HistoryTurnError('missing_stamped_text');
     if(stamped.length>12000)throw new HistoryTurnError('invalid_turn_text');
     const messages=await this.messages(owner);
@@ -83,10 +83,16 @@ export class History {
       const prior=messages.some(m=>m!==last&&m.direction==='inbound'&&m.text===stamped);
       if(prior)throw new HistoryTurnError(last.text===stamped?'ambiguous_turn':'superseded_turn');
     }
-    // Keiki can join several inbound texts in its envelope. Require the exact
-    // text of one history row until the provider exposes a reliable mapping.
-    // A newer inbound row can be a real correction even if it reads like a notice.
-    if(last.text!==stamped)throw new HistoryTurnError('stamped_text_mismatch');
+    // Keiki can join inbound texts. Only strip a prefix already recorded
+    // verbatim as the immediately preceding turn of this same matter.
+    if(last.text!==stamped){
+      const previous=messages.filter(m=>m.direction==='inbound').at(-2);
+      if(!recorded?.text||!last.text||previous?.id!==recorded.id||previous.text!==recorded.text||
+        previous.createdAt!==recorded.createdAt||Date.parse(previous.createdAt)>=Date.parse(last.createdAt)||
+        messages.some(m=>m!==previous&&Date.parse(m.createdAt)===Date.parse(previous.createdAt))||
+        messages.some(m=>m!==last&&m.direction==='inbound'&&m.text===last.text)||
+        stamped!==previous.text+'\n'+last.text)throw new HistoryTurnError('stamped_text_mismatch');
+    }
     return last;
   }
   private latestInbound(messages:Message[]){
