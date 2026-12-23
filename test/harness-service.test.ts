@@ -587,3 +587,17 @@ test('a provider ID binds only to one fresh, exact direct inbound request and us
   assert.equal((await service.submit(webhook,body,request)).status,'recorded');
   assert.equal(sent.length,1);
 });
+
+test('working draft with omitted intake question uses the first recorded gap',{skip:!database},async t=>{
+  const {options,done,sent}=await fixture(t);
+  const original=options.write;
+  options.write=async input=>{
+    if(JSON.parse(input.prompt).catalog)return JSON.stringify({...initial,tasks:[modelTask],question:null});
+    return original(input);
+  };
+  const result=await new LegalHarness(options).submit(caller,body);
+  await done();
+  assert.equal('question' in result&&result.question,gap);
+  assert.equal(sent.length,1);
+  assert.ok(sent[0].bytes);
+});
