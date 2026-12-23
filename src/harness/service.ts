@@ -226,7 +226,7 @@ export class LegalHarness {
           {question_id:t.pollId,question:t.inReplyTo,selected:t.selected}])).values()].slice(-10),
         tasks:state.scope?.tasks.map(t=>{
           const item=state.results.find(r=>r.key===t.key);
-          return {key:t.key,type:t.type,action:t.action,blocked:state.blocked?.includes(t.group),
+          return {key:t.key,type:t.type,action:t.action,blocked:!!(state.blocked?.includes(t.group)||state.waitingGroups?.includes(t.group)),
             lastVersion:item?.version,working:item?.working,lastDelivery:item?.status};
         }),instruction:'Report the recorded state only. Provider acceptance does not prove receipt. Never attach a previous file or retry a send from status.'};
     }
@@ -402,6 +402,14 @@ export class LegalHarness {
         const hints=await Promise.race([recall,new Promise<undefined>(resolve=>setTimeout(()=>resolve(undefined),250).unref())]);
         state.sourceDigest=sha256(JSON.stringify(sources));
         state.scope=await intake(write,library,state,sources,hints,signal,!!this.options.research);
+        // Keep only unanswered, still-relevant choices. The current question
+        // now has its own durable binding in scope and must not be queued twice.
+        state.deferredQuestions=state.deferredQuestions?.filter(q=>{
+          const waiting=state.scope!.tasks.find(t=>t.key===q.task&&t.action==='wait');
+          if(!waiting)return false;
+          (state.waitingGroups??=[]).push(waiting.group);
+          return q.task!==state.scope!.question?.task&&waiting.gaps.includes(q.questions![0].question);
+        });
         state.planned=revision;
         await save();
         void memory?.add(namespace,sha256(namespace+messageId),JSON.stringify(turn),'conversation',turn.createdAt)
@@ -473,7 +481,10 @@ export class LegalHarness {
               state.scope!.question=pending;
               await save();
               await ask(pending);
-            }else await save();
+            }else {
+              (state.deferredQuestions??=[]).push(pending);
+              await save();
+            }
             continue;
           }
           for(const t of items){

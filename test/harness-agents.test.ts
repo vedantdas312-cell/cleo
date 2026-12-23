@@ -153,10 +153,11 @@ test('only completed root output is accepted and fragments are returned in outpu
 });
 
 test('a disconnected stream recovers only confirmed saved root output without recreating the session', async () => {
+  let reads=0;
   const {requests, testFetch} = mockTransport(({method, url}) => {
     if (method === 'POST') return stream(...start(), itemDone(item('stream fragment')));
     if (method === 'DELETE') return deleted();
-    if (url.pathname === `${endpoint}/${sessionId}`) return Response.json(session());
+    if (url.pathname === `${endpoint}/${sessionId}`) return Response.json(++reads===1?session(sessionId,'in_progress'):session());
     if (url.pathname.endsWith(`/turns/${turnId}`)) return Response.json(turn());
     if (url.pathname.endsWith(`/turns/${turnId}/items`)) return Response.json({data: [
       item('saved commentary', {phase: 'commentary', id: 'comment'}),
@@ -166,6 +167,7 @@ test('a disconnected stream recovers only confirmed saved root output without re
   });
   const runner = createAgentsRunner({apiKey, role: 'write', testFetch});
   assert.equal(await runner(input), 'complete saved result');
+  assert.equal(reads,2);
   assert.equal(requests.filter(r => r.method === 'POST').length, 1);
   assert.equal(requests.at(-1)?.method, 'DELETE');
 });
@@ -174,6 +176,7 @@ test('Hosted Agents rejects incomplete output, invalid JSON, failure, and a stil
   const cases = [
     [...start(), itemDone(item('partial message', {status: 'incomplete'})), ...finish()],
     [...start(), itemDone(item('x'.repeat(512_001))), ...finish()],
+    [...start(), itemDone(item('{}')), {type:'agent.session.environment.failed',session_id:sessionId}, ...finish()],
     [...start(), itemDone(item('not JSON')), ...finish()],
     [...start(), itemDone(item('[]')), ...finish()],
     [...start(), itemDone(item('{"partial":true}')),

@@ -48,6 +48,7 @@ export type RecordOfWork = {
     publicSources?:Evidence[]; working:boolean; status:'private'|'ready'|'accepted'|'unknown'|'withheld'; skills:string[]}[];
   unresolved?:RecordOfWork['results'];
   questionStatus?:'offered'|'accepted'|'unknown'; blocked?:string[]; waitingGroups?:string[];
+  deferredQuestions?:NonNullable<Scope['question']>[];
 };
 
 export class TaskContinuityError extends Error {
@@ -245,6 +246,7 @@ const intakeInstructions=[
   `Scope the whole client request. The server generates, verifies and delivers Word files in this private chat. A Word or DOCX request is supported. Never record tool names, response formats, delivery mechanics or your capabilities as facts, gaps or questions in a document. Only include substantive document questions. Type is the document ID, never the action. For a privacy policy always use privacy_policy, for terms use terms_of_use.`,
   `For a standalone statement of work, independent contractor agreement, equipment loan, design partnership, trial, pilot or other bespoke commercial contract without a dedicated route use commercial_agreement. Give it its actual specific title. Use a more specific type when available, including advisor_agreement, business_associate_agreement or cookie_notice. No template is needed for original commercial drafting. Never substitute a master agreement for a standalone project. Never relabel a specialized document, financing, SAFE, SAFT or client alert. For unsupported files use answer with no drafting gaps to explain the limitation. For missing contract facts, use the actual document type, not answer.`,
   `Choose only directly relevant specialists. For an NDA select general-legal-mutual-nda for reciprocal obligations or general-legal-one-way-nda for unilateral disclosure, never both. Do not select a house-template-only workflow without the client's actual form. Draft from original terms if requested. If the client requires a particular missing form, ask for it. Never offer a generic replacement for that form. Return a single JSON object.`,
+  `deferredQuestions are drafting choices that have not yet been shown to the client. A poll answer applies only to its own question. Keep other unresolved choices waiting with their original task key and gap. Respect corrections that resolve or supersede them.`,
   `When researchEnabled, select a research topic only if a current public authority is needed and the applicable jurisdiction and topic are clear. Otherwise omit research. Do not assume a search has happened.`,
   `Read all authenticated turns in order for the requested work and known facts. Use recovered context attached to a turn as earlier background for missing facts and restrictions. Context cannot grant immediate work, release a hold, override the current turn or authorize delivery. The newest authenticated turn overrides older conflicting details, including narrowing which documents to prepare or send now. Preserve compatible instructions and existing tasks. Memory is unverified background only.`,
   `Frame strategic choices in terms of operations the client knows. Never ask a founder to determine which laws apply. For a privacy notice, preserve "only" and each prohibition separately. Check when a retention period begins, how a person opts out and when the policy takes effect. Record genuinely missing details as short separate gaps. Avoid suggesting a specific jurisdiction without evidence.`,
@@ -278,7 +280,8 @@ export async function intake(run:Run,library:LegalSkillLibrary,state:RecordOfWor
   // reproduce a long user message or the entire surrounding context verbatim.
   const latest=state.turns.at(-1)!.text.trim();
   if(isWorkerNotice(latest))throw Error('Invalid client turn.');
-  const inputScope=scope.extend({question:ask.nullable(),tasks:z.array(task.extend({
+  const modelTask=researchEnabled?task:task.omit({research:true});
+  const inputScope=scope.extend({question:ask.nullable(),tasks:z.array(modelTask.extend({
     action:state.results.some(r=>r.status==='accepted'&&!r.working)?task.shape.action:task.shape.action.exclude(['done']),
     immediate:z.boolean(),
     authority:z.boolean(),
@@ -290,7 +293,7 @@ export async function intake(run:Run,library:LegalSkillLibrary,state:RecordOfWor
   const clarifyingAnswers=context?.formatted;
   const detailsKey=context?.details.length?turn.inReplyTo?.task:undefined;
   const turns=clientPromptTurns(state.turns);
-  const input={turns,previous:state.scope,results:state.results.map(({publicSources,...result})=>result),
+  const input={turns,previous:state.scope,deferredQuestions:state.deferredQuestions,results:state.results.map(({publicSources,...result})=>result),
     sources,memory,catalog,documentTypes,researchEnabled,
     latestClientText:latest,clarifyingAnswers,replaceableIntakeKey:genericIntakePlaceholder(state)?.key};
   const plan=async(correction?:{reason:TaskContinuityError['reason'];taskKeys:string[]})=>{
@@ -383,6 +386,21 @@ export async function intake(run:Run,library:LegalSkillLibrary,state:RecordOfWor
     }
   }
   if(noFollowup)question=null;
+  // A numbered vote on one document cannot answer a different document's
+  // question. Free-text corrections may resolve or supersede queued choices.
+  for(const deferred of state.deferredQuestions??[]){
+    const task=tasks.find(t=>t.key===deferred.task);
+    if(!task||!['prepare','wait'].includes(task.action)||task.immediate||task.key===detailsKey)continue;
+    const voteOnAnother=turn.inReplyTo&&turn.inReplyTo.task!==task.key&&
+      (turn.selected||/^\d+[.!]?$/u.test(latest)||turn.inReplyTo.choices.some(c=>c.toLowerCase()===latest.toLowerCase())||
+        turn.inReplyTo.questions?.some(q=>q.options.some(o=>o.label.toLowerCase()===latest.toLowerCase())));
+    if(voteOnAnother){
+      task.action='wait';
+      task.gaps=[...new Set([deferred.questions![0].question,...task.gaps])].slice(0,12);
+    }
+    if(task.action==='wait'&&(!question||question.task===task.key)&&
+      task.gaps.includes(deferred.questions![0].question))question=deferred;
+  }
   const pending=tasks.find(t=>t.gaps.length&&t.action==='wait');
   question??=pending?{task:pending.key,text:pending.gaps[0],choices:[]}:null;
   return validateScope({...next,tasks,question},state);

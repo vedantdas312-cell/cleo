@@ -1014,3 +1014,54 @@ test('selected Parallel excerpts reach drafting and both independent review pass
   assert.deepEqual(observed,['research','draft','read','verify']);
   assert.ok(sent[0].bytes);
 });
+
+test('concurrent drafting questions keep distinct options and bindings across restarts',{skip:!database},async t=>{
+  const {options,done,sent}=await fixture(t);
+  const started=Promise.withResolvers<void>();
+  const keys=['licence','fees'];
+  let id='a',text='Explain the licence and the fee separately.';
+  options.history.latest=async()=>({direction:'inbound',id,text,createdAt:'2026-01-0'+('abc'.indexOf(id)+1)+'T10:00:00Z'});
+  const choices=(key:string)=>key==='licence'?['Exclusive','Nonexclusive']:['Fixed','Hourly'];
+  let count=0;
+  options.write=async input=>{
+    const packet=JSON.parse(input.prompt);
+    if(packet.catalog){
+      assert.doesNotMatch(JSON.stringify(input.responseSchema),/"research"/);
+      // The planner mistakenly treats a vote on the first task as sufficient
+      // to prepare both. The server still preserves the second question.
+      return JSON.stringify({...initial,question:null,tasks:keys.map(key=>({...modelTask,key,group:key,
+        objective:'Explain '+key,type:'answer',gaps:[],immediate:false,
+        action:packet.results.some((item:Task)=>item.key===key)?'done':'prepare'}))});
+    }
+    const key=packet.tasks[0].key;
+    if(packet.turns.length===1){
+      if(++count===2)started.resolve();
+      await started.promise;
+      return JSON.stringify({ask_client:{task:key,questions:[{header:key,question:'Which '+key+'?',
+        options:choices(key).map(label=>({label}))}]}});
+    }
+    assert.ok(packet.turns.some((turn:{inReplyTo?:{task:string}})=>turn.inReplyTo?.task===key));
+    return JSON.stringify({items:[{key,answer:'Explained '+key,summary:null,draft:null,openSections:[],citations:[]}]});
+  };
+  const first=await new LegalHarness(options).submit(caller,body);
+  await done();
+  assert.equal(first.status,'clarify');
+  assert.equal(count,2);
+  assert.equal(sent.length,0);
+  const work_id='work_id' in first&&first.work_id;
+  const firstId='question_id' in first&&first.question_id;
+  const other=String('question' in first&&first.question).includes('licence')?'fees':'licence';
+  id='b';text='2';
+  const second=await new LegalHarness(options).submit({...caller,messageId:id},{...body,work_id,reply_to:firstId});
+  await done();
+  assert.equal(second.status,'clarify');
+  assert.deepEqual('choices' in second&&second.choices,choices(other));
+  const secondId='question_id' in second&&second.question_id;
+  assert.notEqual(firstId,secondId);
+  assert.equal(sent.length,1);
+  id='c';text='1';
+  await new LegalHarness(options).submit({...caller,messageId:id},{...body,work_id,reply_to:secondId});
+  await done();
+  assert.equal(sent.length,2);
+  assert.match(sent[1].text,new RegExp(other));
+});

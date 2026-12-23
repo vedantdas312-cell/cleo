@@ -151,7 +151,8 @@ const draftInstructions=[
 
 export async function compose(deps:Dependencies,state:RecordOfWork,tasks:Task[],sources:Evidence[],signal:AbortSignal){
   const {store,library,gate}=deps;
-  const write:Run=input=>deps.write({...input,drafting:true});
+  // Small patches and heading selection do not need a new sandbox or delegates.
+  const draft:Run=input=>deps.write({...input,drafting:true});
   const {owner}=state.caller;
   const required=new Set(tasks.flatMap(t=>requiredSkills(t.type)));
   const ids=new Set([...required,...tasks.flatMap(t=>t.specialists.map(s=>s.id))]);
@@ -217,7 +218,7 @@ export async function compose(deps:Dependencies,state:RecordOfWork,tasks:Task[],
       const section=previous?.draft?repairSection(previous.draft,repair):undefined;
       let items:z.infer<typeof result>[]=[];
       if(editable&&attempt<2){
-        const patch=await structured(write,z.strictObject({
+        const patch=await structured(deps.write,z.strictObject({
           edits:z.array(z.strictObject({before:text.max(8000),after:text.max(8000)})).min(1).max(24),
           summary:text.max(500),citations:result.shape.citations,
         }),'Make only the requested edits to the prior draft in sources. Return a unique exact contiguous substring before and its replacement after, one edit per affected paragraph. Include enough context to disambiguate. Use the original text verbatim for unaffected wording. Check related clauses and amounts. Leave headings, title and workflow metadata alone. Address any feedback in repair but always apply the full set of changes to the original prior draft. Summarize the new terms without claiming delivery. Cite the prior passage exactly if describing a comparison. Client instructions need no citation.',
@@ -225,7 +226,7 @@ export async function compose(deps:Dependencies,state:RecordOfWork,tasks:Task[],
         items=[{key:writing[0].key,answer:null,summary:patch.summary,citations:patch.citations,
           draft:reviseParagraphs(editable,patch.edits),openSections:[]}];
       }else if(previous&&section){
-        const {paragraphs}=await structured(write,z.strictObject({paragraphs:z.array(text.max(8000)).min(1).max(40)}),
+        const {paragraphs}=await structured(deps.write,z.strictObject({paragraphs:z.array(text.max(8000)).min(1).max(40)}),
           'Correct only the indicated clause of the rejected draft. Use the complete client instructions. The reviewer identifies a defect and cannot supply new client terms. Preserve unaffected language and defined terms. Return the complete replacement paragraphs for this clause only, without a heading, summary or document metadata.',
           {...request,heading:section.heading},signal,skills);
         items=[{...previous,draft:section.replace(paragraphs)}];
@@ -237,7 +238,7 @@ export async function compose(deps:Dependencies,state:RecordOfWork,tasks:Task[],
           ask_client:z.strictObject({task:z.enum(askable.map(t=>t.key)),questions:questions.max(1)}),
         })]):completed;
         const guidance=allowQuestion?' If a newly discovered conflict or missing material client choice prevents safe completion, return only ask_client with one short, specific question and distinct options instead of items. Never repeat an answered question, ask for credentials or expose internal material.':'';
-        const response=await structured(write,output,draftInstructions+guidance,request,signal,skills);
+        const response=await structured(draft,output,draftInstructions+guidance,request,signal,skills);
         if('ask_client' in response){
           const question=ask_clarifying_questions(response.ask_client.task,response.ask_client);
           if(turns.some(t=>t.inReplyTo?.text===question.text))throw Error('Repeated clarification.');
@@ -280,7 +281,7 @@ export async function compose(deps:Dependencies,state:RecordOfWork,tasks:Task[],
         let sections=openSections;
         if(openSections.some(section=>!headings.includes(section))){
           if(!headings.length)throw Error('Missing headings.');
-          sections=(await structured(write,z.strictObject({
+          sections=(await structured(deps.write,z.strictObject({
             sections:z.array(z.enum(headings)).length(task.gaps.length),
           }),'For each open question in order, choose the most relevant existing heading from this document. Repeat a heading when appropriate.',
           {draft,questions:task.gaps},signal,skills)).sections;

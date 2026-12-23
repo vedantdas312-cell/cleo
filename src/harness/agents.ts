@@ -1,3 +1,4 @@
+import {setTimeout as delay} from 'node:timers/promises';
 import { randomUUID } from 'node:crypto';
 import OpenAI from 'openai';
 import type { AgentSessionEvent, AgentSessionItem, AgentSessionAssistantMessage } from 'openai/resources/beta/agents';
@@ -75,6 +76,10 @@ async function streamTurn(events: AsyncIterable<AgentSessionEvent>, state: TurnS
         ['failed', 'requires_action', 'budget_reached'].includes(event.session.status) ||
         event.type === 'agent.session.expired') throw new JobError();
     }
+    if (event.type === 'agent.session.environment.failed') {
+      state.sessionId ??= event.session_id;
+      throw new JobError();
+    }
     if (event.type === 'error') throw new JobError();
     if ('turn' in event && event.turn.subagent_id === null) {
       state.sessionId ??= event.turn.session_id;
@@ -103,10 +108,18 @@ async function streamTurn(events: AsyncIterable<AgentSessionEvent>, state: TurnS
 async function savedTurn(sessions: Sessions, state: TurnState, signal: AbortSignal): Promise<string> {
   const {sessionId, turnId} = state;
   if (!sessionId || !turnId || signal.aborted) throw new JobError();
-  const [session, turn] = await Promise.all([
+  let [session, turn] = await Promise.all([
     sessions.retrieve(sessionId, {signal}),
     sessions.turns.retrieve(turnId, {session_id: sessionId}, {signal}),
   ]);
+  // A completed turn can precede the session's transition to idle. Give
+  // that same session a bounded chance to settle without resubmitting input.
+  for (const ms of [200, 500, 1000]) {
+    if (session.id !== sessionId || session.status !== 'in_progress' || session.required_actions?.length ||
+      turn.status !== 'completed' || turn.id !== turnId || turn.session_id !== sessionId || turn.error) break;
+    await delay(ms, undefined, {signal});
+    session = await sessions.retrieve(sessionId, {signal});
+  }
   if (session.id !== sessionId || session.status !== 'idle' || session.required_actions?.length ||
     turn.id !== turnId || turn.session_id !== sessionId || turn.subagent_id !== null ||
     turn.status !== 'completed' || turn.error) throw new JobError();
