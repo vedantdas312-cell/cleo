@@ -14,7 +14,8 @@ function fixture(text:string, questionStatus?:'offered'|'unknown'){
     turns:[{id:'prior',text:'Private history',createdAt:'2026-01-01T10:00:00Z'}]};
   const prohibited=()=>{throw Error('Rejected input changed work or started a job.');};
   const harness=new LegalHarness({
-    ledger:{read:async()=>({revision:1,state}),workForOwner:async()=>[],jobStatus:async()=> 'queued',
+    ledger:{read:async()=>({revision:1,state}),workForOwner:async()=>[],
+      jobOutcome:async()=>({status:'queued',taskContinuityFailed:false}),
       update:prohibited,claim:prohibited},
     history:{latest:async()=>({id:'latest',text,createdAt:'2026-01-02T10:00:00Z'})},
   } as unknown as ConstructorParameters<typeof LegalHarness>[0]);

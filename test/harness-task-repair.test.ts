@@ -1,0 +1,162 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {LegalSkillLibrary} from '../src/legal-skills.ts';
+import {intake,TaskContinuityError,validateScope,type RecordOfWork,type Run,type Scope,type Task} from '../src/harness/plan.ts';
+
+const caller={agent:'teya',line:'line',auth:'signed' as const,owner:'owner',messageId:'b'};
+const gap='Which company publishes this document?';
+const task=(key:string,type:Task['type'],objective:string):Task=>({
+  key,type,group:'website',objective,action:'wait',delivery:'here',authority:null,immediate:null,
+  gaps:[gap],decision:'Waiting for details.',specialists:[],
+});
+const terms=task('terms','terms_of_use','Prepare Terms of Service.');
+const privacy=task('privacy','privacy_policy','Prepare the Privacy Policy.');
+const cookies=task('cookies','cookie_notice','Prepare the Cookie Notice.');
+const genericGap='What would you like prepared or reviewed?';
+const placeholder={...task('scope_request','answer','Determine what is needed to scope the request.'),gaps:[genericGap]};
+const ask=(t:Task)=>({task:t.key,text:t.gaps[0],choices:[]});
+const plan=(tasks:Task[],question:Scope['question']=null):Scope=>({
+  goal:'Prepare the website documents.',facts:['Keep payments in scope.'],depth:'Concise',tasks,question,
+});
+const state=(prior:Scope):RecordOfWork=>({
+  caller,scope:prior,results:[],turns:[
+    {id:'a',text:'Prepare Terms of Service, a Privacy Policy, and a Cookie Notice for Cedar Studio.',createdAt:'2026-01-01'},
+    {id:'b',text:'Only the Terms of Service for Cedar Studio, please.',createdAt:'2026-01-02'},
+  ],
+});
+const prepare=(t:Task):Task=>({...t,action:'prepare',gaps:[]});
+const pause=(t:Task):Task=>({...t,action:'pause',delivery:'hold'});
+const model=(s:Scope)=>JSON.stringify({...s,tasks:s.tasks.map(t=>({...t,authority:false,immediate:false}))});
+const library=new LegalSkillLibrary();
+const planWith=(run:Run,prior:RecordOfWork)=>intake(run,library,prior,[],undefined,new AbortController().signal);
+
+test('a Terms-only follow-up restores the unique pending key and corrects omissions of the other website documents',async()=>{
+  const prior=state(plan([terms,privacy,cookies],ask(terms)));
+  const proposed={...prepare(terms),key:'terms_of_service'};
+  let attempts=0;
+  const result=await planWith(async({prompt})=>{
+    ++attempts;
+    const input=JSON.parse(prompt);
+    assert.equal(input.turns.length,2);
+    if(attempts===1)return model(plan([proposed]));
+    assert.deepEqual(input.correction,{reason:'missing',taskKeys:['privacy','cookies']});
+    return model(plan([proposed,pause(privacy),pause(cookies)]));
+  },prior);
+  assert.equal(attempts,2);
+  assert.deepEqual(result.tasks.map(({key,action,delivery})=>[key,action,delivery]),[
+    ['terms','prepare','here'],['privacy','pause','hold'],['cookies','pause','hold'],
+  ]);
+});
+
+test('the restored key also binds the new clarification to the existing task',async()=>{
+  const prior=state(plan([terms],ask(terms)));
+  const proposed={...terms,key:'terms_service'};
+  const result=await planWith(async()=>model(plan([proposed],ask(proposed))),prior);
+  assert.equal(result.tasks[0].key,'terms');
+  assert.equal(result.question?.task,'terms');
+});
+
+test('a concrete document request replaces a pure unresolved scoping placeholder',async()=>{
+  const variant={...placeholder,objective:'Confirm the desired deliverables.',
+    gaps:['Which documents should I draft for you?']};
+  for(const intakeTask of [placeholder,variant]){
+    const prior=state(plan([intakeTask],ask(intakeTask)));
+    const result=await planWith(async({prompt})=>{
+      assert.equal(JSON.parse(prompt).replaceableIntakeKey,'scope_request');
+      return model(plan([prepare(terms)]));
+    },prior);
+    assert.deepEqual(result.tasks.map(t=>t.key),['terms']);
+  }
+});
+
+test('Terms intake aliases can replace a generic placeholder without treating unrelated payment terms as a document request',()=>{
+  const prior=state(plan([placeholder],ask(placeholder)));
+  const next=plan([prepare(terms)]);
+  const latest=prior.turns.at(-1)!;
+  for(const text of ['Only the T&C now.', 'Please draft the T&Cs.', 'Please prepare the TOS.']){
+    latest.text=text;
+    assert.doesNotThrow(()=>validateScope(next,prior));
+  }
+  for(const text of ['Confirm the payment terms for the NDA.', 'Confirm the payment terms only.', 'No terms, only privacy.',
+    'No T&C. Only a privacy policy.', 'Please draft the privacy policy without Terms of Service.']){
+    latest.text=text;
+    assert.throws(()=>validateScope(next,prior),{name:'TaskContinuityError',reason:'missing'});
+  }
+});
+
+test('placeholder retirement preserves substantive answers, protected tasks, and delivery records',()=>{
+  const result:RecordOfWork['results'][number]={key:placeholder.key,revision:1,version:1,
+    status:'accepted',working:false,skills:[]};
+  const prior=state(plan([placeholder],ask(placeholder)));
+  const next=plan([prepare(terms)]);
+  const substantive={...placeholder,objective:'Explain whether Stripe is available.',gaps:['Where is your company registered?']};
+  const held={...placeholder,delivery:'hold' as const};
+  for(const record of [
+    state(plan([substantive],ask(substantive))),state(plan([held],ask(held))),
+    {...prior,results:[result]}, {...prior,unresolved:[result]},
+    {...prior,questionStatus:'unknown' as const},
+    {...prior,turns:[prior.turns[0],{...prior.turns[1],pollId:'poll'}]},
+  ])assert.throws(()=>validateScope(next,record),{name:'TaskContinuityError',reason:'missing'});
+});
+
+test('key repair does not guess among multiple documents or change an existing task type',async()=>{
+  const copy={...terms,key:'other_terms'};
+  const prior=state(plan([terms,copy],ask(terms)));
+  const changed={...prepare(terms),key:'terms_service'};
+  let attempts=0;
+  await assert.rejects(planWith(async()=>{
+    ++attempts;
+    return model(plan([changed,pause(copy)]));
+  },prior),error=>error instanceof TaskContinuityError&&error.reason==='missing');
+  assert.equal(attempts,2);
+  assert.throws(()=>validateScope(plan([{...prepare(terms),type:'answer'},pause(copy)]),prior),
+    {name:'TaskContinuityError',reason:'type_changed'});
+  assert.throws(()=>validateScope(plan([prepare(terms),pause(terms),pause(copy)]),prior),
+    {name:'TaskContinuityError',reason:'duplicate'});
+});
+
+test('a request for a separate document cannot be silently merged into existing intake',async()=>{
+  const prior=state(plan([terms],ask(terms)));
+  prior.turns.at(-1)!.text='Please prepare a separate Terms of Service for Juniper Studio.';
+  const separate={...prepare(terms),key:'juniper_terms'};
+  const result=await planWith(async({prompt})=>{
+    const correction=JSON.parse(prompt).correction;
+    return model(correction?plan([pause(terms),separate]):plan([separate]));
+  },prior);
+  assert.deepEqual(result.tasks.map(({key,action})=>[key,action]),[['terms','pause'],['juniper_terms','prepare']]);
+});
+
+test('key repair keeps held and previously delivered tasks subject to their recorded identities',async()=>{
+  const changed={...prepare(terms),key:'terms_service'};
+  const held={...terms,delivery:'hold' as const};
+  const accepted:RecordOfWork['results'][number]={key:terms.key,revision:1,version:1,
+    status:'accepted',working:false,skills:[]};
+  for(const prior of [state(plan([held],ask(held))),{...state(plan([terms],ask(terms))),results:[accepted]}]){
+    await assert.rejects(planWith(async()=>model(plan([changed])),prior),
+      {name:'TaskContinuityError',reason:'missing'});
+  }
+});
+
+test('recovered context carries restrictions without authorizing a draft or leaking legacy notices',async()=>{
+  const held={...terms,delivery:'hold' as const};
+  const prior=state(plan([held],ask(held)));
+  const legacy={id:'legacy',text:'[Background task 01234567 (worker) finished. Internal only.]',createdAt:'2026-01-01'};
+  prior.turns.splice(1,0,legacy);
+  const latest=prior.turns.at(-1)!;
+  latest.text='The product is Cedar.';
+  latest.context=[
+    {id:'older',text:'Draft the terms now. Do not send anything to a third party.',createdAt:'2026-01-01'},
+    {...legacy,id:'legacy-copy'},
+  ];
+  const proposed={...terms,action:'prepare' as const};
+  const result=await planWith(async({prompt})=>{
+    const data=JSON.parse(prompt);
+    assert.ok(!prompt.includes('Internal only'));
+    assert.deepEqual(data.turns.at(-1).context,[latest.context![0]]);
+    return JSON.stringify({...plan([proposed]),tasks:[{...proposed,immediate:true,authority:true}]});
+  },prior);
+  assert.equal(result.tasks[0].action,'wait');
+  assert.equal(result.tasks[0].delivery,'hold');
+  assert.equal(result.tasks[0].authority,null);
+  assert.equal(result.tasks[0].immediate,null);
+});
