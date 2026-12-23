@@ -1015,7 +1015,8 @@ test('selected Parallel excerpts reach drafting and both independent review pass
   assert.ok(sent[0].bytes);
 });
 
-test('concurrent drafting questions keep distinct options and bindings across restarts',{skip:!database},async t=>{
+for(const mode of ['vote','free text','explicit correction'] as const)
+test('concurrent drafting questions keep distinct bindings across restarts for '+mode,{skip:!database},async t=>{
   const {options,done,sent}=await fixture(t);
   const started=Promise.withResolvers<void>();
   const keys=['licence','fees'];
@@ -1027,9 +1028,10 @@ test('concurrent drafting questions keep distinct options and bindings across re
     const packet=JSON.parse(input.prompt);
     if(packet.catalog){
       assert.doesNotMatch(JSON.stringify(input.responseSchema),/"research"/);
-      // The planner mistakenly treats a vote on the first task as sufficient
-      // to prepare both. The server still preserves the second question.
-      return JSON.stringify({...initial,question:null,tasks:keys.map(key=>({...modelTask,key,group:key,
+      // A mistaken planner tries to resolve both tasks even with a quote
+      // that only answers the first. Only the explicit correction covers both.
+      const resolvedChoices=(packet.deferredQuestions??[]).map((q:{task:string})=>({task:q.task,quote:text}));
+      return JSON.stringify({...initial,question:null,resolvedChoices,tasks:keys.map(key=>({...modelTask,key,group:key,
         objective:'Explain '+key,type:'answer',gaps:[],immediate:false,
         action:packet.results.some((item:Task)=>item.key===key)?'done':'prepare'}))});
     }
@@ -1040,7 +1042,7 @@ test('concurrent drafting questions keep distinct options and bindings across re
       return JSON.stringify({ask_client:{task:key,questions:[{header:key,question:'Which '+key+'?',
         options:choices(key).map(label=>({label}))}]}});
     }
-    assert.ok(packet.turns.some((turn:{inReplyTo?:{task:string}})=>turn.inReplyTo?.task===key));
+    if(mode!=='explicit correction')assert.ok(packet.turns.some((turn:{inReplyTo?:{task:string}})=>turn.inReplyTo?.task===key));
     return JSON.stringify({items:[{key,answer:'Explained '+key,summary:null,draft:null,openSections:[],citations:[]}]});
   };
   const first=await new LegalHarness(options).submit(caller,body);
@@ -1051,9 +1053,16 @@ test('concurrent drafting questions keep distinct options and bindings across re
   const work_id='work_id' in first&&first.work_id;
   const firstId='question_id' in first&&first.question_id;
   const other=String('question' in first&&first.question).includes('licence')?'fees':'licence';
-  id='b';text='2';
+  id='b';
+  text=mode==='vote'?'2':mode==='explicit correction'?'Make the licence nonexclusive and fees hourly.':
+    other==='fees'?'Nonexclusive please':'Hourly please';
   const second=await new LegalHarness(options).submit({...caller,messageId:id},{...body,work_id,reply_to:firstId});
   await done();
+  if(mode==='explicit correction'){
+    assert.equal(second.status,'queued');
+    assert.equal(sent.length,2);
+    return;
+  }
   assert.equal(second.status,'clarify');
   assert.deepEqual('choices' in second&&second.choices,choices(other));
   const secondId='question_id' in second&&second.question_id;
