@@ -821,6 +821,41 @@ test('a stale continuity failure cannot alter a newer revision or reserve a noti
   assert.equal((await pool.query('SELECT 1 FROM teya_harness_deliveries')).rowCount,0);
 });
 
+test('a legacy worker-notice turn fails without a planning diagnosis or a notice',{skip:!database},async t=>{
+  const {options,sent,pool}=await fixture(t);
+  const work_id='c'.repeat(64);
+  const turn={id:'legacy',text:'[Background task 12345678 (worker) finished.]',createdAt:'2026-01-01'};
+  options.write=async()=>{throw Error('An internal notice cannot reach the planner.');};
+  assert.equal(await options.ledger.update(caller.owner,work_id,turn.id,0,
+    {caller:{...caller,messageId:turn.id},turns:[turn],results:[]},{kind:'legal',payload:{}}),'applied');
+  const service=new LegalHarness(options);
+  await service.poll();
+  const status=await service.submit(caller,{...body,work_id,status_only:true});
+  assert.equal(status.status,'failed');
+  assert.equal('reason' in status&&status.reason,'internal_notice');
+  assert.doesNotMatch(String(status.instruction),/match your latest instructions|Background task/);
+  assert.deepEqual((await pool.query('SELECT status, failure FROM teya_harness_jobs')).rows,
+    [{status:'failed',failure:'internal_notice'}]);
+  assert.equal(await options.ledger.claim(),null);
+  assert.equal(sent.length,0);
+});
+
+test('a continuity rejection on an expired lease cannot report a foreground failure or continued queueing',{skip:!database},async t=>{
+  const {options,pool,sent}=await fixture(t);
+  let attempts=0;
+  options.write=async()=>{
+    if(++attempts===2)await pool.query("UPDATE teya_harness_jobs SET due_at=clock_timestamp()-interval '1 second'");
+    return JSON.stringify({...initial,tasks:[modelTask,modelTask]});
+  };
+  const service=new LegalHarness(options);
+  const result=await service.submit(caller,body);
+  assert.equal(result.status,'recorded');
+  assert.match(String(result.instruction),/processing status could not be confirmed/);
+  assert.deepEqual((await pool.query('SELECT status, failure, attempt FROM teya_harness_jobs')).rows,
+    [{status:'leased',failure:null,attempt:1}]);
+  assert.equal(sent.length,0);
+});
+
 test('a format retry leaves room for independent review and revision of the actual rejected draft',{skip:!database},async t=>{
   const {options,done,sent}=await fixture(t);
   let attempts=0,comparisons=0;

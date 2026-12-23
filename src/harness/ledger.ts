@@ -95,8 +95,7 @@ export class HarnessLedger {
         ARRAY(SELECT t->>'type' FROM jsonb_array_elements(state->'scope'->'tasks') t) AS types,
         COALESCE(state->'caller'->>'owner'=$1 AND state->'caller'->>'agent'=$2
           AND state->'caller'->>'line'=$3 AND state->>'planned'=revision::text
-          AND jsonb_typeof(state->'scope'->'question')='object'
-          AND state->>'questionStatus' IN ('offered','accepted'),false) AS pending,
+          AND jsonb_typeof(state->'scope'->'question')='object',false) AS pending,
         EXISTS(SELECT 1 FROM teya_harness_events e WHERE e.owner=m.owner
           AND e.matter=m.matter AND e.event_id=$4) AS recorded
       FROM teya_harness_matters m WHERE owner=$1 AND revision>0
@@ -114,7 +113,9 @@ export class HarnessLedger {
       SELECT status,failure FROM teya_harness_jobs WHERE owner=$1 AND matter=$2 AND revision=$3
     `,[owner,matter,revision]);
     const job=rows[0];
-    return {status:job?.status??'unknown',taskContinuityFailed:job?.status==='failed'&&job.failure==='task_continuity'};
+    return {status:job?.status??'unknown',
+      taskContinuityFailed:job?.status==='failed'&&job.failure==='task_continuity',
+      internalNoticeFailed:job?.status==='failed'&&job.failure==='internal_notice'};
   }
 
   async update(
@@ -226,14 +227,23 @@ export class HarnessLedger {
     });
   }
 
+  async failInternalNotice(job:HarnessJob){
+    return this.failJob(job,'internal_notice');
+  }
+
   async failTaskContinuity(job:HarnessJob,notice?:(signal:AbortSignal,receipt:Record<string,unknown>)=>Promise<void>){
+    return this.failJob(job,'task_continuity',notice);
+  }
+
+  private async failJob(job:HarnessJob,failure:'task_continuity'|'internal_notice',
+    notice?:(signal:AbortSignal,receipt:Record<string,unknown>)=>Promise<void>){
     const keys=[job.owner,job.matter,job.revision];
     const fileId='task-continuity-failed';
     const failed=await transaction(this.pool,async db=>{
       if(!await this.lockActiveJob(db,job))return false;
       await this.expireReservations(db,job);
-      await db.query(`UPDATE teya_harness_jobs SET status='failed',lease_id=NULL,failure='task_continuity'
-        WHERE owner=$1 AND matter=$2 AND revision=$3`,keys);
+      await db.query(`UPDATE teya_harness_jobs SET status='failed',lease_id=NULL,failure=$4
+        WHERE owner=$1 AND matter=$2 AND revision=$3`,[...keys,failure]);
       if(notice)await db.query(`INSERT INTO teya_harness_deliveries (owner,matter,revision,file_id,lease_id,status)
         VALUES ($1,$2,$3,$4,$5,'reserved') ON CONFLICT DO NOTHING`,[...keys,fileId,job.leaseId]);
       return true;
