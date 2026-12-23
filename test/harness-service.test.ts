@@ -711,7 +711,7 @@ test('a provider ID binds only to one fresh, exact direct inbound request and us
   assert.equal(sent.length,1);
 });
 
-test('working draft with omitted intake question uses the first recorded gap',{skip:!database},async t=>{
+test('explicit draft-now with no question keeps the gap in the file without interrupting',{skip:!database},async t=>{
   const {options,done,sent}=await fixture(t);
   const original=options.write;
   options.write=async input=>{
@@ -720,7 +720,8 @@ test('working draft with omitted intake question uses the first recorded gap',{s
   };
   const result=await new LegalHarness(options).submit(caller,body);
   await done();
-  assert.equal('question' in result&&result.question,gap);
+  assert.equal('question' in result,false);
+  assert.match((await inspectDocx(sent[0].bytes!)).paragraphs.map(p=>p.text).join(' '),/Open item: Can your provider/);
   assert.equal(sent.length,1);
   assert.ok(sent[0].bytes);
 });
@@ -779,3 +780,60 @@ test('a format retry leaves room for independent review and revision of the actu
   assert.equal(sent.length,1);
   assert.doesNotMatch(JSON.stringify((await inspectDocx(sent[0].bytes!)).paragraphs),/always delete/);
 });
+
+for(const mode of ['vote','skip','provide'] as const){
+  test('Mike intake through the durable queue, reviewed Word delivery or detail request: '+mode,{skip:!database},async t=>{
+    const {options,done,sent,pool}=await fixture(t);
+    const question={task:'policy',questions:[{header:'Training',question:gap,options:[
+      {label:'No training',description:'Exclude provider training.'},
+      {label:'I will provide details',description:'Use the provider terms I supply.'}]}]};
+    let text='Draft our privacy policy for an app that uses a provider. Ask before choosing training rights.';
+    let messageId='a';
+    options.history.latest=async()=>({direction:'inbound',id:messageId,text,createdAt:messageId==='a'?'2026-01-01':'2026-01-02'});
+    const packets:string[]=[];
+    options.write=async input=>{
+      const packet=JSON.parse(input.prompt);
+      if(!packet.catalog)return JSON.stringify({items:[product(mode==='skip')]});
+      assert.match(input.system,/Ask ONLY when \(1\) is yes AND \(2\) is no AND \(3\) is no/);
+      assert.match(JSON.stringify(input.responseSchema),/multiSelect/);
+      if(messageId==='a')return JSON.stringify({...initial,tasks:[{...modelTask,action:'wait',immediate:false}],question});
+      packets.push(packet.clarifyingAnswers);
+      return JSON.stringify({...initial,tasks:[{...modelTask,immediate:false,gaps:[]}],question:null});
+    };
+    const service=new LegalHarness(options);
+    t.after(()=>service.stop());
+    const first=await service.submit(caller,body,text);
+    await done();
+    assert.equal(first.status,'clarify');
+    assert.equal('question' in first&&first.question,'Training — '+gap+' (Or type an answer or “skip”.)');
+    assert.equal(sent.length,0);
+    const optionsOffered='choices' in first?first.choices as string[]:[];
+    assert.equal(optionsOffered[0],'No training — Exclude provider training.');
+    const binding={...body,work_id:'work_id' in first&&first.work_id,reply_to:'question_id' in first&&first.question_id};
+    messageId='b';
+    text=mode==='skip'?'skip':'[Poll option selected: '+optionsOffered[mode==='vote'?0:1]+']';
+    if(mode==='skip')assert.equal((await service.submit({...caller,messageId},{...body,work_id:binding.work_id},text)).status,'unverified');
+    const result=await service.submit({...caller,messageId},binding,text);
+    await done();
+    assert.equal(packets.length,1);
+    const {rows:[{state}]}=await pool.query('SELECT state FROM teya_harness_matters');
+    assert.equal(state.scope.tasks[0].authority,null);
+    if(mode==='provide'){
+      assert.match(packets[0],/Do NOT draft yet/);
+      assert.match(String('question' in result&&result.question),/type the details/i);
+      assert.equal(state.scope.tasks[0].action,'wait');
+      assert.equal(sent.length,0);
+      return;
+    }
+    assert.equal(result.status,'queued');
+    assert.equal(sent.length,1);
+    const contents=(await inspectDocx(sent[0].bytes!)).paragraphs.map(p=>p.text).join(' ');
+    if(mode==='skip'){
+      assert.match(packets[0],/proceed without answering/);
+      assert.match(contents,/WORKING DRAFT.*Open item/);
+    }else{
+      assert.match(packets[0],/No training/);
+      assert.doesNotMatch(contents,/WORKING DRAFT/);
+    }
+  });
+}

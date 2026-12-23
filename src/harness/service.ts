@@ -1,3 +1,4 @@
+import {explicitSkip} from './clarifications.ts';
 import { z } from 'zod';
 import { verifyHarnessDraftDocx } from './drafts.ts';
 import { inspectDocx, sha256, type RedlinePlan } from '../docx.ts';
@@ -13,12 +14,42 @@ import type { Send } from './transport.ts';
 
 const id=z.string().regex(/^[a-f0-9]{64}$/);
 const handoff=z.strictObject({workflow:z.literal('legal-v1'),status_only:z.boolean().optional(),new_work:z.boolean().optional(),work_id:id.optional(),reply_to:id.optional(),source_id:id.optional(),draft_id:id.optional()});
-type Options=Dependencies & {ledger:HarnessLedger; history:Pick<History,'latest'> & Partial<Pick<History,'latestForTool'>>; send:Send;
+type Options=Dependencies & {ledger:HarnessLedger; history:Pick<History,'latest'> & Partial<Pick<History,'latestForTool'|'verifiedPoll'>>; send:Send;
   memory?:Pick<Supermemory,'add'|'recall'>; waitMs?:number};
 const lease=15*60_000;
 const stopped={status:'unverified',instruction:'Do not draft, send or claim completion. Recover work and source IDs privately from tool results. Never ask the client for internal IDs. Ask for the full current request in their own words if needed.'};
-const malformed={status:'unverified',instruction:'No request recorded. Fix the tool arguments privately and retry once on this turn. For a clearly distinct new request without an attachment use exactly {"workflow":"legal-v1","new_work":true}. For a continuation preserve the verified work_id, any required reply_to, source_id or draft_id and all status-only restrictions. Omit unused fields. Never guess IDs, drop a restriction, treat a continuation as new or repeat a failed retry. Do not ask for a generic confirmation or offer a substitute draft.'};
-const unboundReply={status:'unverified',instruction:'No answer recorded. Do not draft, send or claim completion. Call manage_legal_work with workflow=legal-v1, the same work_id and status_only=true. Compare the original question and choices with pending and votes. Only if the actual question answered is unambiguous and verified, retry once with that work_id and reply_to set to its exact question_id. Never guess from a choice alone. Otherwise ask the client to answer that specific question in their own words. Never expose internal IDs or offer a draft in chat.'};
+const retryArguments=' Correct the arguments privately and retry once on this turn only if the intended operation and every required binding are verified. Do not repeat a failed retry. Preserve status_only and all restrictions. Never guess IDs, treat a continuation as new, ask for internal IDs, or offer a substitute draft.';
+const recoverQuestion=' Call manage_legal_work with workflow=legal-v1, the verified work_id and status_only=true. Compare the actual question answered with pending and votes. Retry once using the exact question_id as reply_to only if the binding is unambiguous and verified. Never match by a choice alone. Otherwise ask the client to answer the specific question in their own words. Never expose internal IDs.';
+const invalidFields={
+  workflow:'invalid_workflow',status_only:'invalid_status_only',new_work:'invalid_new_work',
+  work_id:'invalid_work_id',reply_to:'invalid_reply_to',source_id:'invalid_source_id',draft_id:'invalid_draft_id',
+} as const satisfies Record<keyof z.infer<typeof handoff>,HarnessUnverifiedReason>;
+const argumentHints:Partial<Record<HarnessUnverifiedReason,string>>={
+  arguments_not_object:'Pass one JSON object. For a clearly distinct new request without an attachment, the arguments are workflow=legal-v1 and new_work=true.',
+  arguments_unknown_field:'Omit keys outside workflow, status_only, new_work, work_id, reply_to, source_id and draft_id.',
+  invalid_workflow:'Set workflow to legal-v1.',
+  invalid_status_only:'status_only must be a JSON boolean. If read-only intent is possible, only retry as a verified status lookup.',
+  invalid_new_work:'new_work must be a JSON boolean. Use true only when the verified current request is clearly distinct.',
+  invalid_work_id:'Recover the exact work_id privately from a verified tool result.',
+  invalid_reply_to:'Recover the exact question_id privately from a verified tool result and pass it as reply_to.',
+  invalid_source_id:'Recover the exact source_id privately from a verified tool result.',
+  invalid_draft_id:'Recover the exact draft_id privately from a verified tool result.',
+  status_only_missing_work:'A status lookup requires the exact work_id. Keep status_only=true.',
+  status_only_extra_binding:'For a status lookup, keep status_only=true and the verified work_id. Omit source_id, draft_id and reply_to.',
+  conflicting_source_and_draft:'Pass only the source_id or draft_id required by the verified request. If the correct binding is unclear, stop.',
+  reply_missing_work:'A reply requires the verified work_id for the exact question answered.',
+  conflicting_new_and_existing_work:'Use work_id for a verified continuation. Use new_work=true only for a clearly distinct verified request.',
+};
+const replyHints:Partial<Record<HarnessUnverifiedReason,string>>={
+  reply_task_closed:'The task was paused or canceled. Do not retry this vote.',
+  reply_question_mismatch:'The supplied question binding is not current and has no recorded vote.'+recoverQuestion,
+  reply_missing_question_id:'The reply requires the exact question_id.'+recoverQuestion,
+  reply_question_unavailable:'There is no matching pending question or recorded vote.'+recoverQuestion,
+  reply_question_unconfirmed:'The question dispatch is unconfirmed. Do not retry from the poll or a short reply alone. Ask the client to answer the specific question in their own words if known.',
+  reply_option_mismatch:'The selection does not match an offered option. Do not convert it to another choice. Ask for the answer in the client’s own words.',
+  reply_has_attachment_binding:'A poll reply cannot also bind an attachment or draft. Do not reinterpret it as new work.',
+  reply_vote_unchanged:'The vote does not change the recorded selection. Do not retry.',
+};
 type Question=NonNullable<Scope['question']>;
 type Offer=(question:Question)=>boolean;
 
@@ -65,18 +96,35 @@ export class LegalHarness {
   async submit(caller:DraftSkillCaller,input:unknown,stamped?:string,report?:(reason:HarnessUnverifiedReason)=>void){
     const reject=(reason:HarnessUnverifiedReason)=>{
       try{report?.(reason);}catch{/* Diagnostics cannot change the result. */}
-      if(reason==='invalid_arguments')return malformed;
-      return reason==='unconfirmed_reply'?unboundReply:stopped;
+      const argumentHint=argumentHints[reason];
+      if(argumentHint)return {status:'unverified',reason,instruction:'No request recorded. '+argumentHint+retryArguments};
+      const replyHint=replyHints[reason];
+      if(replyHint)return {status:'unverified',reason,instruction:'No answer recorded. Do not draft, send or claim completion. '+replyHint};
+      return stopped;
     };
     const parsed=handoff.safeParse(input);
-    if(!parsed.success)return reject('invalid_arguments');
+    if(!parsed.success){
+      const issue=parsed.error.issues[0];
+      const field=issue?.path[0];
+      if(typeof field==='string'&&Object.hasOwn(invalidFields,field))return reject(invalidFields[field as keyof typeof invalidFields]);
+      return reject(issue?.code==='unrecognized_keys'?'arguments_unknown_field':'arguments_not_object');
+    }
     if(!caller.messageId?.trim())return reject('missing_turn_id');
-    const {work_id,source_id,draft_id,reply_to}=parsed.data;
+    const {source_id,draft_id}=parsed.data;
+    let {work_id,reply_to}=parsed.data;
     const {owner,messageId:providerId}=caller;
     if(providerId!==providerId.trim()||providerId.length>512)return reject('turn_id_mismatch');
-    if((source_id&&draft_id)||(reply_to&&!work_id)||(work_id&&parsed.data.new_work)||
-      (parsed.data.status_only&&(!work_id||source_id||draft_id||reply_to)))return reject('invalid_binding');
+    if(parsed.data.status_only){
+      if(!work_id)return reject('status_only_missing_work');
+      if(source_id||draft_id||reply_to)return reject('status_only_extra_binding');
+    }
+    if(source_id&&draft_id)return reject('conflicting_source_and_draft');
+    if(work_id&&parsed.data.new_work)return reject('conflicting_new_and_existing_work');
     const {ledger,history,store}=this.options;
+    const eligibleRecovery=!parsed.data.status_only&&!parsed.data.new_work&&!source_id&&!draft_id&&
+      (!work_id||!reply_to)&&history.latestForTool&&history.verifiedPoll;
+    const nativeChoice=eligibleRecovery&&/^\[Poll option selected: (.+)\]$/u.exec(stamped??'');
+    if(reply_to&&!work_id&&!nativeChoice)return reject('reply_missing_work');
     let latest:Awaited<ReturnType<History['latest']>>;
     try{
       const previous=work_id&&stamped?.includes('\n')?
@@ -92,9 +140,39 @@ export class LegalHarness {
     caller={...caller,messageId};
     if(source_id&&!await store.getSource(source_id,owner))return reject('unknown_source');
     if(draft_id&&!await store.getDraft(draft_id,owner))return reject('unknown_draft');
-    const matter=work_id??sha256(JSON.stringify(['work',owner,messageId]));
-    const questionId=(turn:string,question?:Scope['question'])=>sha256(JSON.stringify([owner,matter,turn,question?.task,question?.text,question?.choices]));
     const cases=await ledger.workForOwner(owner);
+    const boundId=(matter:string,turn:string,question?:Scope['question'])=>
+      sha256(JSON.stringify([owner,matter,turn,question?.task,question?.text,question?.choices]));
+    let recovered:Awaited<ReturnType<HarnessLedger['read']>>|undefined;
+    if(nativeChoice){
+      if(stamped!==latest.text)return reject('stamped_text_mismatch');
+      let evidence:Awaited<ReturnType<History['verifiedPoll']>>;
+      try{evidence=await history.verifiedPoll!(owner,latest,nativeChoice[1],this.options.send?.matchesNotice);}
+      catch(error){return reject(error instanceof HistoryTurnError?error.reason:'history_unavailable');}
+      if(!evidence||cases.length>=21)return reject('reply_question_unavailable');
+      const matches=cases.filter(c=>c.turn===evidence.anchor.id);
+      if(matches.length!==1)return reject('reply_question_unavailable');
+      const [match]=matches;
+      if(work_id&&work_id!==match.matter)return reject('reply_question_mismatch');
+      recovered=await ledger.read(owner,match.matter);
+      const prior=recovered.state as RecordOfWork;
+      const anchor=prior.turns?.at(-1);
+      const pending=prior.scope?.question;
+      if(match.revision!==recovered.revision||prior.planned!==recovered.revision||
+        prior.caller?.owner!==owner||prior.caller.agent!==caller.agent||prior.caller.line!==caller.line||
+        prior.caller.messageId!==anchor?.id||anchor?.id!==evidence.anchor.id||anchor.createdAt!==evidence.anchor.createdAt||
+        anchor.text!==evidence.anchor.text||!pending||prior.questionStatus!=='offered'||anchor.pollId||
+        !prior.scope?.tasks.some(t=>t.key===pending.task&&t.action!=='pause'&&t.action!=='cancel')||
+        pending.choices.filter(choice=>choice===nativeChoice[1]).length!==1)return reject('reply_question_unavailable');
+      const rendered='[Poll: '+pending.text+' — '+pending.choices.map((choice,i)=>(i+1)+'. '+choice).join(', ')+']';
+      if(evidence.rendered!==rendered)return reject('reply_question_mismatch');
+      const exact=boundId(match.matter,anchor.id,pending);
+      if(reply_to&&reply_to!==exact||prior.turns.some(t=>t.pollId===exact))return reject('reply_question_mismatch');
+      work_id=match.matter;
+      reply_to=exact;
+    }
+    const matter=work_id??sha256(JSON.stringify(['work',owner,messageId]));
+    const questionId=(turn:string,question?:Scope['question'])=>boundId(matter,turn,question);
     if(!work_id&&!parsed.data.new_work&&cases.some(c=>c.matter!==matter)){
       return {status:'resolve_work',matches:cases.slice(0,20).map(c=>({work_id:c.matter,types:c.types})),
         instruction:'No change made. Recover the exact prior work_id and check status. Ask which task when ambiguous. Only use new_work=true for a distinct new request.'};
@@ -118,6 +196,8 @@ export class LegalHarness {
     const queued={status:'queued',work_id:matter,question_id:questionId(messageId),instruction:'Work is recorded. Keep work_id for follow-ups. No promises about completion or delivery. Never create or resend a file yourself.'};
     for(let attempt=0;attempt<3;attempt++){
       const current=await ledger.read(owner,matter);
+      if(recovered&&(current.revision!==recovered.revision||current.stateVersion!==recovered.stateVersion))
+        return reject('conflicting_revision');
       if(work_id&&!current.revision)return reject('unknown_work');
       const prior=current.state as RecordOfWork;
       const duplicate=prior.turns?.find(turn=>turn.id===messageId);
@@ -133,14 +213,20 @@ export class LegalHarness {
       // Only a previously verified binding in this matter can reopen a vote.
       const last=poll&&reply_to?prior.turns?.findLast(t=>t.pollId===reply_to):undefined;
       const answered=last?.inReplyTo??pending;
-      if(last&&prior.scope?.tasks.some(t=>t.key===answered?.task&&['pause','cancel'].includes(t.action)))return reject('unconfirmed_reply');
-      if(reply_to&&reply_to!==expected&&!last)return reject('unconfirmed_reply');
-      if(poll&&(!answered?.choices.includes(poll[2])||source_id||draft_id))return reject('unconfirmed_reply');
-      const selection=!!poll||/^\s*(?:[0-9]+|yes|no|y|n|the (?:first|second|third) one)[.!?\s]*$/iu.test(latest.text);
-      if(selection&&(!answered||!reply_to||(!last&&(!prior.questionStatus||prior.questionStatus==='unknown'))||
-        (/^\d+$/.test(latest.text.trim())&&(!Number(latest.text)||Number(latest.text)>answered.choices.length))))return reject('unconfirmed_reply');
+      if(last&&prior.scope?.tasks.some(t=>t.key===answered?.task&&['pause','cancel'].includes(t.action)))return reject('reply_task_closed');
+      if(reply_to&&reply_to!==expected&&!last)return reject('reply_question_mismatch');
+      if(poll&&answered&&!answered.choices.includes(poll[2]))return reject('reply_option_mismatch');
+      if(poll&&(source_id||draft_id))return reject('reply_has_attachment_binding');
+      const selection=!!poll||(!!pending?.questions&&explicitSkip(latest.text))||/^\s*(?:[0-9]+|yes|no|y|n|the (?:first|second|third) one)[.!?\s]*$/iu.test(latest.text);
+      if(selection){
+        if(!answered)return reject('reply_question_unavailable');
+        if(!reply_to)return reject('reply_missing_question_id');
+        if(!last&&(!prior.questionStatus||prior.questionStatus==='unknown'))return reject('reply_question_unconfirmed');
+        const text=latest.text.trim();
+        if(/^\d+$/.test(text)&&(!Number(text)||Number(text)>answered.choices.length))return reject('reply_option_mismatch');
+      }
       const withdrawn=poll?.[1]==='deselected';
-      if(last&&(withdrawn?last.selected!==poll![2]:last.selected===poll![2]))return reject('unconfirmed_reply');
+      if(last&&(withdrawn?last.selected!==poll![2]:last.selected===poll![2]))return reject('reply_vote_unchanged');
       const state:RecordOfWork={...prior,caller,results:prior.results??[],turns:[...(prior.turns??[]),
         {id:latest.id,text:latest.text,createdAt:latest.createdAt,inReplyTo:answered,
           pollId:poll?reply_to:undefined,selected:poll&&!withdrawn?poll[2]:undefined}],questionStatus:undefined,blocked:undefined,
@@ -153,7 +239,10 @@ export class LegalHarness {
         state.planned=current.revision+1;
       }
       const status=await ledger.update(owner,matter,messageId,current.revision,state,{kind:'legal',payload:{}},current.stateVersion);
-      if(status==='stale')continue;
+      if(status==='stale'){
+        if(recovered)return reject('conflicting_revision');
+        continue;
+      }
       if(status==='duplicate')return reply({...queued,status:'recorded'});
       const active=this.running.get(matter);
       if(active&&active.revision<=current.revision)active.controller.abort();
@@ -171,7 +260,7 @@ export class LegalHarness {
           if(!waiting)return false;
           waiting=false;clearTimeout(timer);
           resolve(reply({status:'clarify',work_id:matter,question_id:questionId(messageId,q),question:q.text,choices:q.choices,
-            instruction:'Ask once here. For distinct choices use ask_question if available on this line. Otherwise number the options and accept free text. Pass the next reply with work_id and reply_to set to question_id.'}));
+            instruction:'Ask once here, verbatim. With choices use native ask_question with the exact question and options in order, or number them if unavailable. With no choices send the entire text once. Accept typed answers and explicit skip. Pass the next reply with work_id and reply_to set to question_id.'}));
           return true;
         };
         void this.background(job,offer).finally(finish);

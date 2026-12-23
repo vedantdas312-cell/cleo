@@ -1,7 +1,7 @@
 import {createHash} from 'node:crypto';
 import {DocumentError} from '../docx.ts';
 
-type Message={id:string;direction:'inbound'|'outbound';text:string|null;createdAt:string};
+type Message={id:string;direction:'inbound'|'outbound';text:string|null;createdAt:string;deliveryStatus?:unknown};
 const encode=(value:string)=>Buffer.from(value).toString('base64url');
 const unavailable='Cannot verify a complete, single-matter iMessage history. Nothing shared.';
 function requireHistory(value:unknown):asserts value{
@@ -94,6 +94,32 @@ export class History {
         stamped!==previous.text+'\n'+last.text)throw new HistoryTurnError('stamped_text_mismatch');
     }
     return last;
+  }
+  async verifiedPoll(owner:string,turn:Message,choice:string,
+    matchesNotice?:(owner:string,anchor:string,text:string|null)=>boolean){
+    const messages=await this.messages(owner);
+    const latest=this.latestInbound(messages);
+    if(latest.id!==turn.id||latest.text!==turn.text||latest.createdAt!==turn.createdAt)return;
+    const inbound=messages.filter(m=>m.direction==='inbound');
+    const before=inbound.at(-3),previous=inbound.at(-2);
+    // Delegated calls can insert a signed tool receipt before the poll. Ignore
+    // at most one, authenticated for exactly this owner and original inbound.
+    const receipt=before&&previous&&matchesNotice?.(owner,before.id,previous.text)?previous:undefined;
+    const anchor=receipt?before:previous;
+    if(!anchor||!anchor.text||messages.some(m=>m!==anchor&&Date.parse(m.createdAt)===Date.parse(anchor.createdAt)))return;
+    if(messages.some(m=>m!==latest&&m.direction==='inbound'&&
+      (m.text?.trim()==='[Poll option selected: '+choice+']'||m.text?.trim()==='[Poll option deselected: '+choice+']')))return;
+    // Another native poll that could contain this choice makes an ID-less vote
+    // ambiguous even if that poll is older or lacks a confirmed delivery.
+    const polls=messages.filter(m=>m.direction==='outbound'&&m.text?.trimStart().startsWith('[Poll:')&&m.text.includes(choice));
+    if(polls.length!==1)return;
+    const [poll]=polls;
+    const at=Date.parse(poll.createdAt);
+    if(receipt&&(Date.parse(receipt.createdAt)<=Date.parse(anchor.createdAt)||Date.parse(receipt.createdAt)>=at||
+      messages.some(m=>m!==receipt&&Date.parse(m.createdAt)===Date.parse(receipt.createdAt))))return;
+    if(poll.deliveryStatus!=='delivered'||at<=Date.parse(anchor.createdAt)||at>=Date.parse(latest.createdAt)||
+      messages.some(m=>m!==poll&&Date.parse(m.createdAt)===at))return;
+    return {anchor,rendered:poll.text};
   }
   private latestInbound(messages:Message[]){
     const last=messages.findLast(m=>m.direction==='inbound');
