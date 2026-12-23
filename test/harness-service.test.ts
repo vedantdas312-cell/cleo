@@ -488,6 +488,7 @@ test('a vote continues intake without silently reversing a private delivery hold
   const original=options.write;
   options.write=async input=>{
     const data=JSON.parse(input.prompt);
+    if(data.deliveryCheck)return JSON.stringify({intakeOnly:[]});
     if(data.catalog&&data.turns.length===1)return JSON.stringify({...initial,
       tasks:[{...modelTask,action:'wait',immediate:false,delivery:'hold'}]});
     return original(input);
@@ -502,5 +503,56 @@ test('a vote continues intake without silently reversing a private delivery hold
   await done();
   const {rows:[{state}]}=await pool.query('SELECT state FROM teya_harness_matters');
   assert.equal(state.results[0].status,'private');
+  assert.equal(sent.length,0);
+});
+
+test('a topic label is rebound to a real heading before Word verification and review',{skip:!database},async t=>{
+  const {options,done,sent}=await fixture(t);
+  const original=options.write;
+  let repairs=0;
+  options.write=async input=>{
+    const data=JSON.parse(input.prompt);
+    if(data.catalog)return original(input);
+    if(data.questions){
+      repairs++;
+      assert.deepEqual(data.questions,[gap]);
+      return JSON.stringify({sections:['Training']});
+    }
+    return JSON.stringify({items:[{...product(true),openSections:['Provider data use']}]});
+  };
+  await new LegalHarness(options).submit(caller,body);
+  await done();
+  assert.equal(repairs,1);
+  const file=sent.find(x=>x.bytes);
+  assert.ok(file?.bytes);
+  const doc=await inspectDocx(file.bytes);
+  assert.ok(doc.paragraphs.some(p=>p.text==='Training [Open item: '+gap+']'));
+});
+
+test('waiting for a region before drafting is not a permanent hold after the native vote',{skip:!database},async t=>{
+  const {options,done,sent,pool}=await fixture(t);
+  const original=options.write;
+  options.history.latest=async()=>({direction:'inbound',id:'a',text:'Write a policy. Wait for my region choice before drafting.',createdAt:'2026-01-01T10:00:00Z'});
+  options.write=async input=>{
+    const data=JSON.parse(input.prompt);
+    if(data.deliveryCheck)return JSON.stringify({intakeOnly:['policy']});
+    if(data.catalog&&data.turns.length===1)return JSON.stringify({...initial,
+      question:{task:'policy',text:'Launch region?',choices:['US only','EU only']},
+      tasks:[{...modelTask,action:'wait',gaps:['Launch region?'],immediate:false,delivery:'hold'}]});
+    if(data.catalog&&data.turns.length===2)return JSON.stringify({...initial,
+      tasks:[{...modelTask,action:'wait',immediate:false}]});
+    return original(input);
+  };
+  const service=new LegalHarness(options);
+  const reply=await service.submit(caller,body);
+  await done();
+  const work_id='work_id' in reply&&reply.work_id;
+  const reply_to='question_id' in reply&&reply.question_id;
+  options.history.latest=async()=>({direction:'inbound',id:'b',text:'[Poll option selected: US only]',createdAt:'2026-01-02T10:00:00Z'});
+  const next=await service.submit({...caller,messageId:'b'},{...body,work_id,reply_to});
+  await done();
+  assert.equal('question' in next&&next.question,gap);
+  const {rows:[{state}]}=await pool.query('SELECT state FROM teya_harness_matters');
+  assert.equal(state.scope.tasks[0].delivery,'here');
   assert.equal(sent.length,0);
 });

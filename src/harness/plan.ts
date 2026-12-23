@@ -117,6 +117,18 @@ export async function intake(run:Run,library:LegalSkillLibrary,state:RecordOfWor
     {turns:state.turns,previous:state.scope,results:state.results,sources,memory,catalog,documentTypes,latestClientText:latest},signal,skills);
   const selected=new Set(catalog.map(([id])=>id));
   if(next.tasks.some(t=>t.specialists.some(s=>!selected.has(s.id))))throw Error('Unknown specialist.');
+  // Check a new ambiguous restriction independently of the planning decision.
+  // Never reinterpret an existing hold or modify the action to start writing.
+  const uncertain=next.tasks.filter(t=>t.action==='wait'&&t.delivery==='hold'&&
+    !state.scope?.tasks.some(o=>o.key===t.key&&o.delivery==='hold'));
+  const intakeOnly=new Set<string>();
+  if(uncertain.length){
+    const checked=await structured(run,z.strictObject({
+      intakeOnly:z.array(z.enum(uncertain.map(t=>t.key))).max(uncertain.length),
+    }),'Return only keys where waiting is solely for intake facts or a poll before drafting, with ordinary delivery back in this chat. Exclude every explicit hold, pause, cancellation, private preparation, change of priority, request for approval before sending, other destination or uncertainty. This cannot release an existing restriction.',
+    {deliveryCheck:uncertain.map(({key,objective})=>({key,objective})),turns:state.turns},signal);
+    for(const key of checked.intakeOnly)intakeOnly.add(key);
+  }
   const tasks=next.tasks.map((t):Task=>{
     const immediate=t.immediate&&grant(latest,latest,'working')?latest:null;
     const authority=t.authority&&grant(latest,latest,'release')?latest:null;
@@ -126,7 +138,7 @@ export async function intake(run:Run,library:LegalSkillLibrary,state:RecordOfWor
     // If a writer forgets a delivery restriction, keep the work private while
     // continuing intake. validateScope still rejects any unauthorized release.
     const old=state.scope?.tasks.find(o=>o.key===t.key);
-    const delivery=old?.delivery==='hold'&&!authority?'hold':t.delivery;
+    const delivery=old?.delivery==='hold'&&!authority?'hold':intakeOnly.has(t.key)?'here':t.delivery;
     return {...t,action,delivery,immediate,authority};
   });
   return validateScope({...next,tasks},state);

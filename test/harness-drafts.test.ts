@@ -105,3 +105,15 @@ test('deletion-only revisions round-trip without requiring invented new wording'
   const verified=await verifyHarnessDraftDocx(file.bytes,revised,previous,requiredChanges);
   assert.ok(!verified.paragraphs.some(p=>p.includes('offer storage')));
 });
+
+test('heading changes and confirmation of the last gap allow a reviewed revision',async()=>{
+  const {changedParagraphs}=await import('../src/harness/compose.ts');
+  const previous=compileHarnessDraft({...base,workingRequested:true,
+    openItems:[{section:'Services',question:'Is the description accurate?'}]});
+  const final=compileHarnessDraft({...base,version:3,previous});
+  assert.deepEqual(changedParagraphs(previous,final,true),[]);
+  assert.throws(()=>changedParagraphs(final,final,true),/Unchanged revision/);
+  const renamed=structuredClone(final);
+  renamed.blocks[1].text='Agreed services';
+  assert.deepEqual(changedParagraphs(final,renamed),[]);
+});
