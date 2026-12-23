@@ -11,7 +11,7 @@ export function revisionConfig(commit, read = (path) => execFileSync('git', ['sh
   assert.match(commit ?? '', /^[a-f0-9]{40}$/, 'Use a full checked revision.');
   // Read the deployment target, not the runner checkout: rollbacks need their own instructions.
   const prompt = read('config/cleo-instructions.md').trim();
-  const { tools, code_tools: codeTools = [] } = JSON.parse(read('config/cleo-skill-tools.json'));
+  const { tools, code_tools: codeTools = [], legal_harness: harness } = JSON.parse(read('config/cleo-skill-tools.json'));
   const server = read('src/server.ts');
   assert.ok(prompt && Array.isArray(tools) && tools.length, 'Missing revision configuration.');
   const names = new Set(), paths = new Set();
@@ -39,7 +39,12 @@ export function revisionConfig(commit, read = (path) => execFileSync('git', ['sh
     tools.push({ name, description, input_schema, timeout, code });
     names.add(name);
   }
-  return { prompt, tools };
+  if(harness){
+    const tool=harness.tool;
+    assert.ok(harness.instructions && tool?.name==='manage_legal_work' && tool.path==='/tools/manage_legal_work' &&
+      !names.has(tool.name) && tool.input_schema?.type==='object' && server.includes("'"+tool.path+"'"),'Invalid legal workflow.');
+  }
+  return { prompt, tools, ...(harness?{harness}:{}) };
 }
 function owned(tool) {
   return typeof tool.webhook_url === 'string' && tool.webhook_url.startsWith(`${target.origin}/tools/`);
@@ -96,6 +101,11 @@ export async function syncKeiki({ apiKey, commit, backend = commit, eventName, d
   assert.ok(health.ok, 'Backend is not healthy; Keiki settings unchanged.');
   const state = await health.json();
   assert.ok(state.ok === true && state.service === 'cleo-redlines' && state.revision === backend, 'Backend revision mismatch; Keiki settings unchanged.');
+  if(state.legalHarness===true){
+    assert.ok(desired.harness,'Missing matching legal workflow configuration.');
+    desired={prompt:desired.harness.instructions+'\n\n'+desired.prompt,tools:[...desired.tools,desired.harness.tool]};
+    inventory(before,live,desired);
+  }
   const realtime = desired.tools.some(t => t.name === 'render_voice_note');
   if (realtime) assert.equal(state.realtimeVoice, true, 'Realtime voice is not configured. Keiki unchanged.');
   let changed = 0;

@@ -55,5 +55,13 @@
   },
   "workspaces": [
     "web"
-  ]
+  ],
+  "overrides": {
+    "domutils": "4.1.2",
+    "tar": "8.1.12",
+    "gitlab-ai-provider": {
+      "zod": "$zod"
+    },
+    "ws": "$ws"
+  }
 }

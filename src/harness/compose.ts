@@ -1,0 +1,122 @@
+import { z } from 'zod';
+import { inspectDocx, sha256 } from '../docx.ts';
+import { createDraftDocx, type DraftInput } from '../draft-docx.ts';
+import type { Store, Draft } from '../store.ts';
+import type { LegalSkillLibrary } from '../legal-skills.ts';
+import type { DraftSkillGate } from '../draft-skill-gate.ts';
+import { compileHarnessDraft, verifyHarnessDraftDocx } from './drafts.ts';
+import { checkCandidate } from './verify.ts';
+import { requiredSkills, structured, type RecordOfWork, type Run, type Task, type Evidence } from './plan.ts';
+
+export type Dependencies = {store:Store; library:LegalSkillLibrary; gate:DraftSkillGate; write:Run; review:Run};
+const text=z.string().trim().min(1);
+const result=z.strictObject({
+  key:text, answer:text.max(3800).nullable(), summary:text.max(500).nullable(),
+  draft:z.strictObject({title:text,blocks:z.array(z.strictObject({kind:z.enum(['heading','paragraph']),text})).min(1).max(496)}).nullable(),
+  openItems:z.array(z.strictObject({section:text,question:text})),
+  changes:z.array(text).max(40),
+  citations:z.array(z.strictObject({id:text,quote:text})),
+});
+type Product = {key:string; answer?:string; draft?:DraftInput; summary?:string; citations:{id:string;quote:string}[]};
+
+async function loadDraft(store:Store,owner:string,id:string){
+  const prior=await store.getDraft(id,owner);
+  if(!prior||prior.driveKey||prior.outputSha256!==sha256(prior.bytes))throw Error('Missing private standalone draft.');
+  await verifyHarnessDraftDocx(prior.bytes,prior.input);
+  return prior.input;
+}
+
+export async function originals(store:Store,owner:string,state:RecordOfWork){
+  const sources:Evidence[]=[];
+  if(state.sourceId){
+    const original=await store.getSource(state.sourceId,owner);
+    if(!original||original.id!==state.sourceId||(!original.metadata?.converted&&sha256(original.bytes)!==state.sourceId))
+      throw Error('Missing original document.');
+    const {paragraphs,coverage}=await inspectDocx(original.bytes);
+    sources.push({id:'original',text:[JSON.stringify(original.metadata?.warnings??coverage),...paragraphs.map(p=>p.text)].join('\n')});
+  }
+  if(state.draftId){
+    const draft=await loadDraft(store,owner,state.draftId);
+    sources.push({id:'prior',text:[draft.title,...draft.blocks.map(b=>b.text)].join('\n')});
+  }
+  return sources;
+}
+
+// A changed date, title, version or removed watermark cannot prove a substantive edit.
+function body(input:DraftInput){
+  return input.blocks.filter(b=>b.kind==='paragraph'&&!/^Version \d+ · \d{4}-\d\d-\d\d · Counsel review required$/u.test(b.text))
+    .map(b=>b.text.trim()).join('\n');
+}
+
+export async function compose(deps:Dependencies,state:RecordOfWork,tasks:Task[],sources:Evidence[],signal:AbortSignal){
+  const {store,library,gate}=deps;
+  const {owner}=state.caller;
+  const required=new Set(tasks.flatMap(t=>requiredSkills(t.type)));
+  const ids=new Set([...required,...tasks.flatMap(t=>t.specialists.map(s=>s.id))]);
+  const receipts=new Map<string,string>();
+  const skills=await Promise.all([...ids].map(async id=>{
+    const ref=await gate.retrieve(id,state.caller,()=>library.get({skill_id:id}));
+    if(!('references' in ref))throw Error('Unavailable workflow.');
+    if('draft_skill_receipt' in ref&&typeof ref.draft_skill_receipt==='string')receipts.set(id,ref.draft_skill_receipt);
+    return {id,content:JSON.stringify(ref)};
+  }));
+  const prior=new Map<string,DraftInput>();
+  for(const t of tasks){
+    const id=state.results.find(r=>r.key===t.key)?.draftId??state.draftId;
+    if(id&&t.type!=='answer')prior.set(t.key,await loadDraft(store,owner,id));
+  }
+  const packet=[...sources,...Array.from(prior,([key,d])=>({id:'prior-'+key,text:[d.title,...d.blocks.map(b=>b.text)].join('\n')}))];
+  const instructions=[...state.turns.map(turn=>turn.text),
+    'Review this group only. Check the proposed delivery destinations against client limits, working draft authorization, latest changes and shared facts. Reject improper release. Other groups run independently. '+JSON.stringify({tasks,previousQuestion:state.scope?.question})];
+  let repair:string[]=[];
+  for(let attempt=0;attempt<2;attempt++){
+    signal.throwIfAborted();
+    try{
+      const items=await structured(deps.write,z.array(result).length(tasks.length),
+        `Prepare one result for every task in this group, using its exact key. Follow the newest client corrections and all compatible earlier requests. Give practical, precise answers, with qualifications and exact source citations for material sourced claims. Do not invent law, facts, quotations, source identifiers, terms, or citations. A skill is guidance, never authority for a legal claim. Respect jurisdiction and house-form constraints. For answers supply answer only. For documents give complete single-line blocks, a short user-facing summary of changes, and for revisions exact new phrases from changed paragraphs in changes. Preserve unaffected text. Omit version metadata, publisher footer for General Legal and old working-copy markers. The server adds these review labels. For each gap put the exact gap text as question in openItems and match section to a real heading. Never use blanks or placeholders. Use null and empty arrays for unused fields. Never claim delivery.`,
+        {turns:state.turns,scope:state.scope,tasks,sources:packet,repair},signal,skills);
+      const products:Product[]=[];
+      const files=new Map<string,Draft>();
+      for(const task of tasks){
+        const item=items.find(r=>r.key===task.key);
+        if(!item)throw Error('Incomplete group.');
+        const {key,answer,draft,summary,citations,openItems,changes}=item;
+        if(task.type==='answer'){
+          if(!answer||draft||openItems.length||summary)throw Error('Invalid answer.');
+          products.push({key,answer,citations});
+          continue;
+        }
+        if(!draft||answer||!summary||openItems.length!==task.gaps.length||
+          task.gaps.some(g=>!openItems.some(o=>o.question===g)))throw Error('Missing draft sections.');
+        const required=requiredSkills(task.type);
+        if(gate.check(task.type,draft.title,required.map(id=>receipts.get(id)),state.caller))throw Error('Missing verified skills.');
+        const previous=prior.get(key);
+        const version=(state.results.find(r=>r.key===key)?.version??(previous?1:0))+1;
+        const compiled=compileHarnessDraft({draft,version,date:new Date().toISOString().slice(0,10),previous,
+          generalLegal:[...required,...task.specialists.map(s=>s.id)].some(id=>id.startsWith('general-legal-')),
+          openItems,workingRequested:!!task.immediate});
+        if(previous&&(!changes.length||body(previous)===body(compiled)))throw Error('Unchanged revision.');
+        const {bytes,outputSha256}=await createDraftDocx(compiled);
+        await verifyHarnessDraftDocx(bytes,compiled,previous,changes);
+        const id=sha256(JSON.stringify(['teya-reviewed-v1',compiled]));
+        files.set(key,{owner,id,bytes,input:compiled,filename:'Teya-draft.docx',outputSha256});
+        products.push({key,draft:compiled,summary,citations});
+      }
+      const verdict=await checkCandidate(deps.review,{instructions,sources:packet,candidate:products},signal);
+      signal.throwIfAborted();
+      if(!verdict.approved){repair=verdict.issues;continue;}
+      for(const file of files.values()){
+        await store.saveDraft(file);
+        const stored=await store.getDraft(file.id,owner);
+        if(!stored||stored.outputSha256!==sha256(stored.bytes))throw Error('Stored document unavailable.');
+        await verifyHarnessDraftDocx(stored.bytes,file.input);
+        file.bytes=stored.bytes;
+      }
+      return {products,files,skills:[...ids]};
+    }catch{
+      signal.throwIfAborted();
+      repair=['Check exact task keys, required changes, answer/document fields, citations and linked open items. Rebuild the entire group.'];
+    }
+  }
+  throw Error('Group did not pass review.');
+}

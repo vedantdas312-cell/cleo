@@ -6,7 +6,7 @@ import type { Narration } from './speech/narration.ts';
 import { ReviewCards, routeVisual } from './review/cards.ts';
 import type { Review } from './review/index.ts';
 import { draftGaps, repairDraft, revisit } from './draft-readiness.ts';
-import { prepareDraftSave } from './review/draft-auto-save.ts';
+import { prepareDraftSave, privateDraftTurn } from './review/draft-auto-save.ts';
 import { validateDraft } from './draft-docx.ts';
 import { createHmac } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
@@ -32,7 +32,7 @@ async function readJson(request: IncomingMessage): Promise<{body: ToolRequest; r
   catch { throw new DocumentError('Send valid JSON.'); }
 }
 
-export function createApp(workflow: Workflow, skills = new LegalSkillLibrary(), review?: Review, identitySecret?:string, voice?: VoiceNotes, narration?: Narration, exampleDelivery?: ExampleDelivery) {
+export function createApp(workflow: Workflow, skills = new LegalSkillLibrary(), review?: Review, identitySecret?:string, voice?: VoiceNotes, narration?: Narration, exampleDelivery?: ExampleDelivery, harness?: import('./harness/service.ts').LegalHarness) {
   const identity=identitySecret&&workflow.config.keikiIdentity?{...workflow.config.keikiIdentity,secret:identitySecret}:undefined;
   // Keiki signs the body and timestamp, independent of the route. Consume a
   // signed delivery once across all tools on this process. Private decisions are
@@ -58,7 +58,7 @@ export function createApp(workflow: Workflow, skills = new LegalSkillLibrary(), 
     };
     try {
       const url = new URL(request.url ?? '/', workflow.config.publicUrl);
-      if (request.method === 'GET' && url.pathname === '/health') return json(200, { ok: true, service: 'cleo-redlines', revision: process.env.CLEO_BUILD_SHA ?? 'development', ...(review?.handoff ? {historyReadable:review.historyReadable} : {}), ...(voice && identity ? { realtimeVoice: true } : {}) });
+      if (request.method === 'GET' && url.pathname === '/health') return json(200, { ok: true, service: 'cleo-redlines', ...(harness ? {legalHarness:true} : {}), revision: process.env.CLEO_BUILD_SHA ?? 'development', ...(review?.handoff ? {historyReadable:review.historyReadable} : {}), ...(voice && identity ? { realtimeVoice: true } : {}) });
       if (identity&&request.method==='POST'&&['/keiki/identity','/meeting/identity'].includes(url.pathname)){
         const {raw}=await readJson(request);
         let verified;
@@ -106,7 +106,7 @@ export function createApp(workflow: Workflow, skills = new LegalSkillLibrary(), 
         const {body} = await readJson(request);
         return json(200,await workflow.desktopContext(url.pathname.slice('/desktop/'.length),body.input));
       }
-      if (request.method !== 'POST' || !reviewTools.has(url.pathname) && !['/tools/show_context_example', '/tools/render_voice_note', '/tools/remember_contract_context', '/tools/recall_contract_context', '/tools/read_contract', '/tools/read_contract_page', '/tools/redline_contract', '/tools/create_legal_draft', '/tools/list_review_skills', '/tools/get_review_skill'].includes(url.pathname)) return json(404, { error: 'Not found.' });
+      if (request.method !== 'POST' || !reviewTools.has(url.pathname) && !(harness&&url.pathname==='/tools/manage_legal_work') && !['/tools/show_context_example', '/tools/render_voice_note', '/tools/remember_contract_context', '/tools/recall_contract_context', '/tools/read_contract', '/tools/read_contract_page', '/tools/redline_contract', '/tools/create_legal_draft', '/tools/list_review_skills', '/tools/get_review_skill'].includes(url.pathname)) return json(404, { error: 'Not found.' });
       const supplied = request.headers['x-orchid-api-key'];
       const legacyAuthenticated = typeof supplied === 'string' && equalSecret(supplied, workflow.config.webhookKey);
       const voiceRequest = url.pathname === '/tools/render_voice_note';
@@ -135,6 +135,10 @@ export function createApp(workflow: Workflow, skills = new LegalSkillLibrary(), 
       if (!legacyAuthenticated && !signedCandidate) return exampleRoute?exampleDenied('authentication'):denied();
       if (!request.headers['content-type']?.startsWith('application/json')) return json(415, { error: 'Use application/json.' });
       const {body,raw} = await readJson(request);
+      const harnessRoute=url.pathname==='/tools/manage_legal_work';
+      if(harnessRoute!==((body.input as any)?.workflow==='legal-v1')||
+        (harnessRoute&&(!identity||request.headers['x-orchid-internal']==='true'||
+          legacyAuthenticated&&(request.headers['x-keiki-signature']!==undefined||request.headers['x-keiki-timestamp']!==undefined))))return denied();
       const exampleMarker=(body.input as any)?.example_version;
       // Keiki signs the body independently of the URL. Reserve a marker for
       // examples and reject it on every other tool before authentication or binding.
@@ -214,12 +218,17 @@ export function createApp(workflow: Workflow, skills = new LegalSkillLibrary(), 
         messageId: typeof source === 'object' && typeof source?.messageId === 'string' && source.messageId
           ? source.messageId : null,
       });
+      if(harnessRoute&&harness){
+        if(!privateDraftTurn(context))return denied();
+        return json(200,await harness.submit(draftCaller(),body.input,typeof source==='object'?source?.inboundText:undefined));
+      }
       if (url.pathname==='/tools/create_legal_draft') {
         const input=body.input as Record<string,unknown>;
         if(input?.destination==='matter'){
           if(!review||!identity||!input.matter_id)return json(200,revisit('Resolve the verified private Drive matter first.'));
           return json(200,await review.tool(workflow.owner(body),'review_draft',input,context));
         }
+        if(harness)return json(200,revisit('Use manage_legal_work for verified standalone drafting and revisions.'));
         if(input?.matter_id!==undefined||input?.draft_token!==undefined||input?.sources!==undefined
           ||(identity&&input?.destination!=='standalone'))
           return json(200,revisit('Use destination=matter for a Drive review or standalone only for a separate new document.'));

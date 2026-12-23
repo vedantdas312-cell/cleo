@@ -96,6 +96,13 @@ export class HarnessLedger {
   ): Promise<'applied' | 'duplicate' | 'stale'> {
     return transaction(this.pool, async db => {
       const keys = [owner, matter];
+      // A retry might omit the continuation ID or supply a different one.
+      // One authenticated message can advance at most one legal workflow.
+      if(job?.kind==='legal'){
+        await db.query('SELECT pg_advisory_xact_lock(hashtext($1))',[JSON.stringify([owner,eventId])]);
+        const recorded=await db.query('SELECT matter FROM teya_harness_events WHERE owner=$1 AND event_id=$2',[owner,eventId]);
+        if(recorded.rowCount)return recorded.rows[0].matter===matter?'duplicate':'stale';
+      }
       await db.query(`
         INSERT INTO teya_harness_matters (owner, matter) VALUES ($1, $2) ON CONFLICT DO NOTHING
       `, keys);
