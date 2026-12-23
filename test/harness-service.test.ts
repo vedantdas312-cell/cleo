@@ -69,6 +69,13 @@ async function fixture(t:TestContext){
 
 test('standalone policy uses scoped skills, sends a reviewed working file and resumes once after restart',{skip:!database},async t=>{
   const {options,observed,sent,done}=await fixture(t);
+  const seen:{key:string;sha256:string;paragraphs:string[]}[]=[];
+  options.review=async input=>{
+    const packet=JSON.parse(input.prompt);
+    if(packet.candidate)seen.push(...packet.verifiedWordFiles);
+    else assert.equal(packet.verifiedWordFiles,undefined);
+    return approve(input);
+  };
   const first=new LegalHarness(options);
   const reply=await first.submit(caller,body,request);
   assert.equal(reply.status,'clarify');
@@ -91,6 +98,12 @@ test('standalone policy uses scoped skills, sends a reviewed working file and re
   await done();
   await submit();
   assert.equal(sent.length,2);
+  assert.equal(seen.length,2);
+  for(const [index,file] of seen.entries()){
+    assert.equal(file.key,'policy');
+    assert.equal(file.sha256,(await inspectDocx(sent[index].bytes!)).sourceSha256);
+    assert.equal(file.paragraphs.join('\n'),await text(index));
+  }
   assert.match(await text(1),/Version 2.*\nTraining\nOur provider may not train/u);
   assert.doesNotMatch(await text(1),/WORKING DRAFT|Open item|General Legal/u);
   const saved=(await options.ledger.read('owner',work_id)).state as RecordOfWork;
@@ -600,4 +613,20 @@ test('working draft with omitted intake question uses the first recorded gap',{s
   assert.equal('question' in result&&result.question,gap);
   assert.equal(sent.length,1);
   assert.ok(sent[0].bytes);
+});
+
+test('working permission for one named document does not release a separate document on hold',()=>{
+  const text='Please make the working draft now. Just the privacy policy in this chat. Keep the terms on hold.';
+  const state={caller,turns:[{id:'a',text,createdAt:'2026-01-01'}],results:[]};
+  const terms:Task={...task,type:'terms_of_use',key:'terms',action:'pause',delivery:'hold',immediate:null};
+  const next={...initial,tasks:[{...task,immediate:text},terms]};
+  assert.doesNotThrow(()=>validateScope(next,state));
+  assert.throws(()=>validateScope({...next,tasks:[next.tasks[0]]},state));
+  assert.throws(()=>validateScope({...next,tasks:[next.tasks[0],{...terms,action:'prepare',immediate:text}]},state));
+  for(const other of ['Do not make the working draft now. Just the privacy policy. Keep the terms on hold.',
+    'Draft a privacy policy now. Keep it on hold.','Draft a privacy policy now. Keep the privacy policy on hold.',
+    'Draft the terms now and the privacy policy. Keep the terms on hold.']){
+    assert.throws(()=>validateScope({...next,tasks:[{...task,immediate:other},terms]},
+      {...state,turns:[{...state.turns[0],text:other}]}));
+  }
 });

@@ -69,6 +69,24 @@ function grant(text:string,quote:string|null,kind:'working'|'release'){
     &&!/(?:@|https?:|\b(?:to them|third party|email|drive|lawyer|counsel|instead)\b)/iu.test(text);
 }
 
+// A separate, explicit hold can apply to a different document in the
+// same request. Require both named documents and a recorded pause. Never
+// use this exception for releasing a held item or for ambiguous references.
+const namedDocuments:Record<string,RegExp>={
+  privacy_policy:/\bprivacy policy\b/iu,terms_of_use:/\bterms(?: of (?:use|service))?\b/iu,
+  nda:/\bnda\b/iu,msa:/\bmsa\b/iu,dpa:/\bdpa\b/iu,
+};
+function workingGrant(text:string,quote:string|null,type:string,tasks:{type:string;action:string}[]){
+  if(grant(text,quote,'working'))return true;
+  if(quote!==text.trim()||!namedDocuments[type]?.test(text))return false;
+  const match=/^(.+[.!])\s+keep (?:the )?([a-z ]{2,30}) on hold[.!]?$/iu.exec(text);
+  if(!match||!namedDocuments[type].test(match[1]))return false;
+  const held=tasks.filter(t=>namedDocuments[t.type]?.exec(match[2])?.[0]===match[2]);
+  if(held.length!==1||held[0].type===type||held[0].action!=='pause'||namedDocuments[held[0].type].test(match[1]))return false;
+  if(tasks.filter(t=>t.type===type).length!==1)return false;
+  return grant(match[1],match[1],'working');
+}
+
 export function validateScope(next:Scope, state:RecordOfWork) {
   const keys=new Set(next.tasks.map(t=>t.key));
   if(keys.size!==next.tasks.length || state.scope?.tasks.some(t=>!keys.has(t.key)))throw Error('Lost or duplicate task.');
@@ -90,7 +108,7 @@ export function validateScope(next:Scope, state:RecordOfWork) {
         !grant(latest,t.authority,'release'))throw Error('Release requires a completed held copy and current permission.');
     }else if(t.action!=='prepare')continue;
     requiredSkills(t.type);
-    if(t.gaps.length&&(t.type==='answer'||!grant(latest,t.immediate,'working')))
+    if(t.gaps.length&&(t.type==='answer'||!workingGrant(latest,t.immediate,t.type,next.tasks)))
       throw Error('Incomplete draft not requested.');
   }
   return next;
@@ -110,6 +128,7 @@ export async function intake(run:Run,library:LegalSkillLibrary,state:RecordOfWor
   // reproduce a long user message or the entire surrounding context verbatim.
   const latest=state.turns.at(-1)!.text.trim();
   const inputScope=scope.extend({tasks:z.array(task.extend({
+    action:state.results.some(r=>r.status==='accepted'&&!r.working)?task.shape.action:task.shape.action.exclude(['done']),
     immediate:z.boolean(),
     authority:z.boolean(),
   })).min(1).max(10)});
@@ -130,7 +149,7 @@ export async function intake(run:Run,library:LegalSkillLibrary,state:RecordOfWor
     for(const key of checked.intakeOnly)intakeOnly.add(key);
   }
   const tasks=next.tasks.map((t):Task=>{
-    const immediate=t.immediate&&grant(latest,latest,'working')?latest:null;
+    const immediate=t.immediate&&workingGrant(latest,latest,t.type,next.tasks)?latest:null;
     const authority=t.authority&&grant(latest,latest,'release')?latest:null;
     // A proposed incomplete draft without permission stays in intake. This
     // preserves the question instead of retrying the same unauthorized draft.

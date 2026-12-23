@@ -5,7 +5,7 @@ import { list, record, sentence } from '../investigation/structured.ts';
 type Source = { id: string; text: string };
 type Citation = { id: string; quote: string };
 type Item = { key: string; answer?: string; draft?: DraftInput; summary?: string; citations: Citation[] };
-type ReviewInput = { instructions: string[]; sources: Source[]; candidate: unknown };
+type ReviewInput = { verifiedWordFiles?:{key:string;sha256:string;paragraphs:string[]}[]; instructions: string[]; sources: Source[]; candidate: unknown };
 type ReviewRun = (input: { system: string; prompt: string; signal?: AbortSignal }) => Promise<string>;
 type Verdict = { approved: boolean; issues: string[] };
 
@@ -24,6 +24,7 @@ Read the complete source packet independently before seeing any proposed work. F
 Return {"covered":["source ID"],"expectations":["client requirement"],"findings":[{"observation":"source finding","citations":[{"id":"source ID","quote":"exact text"}]}],"openItems":["unresolved fact or decision"]}. Use empty arrays for fields with no entries.`;
 
 const compareSystem = `${boundaries}
+If verifiedWordFiles is supplied, the host has already parsed each generated DOCX. Review its complete extracted paragraphs as the Word deliverable. The binary and transport receipt are outside this pre-send review. Check for inaccurate delivery claims, incorrect content and unauthorized destinations. Require no claim that delivery has already happened.
 Check every candidate answer and draft against the full packet, the current client requests and your independent reading. Check for omitted deliverables or changes, unauthorized edits to unaffected wording or terms, stale instructions, and claims that misstate either the cited words or their meaning in context. Independently resolve apparent conflicts, cross-references, qualifications, related documents and governing versions. Check numbers, conditions, obligations, dates and parties. Do not let an accurate quotation establish a claim it does not support. Material source-based claims must have relevant exact citations, including supporting passages from related sources when necessary. Claims about law, legal effect, enforceability, jurisdiction, or existing obligations require applicable support in the packet. Distinguish an inferred or proposed term from an existing fact, agreed term, or statement of law. Verify client-stated operational facts directly against the instructions. The instructions are not source IDs. Do not demand source citations for those client statements, or for the server-provided preparation label and required notice. Prior drafts are not independent authority. A straightforward request that does not make source-dependent claims can be approved without citations. A Working draft may identify genuine material intake gaps as explicit open items or conditional language, with usable supported text for the rest of the draft. It may not silently fill gaps, label unresolved choices as agreed, or present unfinished work as ready to sign or send. Compare all of the actual proposed content, including titles and every draft block, and verify any summary accurately describes the changes. Issues should give concise repair directions without reproducing confidential text, credentials, or personal identifiers.
 Return {"approved":true,"issues":[]} only if all items pass. Otherwise return {"approved":false,"issues":["specific issue to repair"]}.`;
 
@@ -85,7 +86,7 @@ export async function checkCandidate(run: ReviewRun, input: ReviewInput, signal?
       return reject('The independent review could not verify coverage and citations for the source packet.');
     }
 
-    const second = await run({ system: compareSystem, prompt: JSON.stringify({ instructions, sources, reading, candidate }), signal });
+    const second = await run({ system: compareSystem, prompt: JSON.stringify({ instructions, sources, reading, candidate, verifiedWordFiles:input.verifiedWordFiles }), signal });
     signal?.throwIfAborted();
     const verdict: unknown = JSON.parse(second);
     if (!isRecord(verdict) || Object.keys(verdict).length !== 2 || typeof verdict.approved !== 'boolean') {
