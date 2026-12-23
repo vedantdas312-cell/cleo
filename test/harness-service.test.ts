@@ -161,3 +161,74 @@ test('private transport uses the exact verified destination and never retries am
   await assert.rejects(attempt(),/instruction/);
   assert.equal(posts,1);
 });
+
+test('numbered replies require the exact question, including through a restart',{skip:!database},async t=>{
+  const {options,done,sent}=await fixture(t);
+  const first=new LegalHarness(options);
+  const question=await first.submit(caller,body);
+  await done();
+  const work_id='work_id' in question&&question.work_id;
+  const reply_to='question_id' in question&&question.question_id;
+  options.history.latest=async()=>({direction:'inbound',id:'b',text:'2',createdAt:'2026-01-02T10:00:00Z'});
+  const restart=new LegalHarness(options);
+  assert.equal((await restart.submit({...caller,messageId:'b'},{...body,work_id})).status,'unverified');
+  assert.equal((await restart.submit({...caller,messageId:'b'},{...body,work_id,reply_to:'0'.repeat(64)})).status,'unverified');
+  await restart.submit({...caller,messageId:'b'},{...body,work_id,reply_to});
+  await done();
+  assert.equal(sent.length,2);
+  assert.equal((await options.ledger.read('owner',String(work_id))).revision,2);
+});
+
+test('related policy and terms are reviewed together, held terms stay private until explicit release',{skip:!database},async t=>{
+  const {options,done,sent}=await fixture(t);
+  const reviewed:string[][]=[];
+  const policy={...task,immediate:null,gaps:[]};
+  const terms={...policy,key:'terms',type:'terms_of_use',delivery:'hold'};
+  const service=new LegalHarness({...options,write:async input=>{
+    const data=JSON.parse(input.prompt);
+    if(data.catalog){
+      const tasks=data.turns.length===1?[policy,terms]:[{...policy,action:'done'},
+        {...terms,action:'release',delivery:'here',authority:'Send the terms now.'}];
+      return JSON.stringify({...initial,tasks,question:null});
+    }
+    const original=product(false);
+    return JSON.stringify([original,{...original,key:'terms',draft:{...original.draft,title:'Terms of Use'}}]);
+  },review:async input=>{
+    const items=JSON.parse(input.prompt).candidate;
+    if(items)reviewed.push(items.map((item:{key:string})=>item.key));
+    return approve(input);
+  }});
+  const first=await service.submit(caller,body);
+  await done();
+  const work_id=String('work_id' in first&&first.work_id);
+  const read=async()=>(await options.ledger.read('owner',work_id)).state as RecordOfWork;
+  const before=(await read()).results.find(r=>r.key==='terms')!;
+  assert.equal(before.status,'private');
+  assert.deepEqual(sent.map(s=>s.filename),['Teya-policy-v1.docx']);
+  options.history.latest=async()=>({id:'b',text:'Send the terms now.',direction:'inbound',createdAt:'2026-01-01T10:02:00Z'});
+  await service.submit({...caller,messageId:'b'},{...body,work_id});
+  await done();
+  assert.deepEqual(reviewed,[['policy','terms'],['terms']]);
+  assert.deepEqual(sent.map(s=>s.filename),['Teya-policy-v1.docx','Teya-terms-v1.docx']);
+  assert.equal((await read()).results.find(r=>r.key==='terms')!.outputHash,before.outputHash);
+});
+
+test('an unrelated verified result can leave while another writer is blocked',{skip:!database},async t=>{
+  const {options,done,sent}=await fixture(t);
+  const release=Promise.withResolvers<void>();
+  const first=Promise.withResolvers<void>();
+  const service=new LegalHarness({...options,waitMs:5,write:async input=>{
+    const data=JSON.parse(input.prompt);
+    if(data.catalog)return JSON.stringify({...initial,question:null,tasks:['slow','fast'].map(key=>({
+      ...task,key,group:key,type:'answer',gaps:[],immediate:null}))});
+    const key=data.tasks[0].key;
+    if(key==='slow')await release.promise;
+    return JSON.stringify([{key,answer:key,summary:null,draft:null,openItems:[],changes:[],citations:[]}]);
+  },send:async(owner,id,key,out)=>{await options.send(owner,id,key,out);first.resolve();}});
+  await service.submit(caller,body);
+  await first.promise;
+  assert.deepEqual(sent.map(s=>s.text),['fast']);
+  release.resolve();
+  await done();
+  assert.deepEqual(sent.map(s=>s.text),['fast','slow']);
+});

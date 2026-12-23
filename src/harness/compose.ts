@@ -66,6 +66,7 @@ export async function compose(deps:Dependencies,state:RecordOfWork,tasks:Task[],
     const id=state.results.find(r=>r.key===t.key)?.draftId??state.draftId;
     if(id&&t.type!=='answer')prior.set(t.key,await loadDraft(store,owner,id));
   }
+  const writing=tasks.filter(t=>t.action==='prepare');
   const packet=[...sources,...Array.from(prior,([key,d])=>({id:'prior-'+key,text:[d.title,...d.blocks.map(b=>b.text)].join('\n')}))];
   const instructions=[...state.turns.map(turn=>turn.inReplyTo?JSON.stringify({question:turn.inReplyTo,clientAnswer:turn.text}):turn.text),
     'Review this group only. Check the proposed delivery destinations against client limits, working draft authorization, latest changes and shared facts. Reject improper release. Other groups run independently. '+JSON.stringify({tasks,openQuestion:state.scope?.question})];
@@ -73,12 +74,27 @@ export async function compose(deps:Dependencies,state:RecordOfWork,tasks:Task[],
   for(let attempt=0;attempt<2;attempt++){
     signal.throwIfAborted();
     try{
-      const items=await structured(deps.write,z.array(result).length(tasks.length),
+      const items=writing.length?await structured(deps.write,z.array(result).length(writing.length),
         `Prepare one result for every task in this group, using its exact key. Follow the newest client corrections and all compatible earlier requests. Give practical, precise answers, with qualifications and exact source citations for material sourced claims. Do not invent law, facts, quotations, source identifiers, terms, or citations. A skill is guidance, never authority for a legal claim. Respect jurisdiction and house-form constraints. For answers supply answer only. For documents give complete single-line blocks, a short user-facing summary of changes, and for revisions exact new phrases from changed paragraphs in changes. Preserve unaffected text. Omit version metadata, publisher footer for General Legal and old working-copy markers. The server adds these review labels. For each gap put the exact gap text as question in openItems and match section to a real heading. Never use blanks or placeholders. Use null and empty arrays for unused fields. Never claim delivery.`,
-        {turns:state.turns,scope:state.scope,tasks,sources:packet,repair},signal,skills);
+        {turns:state.turns,scope:state.scope,tasks:writing,sources:packet,repair},signal,skills):[];
       const products:Product[]=[];
       const files=new Map<string,Draft>();
       for(const task of tasks){
+        if(task.action==='release'){
+          const held=state.results.find(r=>r.key===task.key);
+          if(!held||held.status!=='private')throw Error('No held result.');
+          if(held.draftId){
+            const file=await store.getDraft(held.draftId,owner);
+            const ids=requiredSkills(task.type);
+            if(!file||file.outputSha256!==held.outputHash||sha256(file.bytes)!==held.outputHash||
+              gate.check(task.type,file.input.title,ids.map(id=>receipts.get(id)),state.caller))throw Error('Stale held file.');
+            await verifyHarnessDraftDocx(file.bytes,file.input);
+            files.set(task.key,file);
+            products.push({key:task.key,draft:file.input,summary:held.summary,citations:held.citations??[]});
+          }else if(held.answer)products.push({key:task.key,answer:held.answer,citations:held.citations??[]});
+          else throw Error('Missing held result.');
+          continue;
+        }
         const item=items.find(r=>r.key===task.key);
         if(!item)throw Error('Incomplete group.');
         const {key,answer,draft,summary,citations,openItems,changes}=item;
@@ -107,6 +123,7 @@ export async function compose(deps:Dependencies,state:RecordOfWork,tasks:Task[],
       signal.throwIfAborted();
       if(!verdict.approved){repair=verdict.issues;continue;}
       for(const file of files.values()){
+        if(!writing.some(t=>files.get(t.key)===file))continue;
         await store.saveDraft(file);
         const stored=await store.getDraft(file.id,owner);
         if(!stored||stored.outputSha256!==sha256(stored.bytes))throw Error('Stored document unavailable.');

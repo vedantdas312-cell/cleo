@@ -19,7 +19,7 @@ function harness(options = {}) {
   const calls = [];
   const fetchImpl = async (url, init = {}) => {
     const path = new URL(url).pathname, method = init.method ?? 'GET'; calls.push({ path, method });
-    if (path === '/health') { assert.equal(init.headers?.Authorization, undefined); return Response.json({ ok: true, service: 'cleo-redlines', realtimeVoice: !options.noVoice, revision: options.staleHealth ? 'b'.repeat(40) : commit }); }
+    if (path === '/health') { assert.equal(init.headers?.Authorization, undefined); return Response.json({ ok: true, service: 'cleo-redlines', legalHarness:options.legalHarness, realtimeVoice: !options.noVoice, revision: options.staleHealth ? 'b'.repeat(40) : commit }); }
     assert.equal(init.headers.Authorization, 'Bearer synthetic-key');
     assert.equal(init.redirect, 'error');
     if (method === 'GET') return Response.json(path.endsWith('/config') ? config : { tools });
@@ -215,4 +215,23 @@ test('delegated upload follow-ups can recover an existing review without a link 
   assert.equal(tool('review_uploads').input_schema.properties.resume_blocked_reads.type,'boolean');
   assert.match(current.prompt,/resume_blocked_reads=true/);
   assert.match(current.prompt,/Never extract an ID from a link/);
+});
+
+test('only an opted-in matching backend enables the legal worker without replacing hosted Maru',async()=>{
+  const {readFileSync}=await import("node:fs");
+  const {harness:legal}=revisionConfig(commit,path=>readFileSync(path,'utf8'));
+  const config={...desired,harness:legal};
+  const off=harness();
+  await syncKeiki({...off.args,desired:config});
+  assert.equal(off.prompt,desired.prompt);
+  assert.equal(off.tools.length,1);
+  const on=harness({legalHarness:true});
+  await syncKeiki({...on.args,desired:config});
+  assert.ok(on.prompt.startsWith(legal.instructions));
+  assert.equal(on.tools[1].name,'manage_legal_work');
+  assert.equal(on.tools[1].webhook_url,target.origin+'/tools/manage_legal_work');
+  assert.deepEqual(on.features,{memory:true});
+  const missing=harness({legalHarness:true});
+  await assert.rejects(syncKeiki(missing.args),/Missing matching legal workflow/);
+  assert.equal(missing.calls.some(c=>c.method!=='GET'),false);
 });

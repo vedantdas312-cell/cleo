@@ -165,22 +165,42 @@ export class LegalHarness {
         state.questionStatus=offered?'offered':outcome==='sent'?'accepted':'unknown';
         await save();
       }
-      const active=tasks.filter(t=>t.action==='prepare');
+      const active=tasks.filter(t=>t.action==='prepare'||t.action==='release');
       const groups=Map.groupBy(active,t=>t.group);
+      const match=(key:string)=>state.results.find(r=>r.key===key&&r.revision===revision);
+      // Start up to two independent groups. Only the coordinator writes the
+      // checkpoint or dispatches a jointly verified group, in completion order.
+      const queue=groups.entries();
+      type Prepared={group:string;bundle?:Awaited<ReturnType<typeof compose>>};
+      const preparing=new Map<string,Promise<Prepared>>();
+      const schedule=()=>{
+        while(!signal.aborted&&preparing.size<2){
+          const next=queue.next();
+          if(next.done)return;
+          const [group,items]=next.value;
+          const work=items.every(t=>match(t.key))?Promise.resolve({group}):
+            compose(this.options,structuredClone(state),items,sources,signal)
+              .then(bundle=>({group,bundle}),()=>({group}));
+          preparing.set(group,work);
+        }
+      };
+      schedule();
       state.blocked=[];
-      for(const [group,items] of groups){
+      while(preparing.size){
+        const {group,bundle}=await Promise.race(preparing.values());
         signal.throwIfAborted();
-        const match=(key:string)=>state.results.find(r=>r.key===key&&r.revision===revision);
+        preparing.delete(group);
+        schedule();
+        const items=groups.get(group)!;
         if(!items.every(t=>match(t.key))){
-          const bundle=await compose(this.options,state,items,sources,signal).catch(()=>undefined);
           if(!bundle){state.blocked.push(group);continue;}
           for(const t of items){
             const product=bundle.products.find(p=>p.key===t.key)!;
             const file=bundle.files.get(t.key);
             const previous=state.results.find(r=>r.key===t.key);
-            const version=(previous?.version??(state.draftId?1:0))+1;
+            const version=t.action==='release'?previous!.version:(previous?.version??(state.draftId?1:0))+1;
             const entry:RecordOfWork['results'][number]={key:t.key,revision,version,draftId:file?.id,
-              answer:product.answer,summary:product.summary,outputHash:file?.outputSha256,
+              answer:product.answer,summary:product.summary,citations:product.citations,outputHash:file?.outputSha256,
               working:!!t.gaps.length,status:t.delivery==='hold'?'private':'ready',
               skills:[...new Set([...foundations,'lawve-matter-intake-scoping',...bundle.skills])]};
             state.results=[...state.results.filter(r=>r.key!==t.key),entry];
@@ -214,6 +234,7 @@ export class LegalHarness {
     }catch{
       if(!controller.signal.aborted)await ledger.retry(job,Math.min(job.attempt*5000,30000));
     }finally{
+      controller.abort();
       if(this.running.get(matter)?.controller===controller)this.running.delete(matter);
     }
   }

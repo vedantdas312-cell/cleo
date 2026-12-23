@@ -98,3 +98,21 @@ test('OpenCode cancellation terminates the provider request', async () => {
   await disconnected.promise;
   assert.equal(requests, 1);
 });
+
+test('OpenCode transmits the full privacy policy skill packet without trimming or extra calls',async()=>{
+  const {LegalSkillLibrary}=await import('../src/legal-skills.ts');
+  const library=new LegalSkillLibrary();
+  const skills=await Promise.all(['cleo-document-drafting','general-legal-privacy-policy-gdpr',
+    'general-legal-privacy-policy-us'].map(async id=>({id,content:JSON.stringify(await library.get({skill_id:id}))})));
+  const received:string[]=[];
+  await using gateway=await fakeGateway(async(request,response)=>{
+    const chunks:Buffer[]=[];
+    for await(const part of request)chunks.push(part);
+    received.push(JSON.parse(Buffer.concat(chunks).toString()).messages[0].content);
+    response.writeHead(200,{'Content-Type':'text/event-stream'});
+    response.end(delta({role:'assistant',content:'synthetic'})+delta({},'stop')+'data: [DONE]\n\n');
+  });
+  assert.equal(await gateway.runner({system:'Verify all references.',prompt:'Synthetic request.',skills}),'synthetic');
+  assert.equal(received.length,1);
+  for(const skill of skills)assert.ok(received[0].includes(skill.content));
+});
