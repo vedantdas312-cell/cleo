@@ -235,6 +235,26 @@ export class HarnessLedger {
     return rows.length?(rows[0].status==='sent'?'sent':'unknown'):undefined;
   }
 
+  // A later customer turn can supersede generation but cannot erase a
+  // provider operation. Only check a known operation with its original key.
+  async reconcilePrior(job:HarnessJob,revision:number,fileId:string,fingerprint:string,
+    check:(receipt:Record<string,unknown>)=>Promise<void>):Promise<'sent'|'unsent'|'unknown'>{
+    if(revision>=job.revision)throw Error('Expected an older operation.');
+    const keys=[job.owner,job.matter,revision,fileId];
+    const {rows:[row]}=await this.pool.query(`
+      SELECT status,fingerprint,receipt FROM teya_harness_deliveries
+      WHERE owner=$1 AND matter=$2 AND revision=$3 AND file_id=$4`,keys);
+    if(!row)return 'unsent';
+    if(row.status==='sent'||row.receipt?.fileAccepted)return 'sent';
+    if(row.receipt?.rejected)return 'unsent';
+    if(!fingerprint||row.fingerprint!==fingerprint||!row.receipt?.operationId||!row.receipt?.key)return 'unknown';
+    try{await check(row.receipt);}catch{return 'unknown';}
+    await this.pool.query(`UPDATE teya_harness_deliveries SET status='sent',receipt=$5
+      WHERE owner=$1 AND matter=$2 AND revision=$3 AND file_id=$4 AND status='unknown' AND fingerprint=$6`,
+      [...keys,row.receipt,fingerprint]);
+    return 'sent';
+  }
+
   async reserveDelivery(job: HarnessJob, fileId: string): Promise<'reserved' | 'duplicate' | 'stale'> {
     const reservation = await this.reserve(job, fileId);
     return reservation === 'unknown' ? 'duplicate' : reservation;

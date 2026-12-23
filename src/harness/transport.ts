@@ -3,22 +3,27 @@ import { sha256 } from '../docx.ts';
 
 export type Outgoing = {text:string; bytes?:Buffer; filename?:string};
 export type Send = ((owner:string, messageId:string, key:string, output:Outgoing, signal:AbortSignal,
-  receipt?:Record<string,unknown>)=>Promise<void>) & {credentialScope?:string};
+  receipt?:Record<string,unknown>, reconcile?:boolean)=>Promise<void>) & {credentialScope?:string};
 
 export function privateMessenger(history:Pick<History,'destination'|'messages'>,token:string,http=fetch):Send {
-  const send:Send=async (owner,messageId,key,output,signal,receipt={})=>{
+  const send:Send=async (owner,messageId,key,output,signal,receipt={},reconcile=false)=>{
     const target={conversationId:await history.destination(owner)};
     if(receipt.destination&&receipt.destination!==sha256(target.conversationId))throw Error('Destination changed.');
     receipt.destination=sha256(target.conversationId);
-    const messages=await history.messages(owner);
-    const anchor=messages.findLast(m=>m.direction==='inbound');
-    if(!anchor||anchor.id!==messageId||messages.some(m=>m.id!==messageId&&m.direction==='inbound'&&
-      Date.parse(m.createdAt)>=Date.parse(anchor.createdAt)))throw Error('New or ambiguous client instruction.');
+    if(!reconcile){
+      const messages=await history.messages(owner);
+      const anchor=messages.findLast(m=>m.direction==='inbound');
+      if(!anchor||anchor.id!==messageId||messages.some(m=>m.id!==messageId&&m.direction==='inbound'&&
+        Date.parse(m.createdAt)>=Date.parse(anchor.createdAt)))throw Error('New or ambiguous client instruction.');
+    }
     signal.throwIfAborted();
     if(receipt.retryAfter&&Number(receipt.retryAfter)>Date.now())throw Error('Operation in progress.');
     const captionOnly=receipt.fileAccepted===true;
     const component=captionOnly?key+'-caption':key;
     const id=sha256(JSON.stringify([owner,messageId,component]));
+    if(reconcile&&(!receipt.operationId||receipt.key!==id||captionOnly||!receipt.requestedAt||
+      Date.now()-Number(receipt.requestedAt)>600000))throw Error('Cannot safely replay a superseded request.');
+    receipt.requestedAt??=Date.now();
     receipt[captionOnly?'captionKey':'key']=id;
     const headers=new Headers({Authorization:'Bearer '+token,'Idempotency-Key':id});
     let body:FormData|string;
@@ -42,6 +47,7 @@ export function privateMessenger(history:Pick<History,'destination'|'messages'>,
     }
     if(result?.status==='rejected'||result?.code==='idempotency_conflict'){
       receipt.terminal=true;
+      receipt.rejected=result?.status==='rejected';
       throw Error('Delivery rejected.');
     }
     if(result?.conversationId!==target.conversationId||typeof result.operationId!=='string'||!result.operationId.trim())
@@ -52,6 +58,7 @@ export function privateMessenger(history:Pick<History,'destination'|'messages'>,
     if(response.status!==201||result.status!=='accepted')throw Error('Delivery unconfirmed.');
     if(file&&result.captionDelivered===false){
       receipt.fileAccepted=true;
+      if(reconcile)return;
       return send(owner,messageId,key,output,signal,receipt);
     }
     receipt.accepted=true;

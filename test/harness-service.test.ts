@@ -82,6 +82,7 @@ test('standalone policy uses scoped skills, sends a reviewed working file and re
   assert.match(await text(0),/Open item: Can your provider/);
   assert.doesNotMatch(await text(0),/General Legal/);
   first.stop();
+  await options.ledger.update('owner','e'.repeat(64),'other-message',0,{turns:[{id:'other-message'}]});
   options.history.latest=async()=>({id:'b',text:'2, no training.',direction:'inbound',createdAt:'2026-01-02T10:00:00Z'});
   const next=new LegalHarness(options);
   const submit=()=>next.submit({...caller,messageId:'b'},{...body,work_id});
@@ -132,6 +133,7 @@ test('a later cancellation arriving during review supersedes the pending output'
     JSON.stringify({...initial,tasks:[{...task,action:'cancel'}],question:null}):options.write(input)});
   const reply=await service.submit(caller,body);
   await started.promise;
+  await options.ledger.update('owner','e'.repeat(64),'other-message',0,{turns:[{id:'other-message'}]});
   options.history.latest=async()=>({id:'b',text:'Stop.',direction:'inbound',createdAt:'2026-01-01T10:01:00Z'});
   await service.submit({...caller,messageId:'b'},{...body,work_id:'work_id' in reply&&reply.work_id});
   await done();
@@ -206,6 +208,7 @@ test('related policy and terms are reviewed together, held terms stay private un
   const read=async()=>(await options.ledger.read('owner',work_id)).state as RecordOfWork;
   const before=(await read()).results.find(r=>r.key==='terms')!;
   assert.equal(before.status,'private');
+  await options.ledger.update('owner','e'.repeat(64),'other-message',0,{turns:[{id:'other-message'}]});
   assert.deepEqual(sent.map(s=>s.filename),['Teya-policy-v1.docx']);
   options.history.latest=async()=>({id:'b',text:'Send the terms now.',direction:'inbound',createdAt:'2026-01-01T10:02:00Z'});
   await service.submit({...caller,messageId:'b'},{...body,work_id});
@@ -324,3 +327,51 @@ test('restart resumes a reviewed checkpoint and recognizes an accepted receipt w
   assert.deepEqual(sent[0],sent[1]);
   assert.equal(observed.length,2);
 });
+
+for(const scenario of ['queued','lost','ready']){
+  test('a correction supersedes '+scenario+' work without discarding the new request',{skip:!database},async t=>{
+    const {options,pool,observed}=await fixture(t);
+    const calls:{key:string;bytes:Buffer}[]=[];
+    const send=privateMessenger({destination:async()=> 'verified',messages:async()=>[await options.history.latest()]},
+      'test-only',async(_url,init)=>{
+        const file=(init!.body as FormData).get('file') as Blob;
+        const key=(init!.headers as Headers).get('Idempotency-Key')!;
+        calls.push({key,bytes:Buffer.from(await file.arrayBuffer())});
+        if(scenario==='lost')throw Error('Network failed after write.');
+        const first=calls.length===1;
+        return Response.json({status:first?'queued':'accepted',conversationId:'verified',
+          operationId:key===calls[0].key?'op1':'op2'},{status:first?202:201});
+      });
+    const harness=new LegalHarness({...options,send});
+    const result=await harness.submit(caller,body);
+    const work_id=String('work_id' in result&&result.work_id);
+    for(let i=0;i<100&&await options.ledger.jobStatus('owner',work_id,1)!=='queued';i++)await wait(15);
+    assert.equal(calls.length,1);
+    if(scenario==='ready'){
+      await pool.query("DELETE FROM teya_harness_deliveries WHERE file_id='result-policy'");
+      await pool.query("UPDATE teya_harness_matters SET state=jsonb_set(state,'{results,0,status}',to_jsonb('ready'::text))");
+      calls.length=0;
+    }
+    options.history.latest=async()=>({id:'b',text:'Our provider may not train on client data.',direction:'inbound',createdAt:'2026-01-02T10:00:00Z'});
+    await harness.submit({...caller,messageId:'b'},{...body,work_id});
+    const after=(await options.ledger.read('owner',work_id)).state as RecordOfWork;
+    assert.equal(after.turns.length,2);
+    assert.equal(after.results[0].revision,2);
+    assert.equal(observed.length,4);
+    if(scenario==='queued'){
+      assert.equal(calls.length,3);
+      assert.deepEqual(calls[0],calls[1]);
+      assert.notEqual(calls[2].key,calls[1].key);
+      assert.equal(after.results[0].status,'accepted');
+      assert.match(after.results[0].summary!,/replaces version 1/);
+    }else if(scenario==='lost'){
+      assert.equal(calls.length,1);
+      assert.equal(after.unresolved?.length,1);
+      assert.equal(after.results[0].status,'ready');
+      assert.deepEqual(after.blocked,['privacy']);
+    }else{
+      assert.equal(calls.length,1);
+      assert.match((await inspectDocx(calls[0].bytes)).paragraphs[2].text,/Version 2/);
+    }
+  });
+}

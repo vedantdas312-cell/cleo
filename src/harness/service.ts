@@ -106,7 +106,6 @@ export class LegalHarness {
       if(current.revision&&(!work_id||Date.parse(prior.turns.at(-1)!.createdAt)>=Date.parse(latest.createdAt)))return stopped;
       const pending=prior.planned===current.revision?prior.scope?.question:null;
       const expected=current.revision?questionId(prior.turns.at(-1)!.id,pending):undefined;
-      if(current.revision&&cases.length>1&&!reply_to)return stopped;
       const selection=/^\s*(?:[0-9]+|yes|no|y|n|the (?:first|second|third) one)[.!?\s]*$/iu.test(latest.text);
       if(reply_to&&reply_to!==expected)return stopped;
       if(selection&&(!pending||!reply_to||!prior.questionStatus||prior.questionStatus==='unknown'||
@@ -160,6 +159,38 @@ export class LegalHarness {
         signal.throwIfAborted();
         if(!await ledger.save(job,state))throw Error('Superseded.');
       };
+      const fingerprint=(turnId:string,key:string,output:Parameters<Send>[3])=>send.credentialScope?
+        sha256(JSON.stringify([send.credentialScope,owner,turnId,key,output.filename,output.text,output.bytes&&sha256(output.bytes)])):undefined;
+      const artifact=async(entry:RecordOfWork['results'][number])=>{
+        const file=entry.draftId?await store.getDraft(entry.draftId,owner):undefined;
+        if(entry.draftId){
+          if(!file||file.driveKey||sha256(file.bytes)!==entry.outputHash)throw Error('Stored version changed.');
+          await verifyHarnessDraftDocx(file.bytes,file.input);
+        }
+        return {text:entry.answer??entry.summary!,
+          ...(file?{bytes:file.bytes,filename:'Teya-'+entry.key+'-v'+entry.version+'.docx'}:{})};
+      };
+      // Copy unresolved operations out of the active results before replacing
+      // any drafts. Corrections can be written even if a receipt is missing.
+      const prior=new Map([...(state.unresolved??[]),...state.results.filter(r=>r.revision<revision&&
+        (r.status==='ready'||r.status==='unknown'))].map(r=>[r.revision+':'+r.key,r]));
+      state.unresolved=[];
+      for(const entry of prior.values()){
+        const turnId=state.turns[entry.revision-1].id;
+        const key='result-'+entry.key;
+        const output=await artifact(entry);
+        const status=await ledger.reconcilePrior(job,entry.revision,key,fingerprint(turnId,key,output)??'',
+          receipt=>send(owner,turnId,key,output,AbortSignal.any([signal,AbortSignal.timeout(12000)]),receipt,true));
+        const active=state.results.find(r=>r.key===entry.key);
+        if(status==='unknown'){
+          state.unresolved.push(entry);
+          if(active?.revision===entry.revision)active.status='unknown';
+        }else if(active?.revision===entry.revision){
+          active.status=status==='sent'?'accepted':'private';
+        }else if(status==='sent'&&active?.status==='ready'&&active.summary){
+          active.summary='Version '+active.version+' replaces version '+entry.version+'. '+active.summary;
+        }
+      }
       const namespace=matterNamespace(owner,matter);
       const turn=state.turns.at(-1)!;
       const recall=memory?.recall(namespace,turn.text).catch(()=>undefined);
@@ -177,9 +208,8 @@ export class LegalHarness {
       const {question,tasks}=state.scope!;
       const dispatch=async(key:string,output:Parameters<Send>[3])=>{
         signal.throwIfAborted();
-        const fingerprint=send.credentialScope?sha256(JSON.stringify([send.credentialScope,owner,messageId,key,
-          output.filename,output.text,output.bytes&&sha256(output.bytes)])):undefined;
-        const result=await ledger.deliver(job,key,(s,receipt)=>send(owner,messageId,key,output,AbortSignal.any([signal,s]),receipt),fingerprint);
+        const result=await ledger.deliver(job,key,(s,receipt)=>send(owner,messageId,key,output,AbortSignal.any([signal,s]),receipt),
+          fingerprint(messageId,key,output));
         if(result==='stale')throw Error('Superseded.');
         return result==='sent'?'accepted' as const:'unknown' as const;
       };
@@ -237,6 +267,10 @@ export class LegalHarness {
           // Checkpoint the exact jointly reviewed set before attempting any send.
           await save();
         }
+        if(items.some(t=>state.unresolved?.some(r=>r.key===t.key))){
+          state.blocked.push(group);
+          continue;
+        }
         for(const t of items){
           const entry=match(t.key)!;
           if(entry.status!=='ready'&&entry.status!=='unknown')continue;
@@ -244,14 +278,9 @@ export class LegalHarness {
           const sent=await ledger.disposition(job,key);
           if(sent==='sent')entry.status='accepted';
           else{
-            const file=entry.draftId?await store.getDraft(entry.draftId,owner):undefined;
-            if(entry.draftId){
-              if(!file||file.driveKey||sha256(file.bytes)!==entry.outputHash)throw Error('Stored version changed.');
-              await verifyHarnessDraftDocx(file.bytes,file.input);
-            }
+            const output=await artifact(entry);
             if(state.sourceDigest!==sha256(JSON.stringify(await originals(store,owner,state))))throw Error('Source changed.');
-            entry.status=await dispatch(key,{text:entry.answer??entry.summary!,
-              ...(file?{bytes:file.bytes,filename:'Teya-'+t.key+'-v'+entry.version+'.docx'}:{})});
+            entry.status=await dispatch(key,output);
           }
           await save();
           if(entry.status==='unknown'){state.blocked.push(group);break;}
@@ -262,7 +291,7 @@ export class LegalHarness {
         const failed=tasks.some(t=>state.blocked?.includes(t.group)&&t.delivery==='here'&&!match(t.key));
         if(failed)await dispatch('verification-failed',{text:'I couldn’t verify part of this request, so I’ve held that work back. I can try again if you’d like.'});
       }
-      if(send.credentialScope&&job.attempt<5&&(state.questionStatus==='unknown'||
+      if(send.credentialScope&&job.attempt<5&&(state.unresolved.length||state.questionStatus==='unknown'||
         state.results.some(r=>r.revision===revision&&r.status==='unknown'))){
         await save();
         await ledger.retry(job,job.attempt*5000);
