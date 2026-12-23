@@ -425,7 +425,7 @@ test('a worker cannot invent immediate permission when the client asks to wait',
   assert.equal(sent.length,0);
 });
 
-test('a bound vote can be withdrawn or changed until an ordinary turn expires it',{skip:!database},async t=>{
+test('a bound vote can be withdrawn or changed even after an intervening turn',{skip:!database},async t=>{
   const {options,done,sent,pool}=await fixture(t);
   const service=new LegalHarness(options);
   const reply=await service.submit(caller,body);
@@ -449,5 +449,36 @@ test('a bound vote can be withdrawn or changed until an ordinary turn expires it
   assert.equal(await submit('4','[Poll option deselected: No]'),'unverified');
   assert.equal(await submit('5','[Poll option selected: No]'),'queued');
   assert.equal(await submit('6','Our provider only processes inputs.',''),'queued');
-  assert.equal(await submit('7','[Poll option selected: Yes]'),'unverified');
+  assert.equal(await submit('7','[Poll option selected: Yes]'),'queued');
+  assert.equal(await submit('8','[Poll option selected: Other]'),'unverified');
+});
+
+test('withdrawal cancels a draft already being written for the selected vote',{skip:!database},async t=>{
+  const {options,done,sent}=await fixture(t);
+  const service=new LegalHarness(options);
+  const reply=await service.submit(caller,body);
+  await done();
+  const work_id='work_id' in reply&&reply.work_id;
+  const reply_to='question_id' in reply&&reply.question_id;
+  const count=sent.length;
+  const original=options.write;
+  const started=Promise.withResolvers<AbortSignal>();
+  options.write=async input=>{
+    if(!JSON.parse(input.prompt).catalog){
+      const signal=input.signal!;started.resolve(signal);
+      await new Promise<void>(resolve=>signal.addEventListener('abort',()=>resolve(),{once:true}));
+      throw Error('Cancelled');
+    }
+    return original(input);
+  };
+  options.history.latest=async()=>({direction:'inbound',id:'b',text:'[Poll option selected: No]',createdAt:'2026-01-02T10:00:00Z'});
+  const voting=service.submit({...caller,messageId:'b'},{...body,work_id,reply_to});
+  const signal=await Promise.race([started.promise,wait(3000,undefined,{ref:false})]);
+  assert.ok(signal);
+  options.history.latest=async()=>({direction:'inbound',id:'c',text:'[Poll option deselected: No]',createdAt:'2026-01-02T10:00:01Z'});
+  assert.equal((await service.submit({...caller,messageId:'c'},{...body,work_id,reply_to})).status,'clarify');
+  await voting;
+  await done();
+  assert.ok(signal.aborted);
+  assert.equal(sent.length,count);
 });

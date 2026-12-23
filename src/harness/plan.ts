@@ -5,7 +5,7 @@ import type { OpenCodeInput } from './opencode.ts';
 
 export type Run = (input: OpenCodeInput) => Promise<string>;
 export type Evidence = {id:string; text:string};
-export type Turn = {id:string; text:string; createdAt:string; inReplyTo?:Scope['question']};
+export type Turn = {id:string; text:string; createdAt:string; inReplyTo?:Scope['question'];pollId?:string;selected?:string};
 export const foundations = ['teya-client-scope','urp-sp2-information-gap-analysis',
   'urp-ip4-information-sufficiency-calibration','urp-mc12-depth-calibration'];
 const line = z.string().trim().min(1).max(500).regex(/^[^\r\n]+$/u);
@@ -28,7 +28,6 @@ export const scope = z.strictObject({
 export type Scope = z.infer<typeof scope>;
 export type RecordOfWork = {
   turns:Turn[]; scope?:Scope; planned?:number; caller:DraftSkillCaller;
-  lastPoll?:{id:string;question:NonNullable<Scope['question']>;selected?:string};
   sourceId?:string; draftId?:string; sourceDigest?:string;
   results: {key:string; revision:number; version:number; draftId?:string; outputHash?:string; answer?:string; summary?:string; citations?:{id:string;quote:string}[];
     working:boolean; status:'private'|'ready'|'accepted'|'unknown'; skills:string[]}[];

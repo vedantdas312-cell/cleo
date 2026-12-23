@@ -87,6 +87,8 @@ export class LegalHarness {
       const pending=state.planned===snapshot.revision?state.scope?.question:null;
       return {status:await ledger.jobStatus(owner,matter,snapshot.revision),work_id:matter,
         question_id:questionId(state.turns.at(-1)!.id,pending),pending,questionStatus:state.questionStatus,
+        votes:[...new Map(state.turns.filter(t=>t.pollId).map(t=>[t.pollId,
+          {question_id:t.pollId,question:t.inReplyTo,selected:t.selected}])).values()].slice(-10),
         tasks:state.scope?.tasks.map(t=>{
           const item=state.results.find(r=>r.key===t.key);
           return {key:t.key,type:t.type,action:t.action,blocked:state.blocked?.includes(t.group),
@@ -107,10 +109,11 @@ export class LegalHarness {
       const pending=prior.planned===current.revision?prior.scope?.question:null;
       const expected=current.revision?questionId(prior.turns.at(-1)!.id,pending):undefined;
       const poll=/^\[Poll option (selected|deselected): (.+)\]$/u.exec(latest.text.trim());
-      // An immediate change can arrive while the first vote is still being
-      // processed, or after it closed the question. Any ordinary turn expires it.
-      const last=poll&&prior.lastPoll?.id===reply_to?prior.lastPoll:undefined;
-      const answered=last?.question??pending;
+      // A replacement may arrive during drafting or after other questions.
+      // Only a previously verified binding in this matter can reopen a vote.
+      const last=poll&&reply_to?prior.turns?.findLast(t=>t.pollId===reply_to):undefined;
+      const answered=last?.inReplyTo??pending;
+      if(last&&prior.scope?.tasks.some(t=>t.key===answered?.task&&['pause','cancel'].includes(t.action)))return stopped;
       if(reply_to&&reply_to!==expected&&!last)return stopped;
       if(poll&&(!answered?.choices.includes(poll[2])||source_id||draft_id))return stopped;
       const selection=!!poll||/^\s*(?:[0-9]+|yes|no|y|n|the (?:first|second|third) one)[.!?\s]*$/iu.test(latest.text);
@@ -119,8 +122,8 @@ export class LegalHarness {
       const withdrawn=poll?.[1]==='deselected';
       if(last&&(withdrawn?last.selected!==poll![2]:last.selected===poll![2]))return stopped;
       const state:RecordOfWork={...prior,caller,results:prior.results??[],turns:[...(prior.turns??[]),
-        {id:latest.id,text:latest.text,createdAt:latest.createdAt,inReplyTo:answered}],questionStatus:undefined,blocked:undefined,
-        lastPoll:poll?{id:reply_to!,question:answered!,selected:withdrawn?undefined:poll[2]}:undefined,
+        {id:latest.id,text:latest.text,createdAt:latest.createdAt,inReplyTo:answered,
+          pollId:poll?reply_to:undefined,selected:poll&&!withdrawn?poll[2]:undefined}],questionStatus:undefined,blocked:undefined,
         ...(source_id||draft_id?{sourceId:source_id,draftId:draft_id}:{})};
       if(withdrawn){
         // Never interpret removing a vote as a positive answer or delivery grant.
@@ -239,7 +242,7 @@ export class LegalHarness {
         else state.questionStatus=await dispatch('question',{text});
         await save();
       }
-      const active=state.lastPoll&&!state.lastPoll.selected?[]:tasks.filter(t=>t.action==='prepare'||t.action==='release');
+      const active=turn.pollId&&!turn.selected?[]:tasks.filter(t=>t.action==='prepare'||t.action==='release');
       const groups=Map.groupBy(active,t=>t.group);
       const match=(key:string)=>state.results.find(r=>r.key===key&&r.revision===revision);
       // Start up to two independent groups. Only the coordinator writes the
