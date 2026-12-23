@@ -2,12 +2,13 @@ import { z } from 'zod';
 import { verifyHarnessDraftDocx } from './drafts.ts';
 import { inspectDocx, sha256, type RedlinePlan } from '../docx.ts';
 import type { DraftSkillCaller } from '../draft-skill-gate.ts';
-import type { History } from '../handoff/history.ts';
+import { HistoryTurnError, type History } from '../handoff/history.ts';
 import { matterNamespace, type Supermemory } from '../supermemory.ts';
 import { HarnessLedger, type HarnessJob } from './ledger.ts';
 import { compose, draftVersion, originals, type Dependencies } from './compose.ts';
 import { checkCandidate } from './verify.ts';
 import { intake, foundations, type RecordOfWork, type Scope } from './plan.ts';
+import type { HarnessUnverifiedReason } from './reasons.ts';
 import type { Send } from './transport.ts';
 
 const id=z.string().regex(/^[a-f0-9]{64}$/);
@@ -59,32 +60,43 @@ export class LegalHarness {
     return verdict.approved&&(await history.latest(caller.owner)).id===turn.id;
   }
 
-  async submit(caller:DraftSkillCaller,input:unknown,stamped?:string){
+  async submit(caller:DraftSkillCaller,input:unknown,stamped?:string,report?:(reason:HarnessUnverifiedReason)=>void){
+    const reject=(reason:HarnessUnverifiedReason)=>{
+      try{report?.(reason);}catch{/* Diagnostics cannot change the result. */}
+      return stopped;
+    };
     const parsed=handoff.safeParse(input);
-    if(!caller.messageId||!parsed.success)return stopped;
+    if(!parsed.success)return reject('invalid_arguments');
+    if(!caller.messageId?.trim())return reject('missing_turn_id');
     const {work_id,source_id,draft_id,reply_to}=parsed.data;
     const {owner,messageId:providerId}=caller;
-    if((source_id&&draft_id)||(reply_to&&!work_id))return stopped;
+    if(providerId!==providerId.trim()||providerId.length>512)return reject('turn_id_mismatch');
+    if((source_id&&draft_id)||(reply_to&&!work_id)||(work_id&&parsed.data.new_work)||
+      (parsed.data.status_only&&(!work_id||source_id||draft_id||reply_to)))return reject('invalid_binding');
     const {ledger,history,store}=this.options;
-    const latest=await (history.latestForTool?history.latestForTool(owner,providerId,stamped):history.latest(owner)).catch(()=>undefined);
-    if(!latest||(!history.latestForTool&&latest.id!==providerId)||!latest.text?.trim()||latest.text.length>12000||
-      (stamped!==undefined&&stamped!==latest.text))return stopped;
+    let latest:Awaited<ReturnType<History['latest']>>;
+    try{
+      latest=await (history.latestForTool?history.latestForTool(owner,providerId,stamped):history.latest(owner));
+    }catch(error){
+      return reject(error instanceof HistoryTurnError?error.reason:'history_unavailable');
+    }
+    if(!history.latestForTool&&latest.id!==providerId)return reject('turn_id_mismatch');
+    if(typeof latest.text!=='string'||!latest.text.trim()||latest.text.length>12000)return reject('invalid_turn_text');
+    if(stamped!==undefined&&stamped!==latest.text)return reject('stamped_text_mismatch');
     const messageId=latest.id;
     caller={...caller,messageId};
-    if(source_id&&!await store.getSource(source_id,owner))return stopped;
-    if(draft_id&&!await store.getDraft(draft_id,owner))return stopped;
+    if(source_id&&!await store.getSource(source_id,owner))return reject('unknown_source');
+    if(draft_id&&!await store.getDraft(draft_id,owner))return reject('unknown_draft');
     const matter=work_id??sha256(JSON.stringify(['work',owner,messageId]));
     const questionId=(turn:string,question?:Scope['question'])=>sha256(JSON.stringify([owner,matter,turn,question?.task,question?.text,question?.choices]));
     const cases=await ledger.workForOwner(owner);
-    if(work_id&&parsed.data.new_work)return stopped;
     if(!work_id&&!parsed.data.new_work&&cases.some(c=>c.matter!==matter)){
       return {status:'resolve_work',matches:cases.slice(0,20).map(c=>({work_id:c.matter,types:c.types})),
         instruction:'No change made. Recover the exact prior work_id and check status. Ask which task when ambiguous. Only use new_work=true for a distinct new request.'};
     }
     if(parsed.data.status_only){
-      if(!work_id||source_id||draft_id||reply_to)return stopped;
       const snapshot=await ledger.read(owner,matter);
-      if(!snapshot.revision)return stopped;
+      if(!snapshot.revision)return reject('unknown_work');
       const state=snapshot.state as RecordOfWork;
       const pending=state.planned===snapshot.revision?state.scope?.question:null;
       return {status:await ledger.jobStatus(owner,matter,snapshot.revision),work_id:matter,
@@ -100,14 +112,14 @@ export class LegalHarness {
     const queued={status:'queued',work_id:matter,question_id:questionId(messageId),instruction:'Work is recorded. Keep work_id for follow-ups. No promises about completion or delivery. Never create or resend a file yourself.'};
     for(let attempt=0;attempt<3;attempt++){
       const current=await ledger.read(owner,matter);
-      if(work_id&&!current.revision)return stopped;
+      if(work_id&&!current.revision)return reject('unknown_work');
       const prior=current.state as RecordOfWork;
       const duplicate=prior.turns?.find(turn=>turn.id===messageId);
       if(duplicate){
-        if(duplicate.text!==latest.text||duplicate.createdAt!==latest.createdAt)return stopped;
+        if(duplicate.text!==latest.text||duplicate.createdAt!==latest.createdAt)return reject('conflicting_revision');
         return {...queued,status:'recorded',question_id:questionId(prior.turns.at(-1)!.id,prior.scope?.question)};
       }
-      if(current.revision&&(!work_id||Date.parse(prior.turns.at(-1)!.createdAt)>=Date.parse(latest.createdAt)))return stopped;
+      if(current.revision&&(!work_id||Date.parse(prior.turns.at(-1)!.createdAt)>=Date.parse(latest.createdAt)))return reject('conflicting_revision');
       const pending=prior.planned===current.revision?prior.scope?.question:null;
       const expected=current.revision?questionId(prior.turns.at(-1)!.id,pending):undefined;
       const poll=/^\[Poll option (selected|deselected): (.+)\]$/u.exec(latest.text.trim());
@@ -115,14 +127,14 @@ export class LegalHarness {
       // Only a previously verified binding in this matter can reopen a vote.
       const last=poll&&reply_to?prior.turns?.findLast(t=>t.pollId===reply_to):undefined;
       const answered=last?.inReplyTo??pending;
-      if(last&&prior.scope?.tasks.some(t=>t.key===answered?.task&&['pause','cancel'].includes(t.action)))return stopped;
-      if(reply_to&&reply_to!==expected&&!last)return stopped;
-      if(poll&&(!answered?.choices.includes(poll[2])||source_id||draft_id))return stopped;
+      if(last&&prior.scope?.tasks.some(t=>t.key===answered?.task&&['pause','cancel'].includes(t.action)))return reject('unconfirmed_reply');
+      if(reply_to&&reply_to!==expected&&!last)return reject('unconfirmed_reply');
+      if(poll&&(!answered?.choices.includes(poll[2])||source_id||draft_id))return reject('unconfirmed_reply');
       const selection=!!poll||/^\s*(?:[0-9]+|yes|no|y|n|the (?:first|second|third) one)[.!?\s]*$/iu.test(latest.text);
       if(selection&&(!answered||!reply_to||(!last&&(!prior.questionStatus||prior.questionStatus==='unknown'))||
-        (/^\d+$/.test(latest.text.trim())&&(!Number(latest.text)||Number(latest.text)>answered.choices.length))))return stopped;
+        (/^\d+$/.test(latest.text.trim())&&(!Number(latest.text)||Number(latest.text)>answered.choices.length))))return reject('unconfirmed_reply');
       const withdrawn=poll?.[1]==='deselected';
-      if(last&&(withdrawn?last.selected!==poll![2]:last.selected===poll![2]))return stopped;
+      if(last&&(withdrawn?last.selected!==poll![2]:last.selected===poll![2]))return reject('unconfirmed_reply');
       const state:RecordOfWork={...prior,caller,results:prior.results??[],turns:[...(prior.turns??[]),
         {id:latest.id,text:latest.text,createdAt:latest.createdAt,inReplyTo:answered,
           pollId:poll?reply_to:undefined,selected:poll&&!withdrawn?poll[2]:undefined}],questionStatus:undefined,blocked:undefined,
@@ -159,7 +171,7 @@ export class LegalHarness {
         void this.background(job,offer).finally(finish);
       });
     }
-    return stopped;
+    return reject('conflicting_revision');
   }
   private async background(job:HarnessJob,offer?:Offer){
     try{await this.execute(job,offer);}catch{console.warn('Legal queue unavailable.');}
