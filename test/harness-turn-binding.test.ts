@@ -77,6 +77,20 @@ test('does not partially authorize a joined stamp with instructions in more than
   await assert.rejects(history.latestForTool('verified',providerId,warning.text+'\n'+text),denial('stamped_text_mismatch'));
 });
 
+test('a joined correction requires a matching recorded prefix and adjacent, unique inbound rows',async()=>{
+  const first={...earlier,text:'Draft an NDA for three years.'};
+  const second={...turn,text:'Change the term to two years.'};
+  const joined=first.text+'\n'+second.text;
+  const history=setup([[second],[first]]);
+  assert.deepEqual(await history.latestForTool('verified',providerId,joined,first),second);
+  for(const wrong of [undefined,{...first,id:'wrong'},{...first,text:'Other'},{...first,createdAt:turn.createdAt}]){
+    await assert.rejects(history.latestForTool('verified',providerId,joined,wrong),denial('stamped_text_mismatch'));
+  }
+  const stop={...first,id:'1234565',text:'Stop.',createdAt:new Date(now-9000).toISOString()};
+  await assert.rejects(setup([[second,stop,first]]).latestForTool('verified',providerId,joined,first),denial('stamped_text_mismatch'));
+  await assert.rejects(history.latestForTool('verified',providerId,joined+'!',first),denial('stamped_text_mismatch'));
+});
+
 test('only a single authenticated worker result for this request can follow it before delivery',async()=>{
   const {workerNotices}=await import('../src/harness/worker-notice.ts');
   const {privateMessenger}=await import('../src/harness/transport.ts');

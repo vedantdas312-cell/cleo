@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { transaction } from '../intake/access.ts';
+import { SupersededBeforeSend } from './transport.ts';
 
 type State = Record<string, unknown>;
 type JobInput = { kind: string; payload: State };
@@ -228,11 +229,13 @@ export class HarnessLedger {
     });
   }
 
-  async disposition(job:HarnessJob,fileId:string):Promise<'sent'|'unknown'|undefined>{
-    const {rows}=await this.pool.query<{status:string}>(`
-      SELECT status FROM teya_harness_deliveries WHERE owner=$1 AND matter=$2 AND revision=$3 AND file_id=$4
+  async disposition(job:HarnessJob,fileId:string):Promise<'sent'|'unknown'|'withheld'|undefined>{
+    const {rows}=await this.pool.query<{status:string;withheld:boolean}>(`
+      SELECT status,receipt->'supersededBeforeSend' AS withheld FROM teya_harness_deliveries WHERE owner=$1 AND matter=$2 AND revision=$3 AND file_id=$4
     `,[job.owner,job.matter,job.revision,fileId]);
-    return rows.length?(rows[0].status==='sent'?'sent':'unknown'):undefined;
+    if(!rows.length)return;
+    if(rows[0].status==='sent')return 'sent';
+    return rows[0].withheld===true?'withheld':'unknown';
   }
 
   // A later customer turn can supersede generation but cannot erase a
@@ -246,7 +249,7 @@ export class HarnessLedger {
       WHERE owner=$1 AND matter=$2 AND revision=$3 AND file_id=$4`,keys);
     if(!row)return 'unsent';
     if(row.status==='sent'||row.receipt?.fileAccepted)return 'sent';
-    if(row.receipt?.rejected)return 'unsent';
+    if(row.receipt?.rejected||row.receipt?.supersededBeforeSend===true)return 'unsent';
     if(!fingerprint||row.fingerprint!==fingerprint||!row.receipt?.operationId||!row.receipt?.key)return 'unknown';
     try{await check(row.receipt);}catch{return 'unknown';}
     await this.pool.query(`UPDATE teya_harness_deliveries SET status='sent',receipt=$5
@@ -257,7 +260,7 @@ export class HarnessLedger {
 
   async reserveDelivery(job: HarnessJob, fileId: string): Promise<'reserved' | 'duplicate' | 'stale'> {
     const reservation = await this.reserve(job, fileId);
-    return reservation === 'unknown' ? 'duplicate' : reservation;
+    return reservation === 'unknown' || reservation === 'replay' ? 'duplicate' : reservation;
   }
 
   async settleDelivery(job: HarnessJob, fileId: string, outcome: Delivery): Promise<boolean> {
@@ -272,9 +275,9 @@ export class HarnessLedger {
     fileId: string,
     send: (signal: AbortSignal, receipt:Record<string,unknown>) => Promise<void>,
     fingerprint?:string,
-  ): Promise<Delivery | 'duplicate' | 'stale'> {
+  ): Promise<Delivery | 'duplicate' | 'stale' | 'withheld'> {
     const reservation = await this.reserve(job, fileId, fingerprint);
-    if (reservation !== 'reserved') return reservation;
+    if (reservation !== 'reserved' && reservation !== 'replay') return reservation;
 
     return transaction(this.pool, async db => {
       if (!await this.lockActiveJob(db, job)) return 'stale';
@@ -295,15 +298,22 @@ export class HarnessLedger {
           controller.signal.addEventListener('abort', () => reject(controller.signal.reason), { once: true });
         });
         await Promise.race([send(controller.signal,receipt), deadline]);
-      } catch {
+      } catch (error) {
         outcome = 'unknown';
+        // Only a fresh reservation can prove a send never started. A retry
+        // may follow a process crash after a network request left the host.
+        if(reservation==='reserved'&&error instanceof SupersededBeforeSend&&
+           !receipt.requestedAt&&!receipt.fileAccepted&&!receipt.operationId&&!receipt.key){
+          receipt.supersededBeforeSend=true;
+          receipt.terminal=true;
+        }
       } finally {
         clearTimeout(timer);
       }
       await db.query(`UPDATE teya_harness_deliveries SET receipt=$5
         WHERE owner=$1 AND matter=$2 AND revision=$3 AND file_id=$4`,[job.owner,job.matter,job.revision,fileId,receipt]);
       await this.settle(db, job, fileId, outcome);
-      return outcome;
+      return receipt.supersededBeforeSend===true?'withheld':outcome;
     });
   }
 
@@ -336,7 +346,7 @@ export class HarnessLedger {
     `, [job.owner, job.matter, job.revision]);
   }
 
-  private async reserve(job: HarnessJob, fileId: string, fingerprint?:string): Promise<'reserved' | 'duplicate' | 'stale' | 'unknown'> {
+  private async reserve(job: HarnessJob, fileId: string, fingerprint?:string): Promise<'reserved' | 'replay' | 'duplicate' | 'stale' | 'unknown'> {
     return transaction(this.pool, async db => {
       if (!await this.lockActiveJob(db, job)) return 'stale';
       const keys = [job.owner, job.matter, job.revision, fileId];
@@ -353,7 +363,7 @@ export class HarnessLedger {
           WHERE owner=$1 AND matter=$2 AND revision=$3 AND file_id=$4 AND lease_id<>$5
           AND fingerprint=$6 AND status='unknown' AND (receipt->>'terminal') IS DISTINCT FROM 'true'`,
           [...keys,job.leaseId,fingerprint]);
-        if(replay.rowCount)return 'reserved';
+        if(replay.rowCount)return 'replay';
       }
       const { rows } = await db.query<{ status: string }>(`
         SELECT status FROM teya_harness_deliveries

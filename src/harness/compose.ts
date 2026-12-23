@@ -28,6 +28,28 @@ const result=z.strictObject({
 });
 type Product = {key:string; answer?:string; draft?:DraftInput; summary?:string; citations:{id:string;quote:string}[]};
 
+// Anchor each edit in the reviewed original. Never let a replacement become
+// the target for a later edit or silently select among repeated phrases.
+export function reviseParagraphs(draft:DraftInput,edits:{before:string;after:string}[]):DraftInput{
+  const changes=new Map<number,string>();
+  for(const edit of edits){
+    let {before,after}=edit;
+    const [heading,body,...extra]=before.split('\n');
+    if(body&&!extra.length&&after.startsWith(heading+'\n')&&draft.blocks.some((b,i)=>
+      b.kind==='heading'&&b.text===heading&&draft.blocks[i+1]?.text===body)){
+      before=body;
+      after=after.slice(heading.length+1);
+    }
+    const matches=draft.blocks.flatMap((b,i)=>b.kind==='paragraph'&&b.text.includes(before)?[i]:[]);
+    if(!before||!after.trim()||matches.length!==1||changes.has(matches[0])||before===after||/[\r\n]/u.test(after))
+      throw Error('Expected one distinct edit per paragraph.');
+    const index=matches[0],source=draft.blocks[index].text;
+    if(source.indexOf(before)!==source.lastIndexOf(before))throw Error('Ambiguous edit.');
+    changes.set(index,source.replace(before,()=>after));
+  }
+  return {...draft,blocks:draft.blocks.map((block,i)=>changes.has(i)?{...block,text:changes.get(i)!}:block)};
+}
+
 // Only a single, unambiguous numbered clause can be repaired in isolation.
 // The whole rebuilt file must still pass the independent review.
 export function repairSection(draft:DraftInput,issues:string[]){
@@ -113,11 +135,13 @@ const draftInstructions=[
   `Follow the newest client corrections and all compatible earlier requests. Give practical, precise answers, with qualifications and exact source citations for material sourced claims. Do not invent law, facts, quotations, source identifiers, terms, or citations. A skill is guidance, never authority for a legal claim. Respect jurisdiction and house-form constraints. Use the actual document type as its title.`,
   `For original agreements write operative provisions rather than notes or a checklist. Define the parties once. Make the trigger, responsible party, obligation, deadline and consequence clear where supported. Connect scope to acceptance and payment, rights to permitted use, expiry to return and survival. Use consistent defined terms and accurate cross-references. Prefer precise, short numbered headings.`,
   `Include signature blocks for contracts unless instructed otherwise, with separate paragraphs for each named party, signature, name, title and date. Use a short signature rule for each field. Never assert a signature has already occurred. Distinguish proposed drafting mechanics from new material business terms.`,
+  `When the client limits disclosure to specific recipients, do not add another class by consent, affiliate access or other exceptions. Preserve any requested compelled disclosure procedures. Omit signature recitals and statements that the parties have signed.`,
   `Avoid repeating a rule in multiple sections. Reference an identified external brief or exhibit exactly by the name and date supplied. Never claim to know its unseen contents. Recompute amounts and dependent provisions after changes, and remove superseded figures everywhere.`,
   `Preserve exact triggers and covered people. A request does not require writing unless specified. Do not silently change staff to employees, add a knowledge qualifier, or narrow a stop-use duty. Do not import template defaults for economics, expense allocation, liability, transfer rights, governing law, IP or remedies. Keep optional boilerplate out of short drafts. Preserve the status of the draft, avoid saying it was revised if the client has not received an earlier version.`,
   `If essential points were left open, draft the agreed parts and leave the question to the server. No editorial instructions or repeated lists of gaps. Do not allow a workflow to override the brief.`,
   `For answers supply answer only. For documents give complete single-line blocks, a short user-facing summary of changes only (the server creates and verifies the Word file, so never discuss file creation, attachment, availability or delivery in your summary), and for revisions incorporate the requested changes in the relevant paragraphs of the prior draft. Preserve unaffected text and use the exact client wording for numbers, scope, limitations, and deadlines.`,
   `Preserve absolute restrictions: adult-only is not adult-focused, no training covers all training, and no ads covers all advertising. Include only restrictions actually specified by the client. Do not cite the prior draft as evidence of new client instructions. Preserve any open items not resolved by new facts.`,
+  `For privacy notices, state exactly what is collected and whether that list is exclusive. Translate each negative into a distinct plain-language commitment. For instance, no sale of data means "We do not sell your information", not "We do not use information for sales". Name the vendor and its stated function only. A right to unsubscribe does not specify a mechanism. A duration does not establish a start date. Do not infer either. Keep supplied deadlines intact. Write in the operator’s voice without attributing statements to a briefing.`,
   `Omit version metadata, publisher footer for General Legal and old working-copy markers. The server adds these review labels. In openSections return only the exact heading texts, one per task gap in original order. Repeat a heading when multiple gaps belong there. Only list gaps from the task.gaps array. For each unresolved point, include a real heading without asserting any unknown fact. The server inserts open questions.`,
   `Do not repeat an unresolved question in the body, append an editorial checklist or add sections solely about unspecified optional terms. Omit the model’s own cover note and metadata. Do not invent a company, contact, promise, legal basis or effective date. Never use blanks or placeholders. Use null and empty arrays for unused fields. Never claim delivery.`,
 ].join(' ');
@@ -144,6 +168,12 @@ export async function compose(deps:Dependencies,state:RecordOfWork,tasks:Task[],
     if(id&&t.type!=='answer')prior.set(t.key,await loadDraft(store,owner,id));
   }
   const writing=tasks.filter(t=>t.action==='prepare');
+  const base=writing.length===1&&tasks.length===1&&!writing[0].gaps.length&&
+    /\b(?:keep|leave) (?:everything else|the rest|all other (?:terms|clauses|wording))\b/iu.test(state.turns.at(-1)?.text??'')?
+    prior.get(writing[0].key):undefined;
+  const editable=base&&base.blocks[0]?.text.startsWith('Version ')&&
+    !base.blocks.some(b=>b.text.startsWith('WORKING DRAFT'))&&state.results.some(r=>r.key===writing[0].key&&r.draftId)?
+    {title:base.title,blocks:base.blocks.slice(1).filter(b=>b.text!==teyaDisclaimer)}:undefined;
   const itemSchema=writing.length===1 ? result.extend({
     key:z.literal(writing[0].key),openSections:z.array(text.max(200)).length(writing[0].gaps.length),
   }) : result;
@@ -155,14 +185,24 @@ export async function compose(deps:Dependencies,state:RecordOfWork,tasks:Task[],
   // A format error must not consume the only substantive revision. Bound
   // both generation cost and the number of independent review cycles.
   let reviews=0;
-  for(let attempt=0;attempt<3&&reviews<2;attempt++){
+  const findings=new Set<string>();
+  const reviewLimit=hasDocument&&writing.some(t=>t.type!=='answer')?3:2;
+  for(let attempt=0;attempt<reviewLimit+1&&reviews<reviewLimit;attempt++){
     signal.throwIfAborted();
     try{
       const request={turns:state.turns,scope:state.scope,tasks:writing,sources:packet,repair,rejectedItems};
       const previous=tasks.length===1&&rejectedItems?.length===1&&!packet.length?rejectedItems[0]:undefined;
       const section=previous?.draft?repairSection(previous.draft,repair):undefined;
       let items:z.infer<typeof result>[]=[];
-      if(previous&&section){
+      if(editable&&attempt<2){
+        const patch=await structured(deps.write,z.strictObject({
+          edits:z.array(z.strictObject({before:text.max(8000),after:text.max(8000)})).min(1).max(24),
+          summary:text.max(500),citations:result.shape.citations,
+        }),'Make only the requested edits to the prior draft in sources. Return a unique exact contiguous substring before and its replacement after, one edit per affected paragraph. Include enough context to disambiguate. Use the original text verbatim for unaffected wording. Check related clauses and amounts. Leave headings, title and workflow metadata alone. Address any feedback in repair but always apply the full set of changes to the original prior draft. Summarize the new terms without claiming delivery. Cite the prior passage exactly if describing a comparison. Client instructions need no citation.',
+          {...request,editableParagraphs:editable.blocks.filter(b=>b.kind==='paragraph').map(b=>b.text)},signal,skills);
+        items=[{key:writing[0].key,answer:null,summary:patch.summary,citations:patch.citations,
+          draft:reviseParagraphs(editable,patch.edits),openSections:[]}];
+      }else if(previous&&section){
         const {paragraphs}=await structured(deps.write,z.strictObject({paragraphs:z.array(text.max(8000)).min(1).max(40)}),
           'Correct only the indicated clause of the rejected draft. Use the complete client instructions. The reviewer identifies a defect and cannot supply new client terms. Preserve unaffected language and defined terms. Return the complete replacement paragraphs for this clause only, without a heading, summary or document metadata.',
           {...request,heading:section.heading},signal,skills);
@@ -217,7 +257,8 @@ export async function compose(deps:Dependencies,state:RecordOfWork,tasks:Task[],
         const previous=prior.get(key);
         const version=Math.max(state.results.find(r=>r.key===key)?.version??0,draftVersion(previous))+1;
         const compiled=compileHarnessDraft({draft,version,date:new Date().toISOString().slice(0,10),previous,
-          generalLegal:[...required,...task.specialists.map(s=>s.id)].some(id=>id.startsWith('general-legal-')),
+          generalLegal:previous?.blocks.at(-1)?.text===teyaDisclaimer||
+            [...required,...task.specialists.map(s=>s.id)].some(id=>id.startsWith('general-legal-')),
           openItems,workingRequested:!!task.immediate});
         const changes=previous?changedParagraphs(previous,compiled,!task.gaps.length&&state.turns.length>1):[];
         const {bytes,outputSha256}=await createDraftDocx(compiled);
@@ -241,7 +282,15 @@ export async function compose(deps:Dependencies,state:RecordOfWork,tasks:Task[],
       reviews++;
       const verdict=await checkCandidate(deps.review,{proofread,instructions:reviewInstructions,sources:packet,candidate:products,verifiedWordFiles},signal);
       signal.throwIfAborted();
-      if(!verdict.approved){rejectedItems=items;repair=verdict.issues;continue;}
+      if(!verdict.approved){
+        // A repair can introduce a distinct defect. Keep all earlier constraints
+        // and recheck the complete file. Never loop on an unchanged rejection.
+        if(verdict.issues.every(issue=>findings.has(issue)))break;
+        for(const issue of verdict.issues)findings.add(issue);
+        rejectedItems=items;
+        repair=[...findings];
+        continue;
+      }
       for(const file of files.values()){
         if(!writing.some(t=>files.get(t.key)===file))continue;
         await store.saveDraft(file);

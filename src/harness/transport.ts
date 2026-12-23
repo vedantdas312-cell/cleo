@@ -3,8 +3,9 @@ import type { History } from '../handoff/history.ts';
 import { sha256 } from '../docx.ts';
 
 export type Outgoing = {text:string; bytes?:Buffer; filename?:string};
+export class SupersededBeforeSend extends Error {}
 export type Send = ((owner:string, messageId:string, key:string, output:Outgoing, signal:AbortSignal,
-  receipt?:Record<string,unknown>, reconcile?:boolean)=>Promise<void>) & {credentialScope?:string; stampNotice?:ReturnType<typeof workerNotices>['stamp']};
+  receipt?:Record<string,unknown>, reconcile?:boolean)=>Promise<void>) & {credentialScope?:string; stampNotice?:ReturnType<typeof workerNotices>['stamp']; matchesNotice?:ReturnType<typeof workerNotices>['matches']};
 
 export function privateMessenger(history:Pick<History,'destination'|'messages'>,token:string,http=fetch,notices?:ReturnType<typeof workerNotices>):Send {
   const send:Send=async (owner,messageId,key,output,signal,receipt={},reconcile=false)=>{
@@ -18,7 +19,7 @@ export function privateMessenger(history:Pick<History,'destination'|'messages'>,
       const time=Date.parse(anchor.createdAt);
       const later=messages.filter(m=>m.direction==='inbound'&&m.id!==messageId&&Date.parse(m.createdAt)>=time);
       if(later.length&&!(later.length===1&&Date.parse(later[0].createdAt)>time&&
-        notices?.matches(owner,messageId,later[0].text)))throw Error('New or ambiguous client instruction.');
+        notices?.matches(owner,messageId,later[0].text)))throw new SupersededBeforeSend('New or ambiguous client instruction.');
     }
     signal.throwIfAborted();
     if(receipt.retryAfter&&Number(receipt.retryAfter)>Date.now())throw Error('Operation in progress.');
@@ -69,6 +70,9 @@ export function privateMessenger(history:Pick<History,'destination'|'messages'>,
   };
   // Keiki binds each idempotency key to the issuing credential.
   send.credentialScope=sha256(token);
-  if(notices)send.stampNotice=notices.stamp;
+  if(notices){
+    send.stampNotice=notices.stamp;
+    send.matchesNotice=notices.matches;
+  }
   return send;
 }

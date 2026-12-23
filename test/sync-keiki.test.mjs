@@ -263,3 +263,31 @@ test('live private intake removes contradictory standalone instructions and pres
   await syncKeiki({...historic.args,desired:original});
   assert.equal(historic.prompt,original.harness.instructions+'\n\n'+original.prompt);
 });
+
+test('synced legal handoff requires verified intake and bounded private recovery',async()=>{
+  const {readFileSync}=await import('node:fs');
+  const actual=revisionConfig(commit,path=>readFileSync(path,'utf8'));
+  const on=harness({legalHarness:true});
+  await syncKeiki({...on.args,desired:actual});
+  const tool=on.tools.find(t=>t.name==='manage_legal_work');
+  assert.ok(tool);
+  assert.match(on.prompt,/call manage_legal_work silently before any user-facing acknowledgment/i);
+  assert.match(on.prompt,/worker to call the tool immediately.*verbatim tool result privately/i);
+  assert.match(on.prompt,/validation error.*retry once privately/i);
+  assert.match(on.prompt,/could not confirm the request was recorded/i);
+  assert.match(on.prompt,/Do not ask the client to say proceed or offer a draft/i);
+  assert.match(on.prompt,/Ask only the specific question returned by the tool/i);
+  assert.match(on.prompt,/fast conversational path for greetings, thanks, basic definitions and simple questions/i);
+  assert.match(on.prompt,/status_only=true/);
+  assert.match(on.prompt,/reply_to/);
+  assert.match(tool.description,/Retry a validation error once privately/i);
+  const schema=tool.input_schema;
+  assert.deepEqual(schema.required,['workflow']);
+  assert.equal(schema.additionalProperties,false);
+  assert.deepEqual(schema.properties.workflow.enum,['legal-v1']);
+  for(const field of ['work_id','reply_to','source_id','draft_id'])
+    assert.equal(schema.properties[field].pattern,'^[a-f0-9]{64}$');
+  assert.equal(schema.properties.new_work.type,'boolean');
+  assert.equal(schema.properties.status_only.type,'boolean');
+  assert.equal(schema.properties.task,undefined);
+});

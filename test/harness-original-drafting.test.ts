@@ -2,11 +2,28 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DraftSkillGate,draftSkillRoute} from '../src/draft-skill-gate.ts';
 import {LegalSkillLibrary} from '../src/legal-skills.ts';
-import {repairSection,wordBlocks} from '../src/harness/compose.ts';
+import {repairSection,reviseParagraphs,wordBlocks} from '../src/harness/compose.ts';
 import {requiredSkills,validateScope,type Scope} from '../src/harness/plan.ts';
 import {createVerifiedHarnessDraft} from '../src/harness/drafts.ts';
 
 const caller={agent:'test',line:'line',auth:'signed' as const,owner:'user',messageId:'turn'};
+test('narrow edits preserve unaffected text and reject ambiguous or cascading edits',()=>{
+  const original={title:'Agreement',blocks:[
+    {kind:'heading' as const,text:'Survival'},
+    {kind:'paragraph' as const,text:'Three years per disclosure. Trade secrets while protected.'},
+    {kind:'paragraph' as const,text:'Three years from signing. No waiver. No waiver.'},
+  ]};
+  const result=reviseParagraphs(original,[{before:'Three years per disclosure',after:'Two years per disclosure'}]);
+  assert.equal(result.blocks[1].text,'Two years per disclosure. Trade secrets while protected.');
+  assert.deepEqual(result.blocks[2],original.blocks[2]);
+  assert.deepEqual(reviseParagraphs(original,[{before:'Survival\n'+original.blocks[1].text,after:'Survival\n'+result.blocks[1].text}]),result);
+  assert.throws(()=>reviseParagraphs(original,[{before:'Survival\n'+original.blocks[1].text,after:'Payment\nNew language'}]));
+  for(const before of ['Three years','Survival','No waiver','missing','']){
+    assert.throws(()=>reviseParagraphs(original,[{before,after:'New'}]));
+  }
+  assert.throws(()=>reviseParagraphs(original,[{before:'per disclosure',after:'from delivery'},{before:'from delivery',after:'later'}]));
+  assert.equal(reviseParagraphs(original,[{before:'per disclosure',after:'at $100'}]).blocks[1].text,'Three years at $100. Trade secrets while protected.');
+});
 test('additional agreements require real turn-bound references and the reviewed harness',async()=>{
   const library=new LegalSkillLibrary();
   const gate=new DraftSkillGate('test-only');
