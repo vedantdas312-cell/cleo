@@ -4,20 +4,21 @@ import test from 'node:test';
 
 const workflow = await readFile(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8');
 const dockerfile = await readFile(new URL('../Dockerfile', import.meta.url), 'utf8');
+const container = workflow.match(/  container:\n([\s\S]*?)(?=\n  delivery:)/)?.[1];
 
 test('container validation runs in parallel and gates checked source delivery', () => {
-  const container = workflow.match(/  container:\n([\s\S]*?)(?=\n  delivery:)/)?.[1];
   assert.ok(container, 'container job must exist');
   assert.doesNotMatch(container, /^    needs:/m, 'container job must not wait on quality');
   assert.match(workflow, /  delivery:[\s\S]*?needs: \[quality, container\]/);
 });
 
 test('container build loads the exact smoke-test image and caches layers', () => {
-  assert.match(workflow, /docker\/build-push-action@[a-f0-9]{40}/);
-  assert.match(workflow, /load: true/);
-  assert.match(workflow, /cache-from: type=gha,scope=cleo-container-v1/);
-  assert.match(workflow, /github\.event_name != 'pull_request'/, 'PR builds must not write shared cache');
-  assert.match(workflow, /node scripts\/ci-container-smoke\.mjs cleo-ci:test/);
+  assert.match(container, /docker\/build-push-action@[a-f0-9]{40}/);
+  assert.match(container, /load: true/);
+  assert.match(container, /^    runs-on: jog$/m);
+  assert.match(container, /docker\/setup-buildx-action@[a-f0-9]{40}[^\n]*\n      - /, 'use the default builder for Jog layer caching');
+  assert.doesNotMatch(container, /cache-(?:from|to):|--cache-(?:from|to)\b/, 'PR builds must not import or export a separate shared cache');
+  assert.match(container, /node scripts\/ci-container-smoke\.mjs cleo-ci:test/);
 });
 
 test('revision metadata follows expensive layers without replacing runtime health setup', () => {
