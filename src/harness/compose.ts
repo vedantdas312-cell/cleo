@@ -60,10 +60,11 @@ export function changedParagraphs(previous:DraftInput,current:DraftInput){
       b.text!==teyaDisclaimer&&!b.text.startsWith('Open item: ')&&
       !/^Version \d+ · \d{4}-\d\d-\d\d · Counsel review required$/u.test(b.text)).map(b=>b.text.trim());
   };
-  const old=new Set(paragraphs(previous));
-  const added=paragraphs(current).filter(text=>!old.has(text));
-  if(!added.length)throw Error('Unchanged revision.');
-  return added;
+  const before=paragraphs(previous),after=paragraphs(current);
+  if(JSON.stringify(before)===JSON.stringify(after))throw Error('Unchanged revision.');
+  // A deletion or shortening may contain no new strings. The full DOCX must
+  // still match the revised body exactly and pass independent review.
+  return after.filter(text=>!previous.blocks.some(b=>b.text.includes(text)));
 }
 
 export async function compose(deps:Dependencies,state:RecordOfWork,tasks:Task[],sources:Evidence[],signal:AbortSignal){

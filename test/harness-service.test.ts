@@ -482,3 +482,25 @@ test('withdrawal cancels a draft already being written for the selected vote',{s
   assert.ok(signal.aborted);
   assert.equal(sent.length,count);
 });
+
+test('a vote continues intake without silently reversing a private delivery hold',{skip:!database},async t=>{
+  const {options,done,sent,pool}=await fixture(t);
+  const original=options.write;
+  options.write=async input=>{
+    const data=JSON.parse(input.prompt);
+    if(data.catalog&&data.turns.length===1)return JSON.stringify({...initial,
+      tasks:[{...modelTask,action:'wait',immediate:false,delivery:'hold'}]});
+    return original(input);
+  };
+  const service=new LegalHarness(options);
+  const reply=await service.submit(caller,body);
+  await done();
+  const work_id='work_id' in reply&&reply.work_id;
+  const reply_to='question_id' in reply&&reply.question_id;
+  options.history.latest=async()=>({direction:'inbound',id:'b',text:'[Poll option selected: No]',createdAt:'2026-01-02T10:00:00Z'});
+  await service.submit({...caller,messageId:'b'},{...body,work_id,reply_to});
+  await done();
+  const {rows:[{state}]}=await pool.query('SELECT state FROM teya_harness_matters');
+  assert.equal(state.results[0].status,'private');
+  assert.equal(sent.length,0);
+});

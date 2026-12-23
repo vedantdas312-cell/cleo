@@ -93,3 +93,15 @@ test('revision evidence comes from changed paragraphs rather than labels or open
   relabelled.blocks.push({kind:'paragraph',text:added});
   assert.deepEqual(changedParagraphs(previous,relabelled),[added]);
 });
+
+test('deletion-only revisions round-trip without requiring invented new wording',async()=>{
+  const {changedParagraphs}=await import('../src/harness/compose.ts');
+  const previous=compileHarnessDraft({...base,draft:{...base.draft,blocks:[...base.draft.blocks,
+    {kind:'paragraph',text:'Provider will also offer storage.'}]}});
+  const revised=compileHarnessDraft({...base,version:3,previous});
+  const requiredChanges=changedParagraphs(previous,revised);
+  assert.deepEqual(requiredChanges,[]);
+  const file=await createVerifiedHarnessDraft({...base,version:3,previous,requiredChanges});
+  const verified=await verifyHarnessDraftDocx(file.bytes,revised,previous,requiredChanges);
+  assert.ok(!verified.paragraphs.some(p=>p.includes('offer storage')));
+});
