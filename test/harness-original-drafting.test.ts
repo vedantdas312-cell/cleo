@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DraftSkillGate,draftSkillRoute} from '../src/draft-skill-gate.ts';
 import {LegalSkillLibrary} from '../src/legal-skills.ts';
-import {wordBlocks} from '../src/harness/compose.ts';
+import {repairSection,wordBlocks} from '../src/harness/compose.ts';
 import {requiredSkills,validateScope,type Scope} from '../src/harness/plan.ts';
 import {createVerifiedHarnessDraft} from '../src/harness/drafts.ts';
 
@@ -59,4 +59,58 @@ test('line-separated signature fields survive Word verification without bypassin
   assert.deepEqual(result.verification.paragraphs.slice(-3),['Rill Inc.','By: ______','Title: ______']);
   await assert.rejects(compile('Rill Inc.\n[TBD]\nTitle: ______'));
   await assert.rejects(compile('Rill Inc.\nDeliver within [x] days.'));
+});
+
+test('a narrow review repair cannot change a different clause, the heading or the signatures',()=>{
+  const heading=(text:string)=>({kind:'heading' as const,text});
+  const paragraph=(text:string)=>({kind:'paragraph' as const,text});
+  const draft={title:'Agreement',blocks:[
+    heading('3. Logo'),paragraph('Remove the logo from all media within seven days.'),
+    heading('5. Data'),paragraph('Some data.'),paragraph('A second paragraph.'),
+    heading('Signatures'),paragraph('Signature: ____'),
+  ]};
+  const reason='Section 5 narrows the agreed restriction.';
+  const edit=repairSection(draft,[reason]);
+  assert.ok(edit);
+  assert.equal(edit.heading,'5. Data');
+  assert.deepEqual(edit.replace(['All data.']).blocks,[
+    ...draft.blocks.slice(0,3),paragraph('All data.'),...draft.blocks.slice(5),
+  ]);
+  assert.equal(draft.blocks[3].text,'Some data.');
+  assert.deepEqual(edit.replace(['5. Data','All data.']),edit.replace(['All data.']));
+  assert.throws(()=>edit.replace(['5. Data']));
+  assert.equal(repairSection({...draft,blocks:[...draft.blocks,heading('5. Again')]},[reason]),undefined);
+  for(const issues of [[reason,reason],['Section 5 and Section 3 overlap.'],['Section 5.2 is unclear.'],
+    ['Section 5 requires a different summary.'],['Fix the agreement.'],['Section 10 has a gap.']]){
+    assert.equal(repairSection(draft,issues),undefined);
+  }
+});
+
+test('intake checks a repeated date against the actual signed turn and leaves unverified or deferred points open',async()=>{
+  const {intake}=await import('../src/harness/plan.ts');
+  const library=new LegalSkillLibrary();
+  const confirmed='The trial begins May 12, 2027.';
+  const date='Is May 12, 2027 the start date?';
+  const deferred='Supplier retention is unknown.';
+  const pending='Who handles delivery?';
+  async function check(message:string,gaps:string[],answer:object){
+    const task={key:'trial',group:'g',type:'commercial_agreement',action:'prepare',delivery:'here',authority:false,
+      immediate:true,objective:'Draft trial agreement',decision:'Working copy',gaps,specialists:[]};
+    return intake(async input=>{
+      const data=JSON.parse(input.prompt);
+      if(data.gapCheck)return JSON.stringify({answers:[answer]});
+      return JSON.stringify({goal:'Agreement',depth:'brief',facts:[],tasks:[task],
+        question:{task:'trial',text:gaps[0],choices:[]}});
+    },library,{caller,turns:[{id:'turn',createdAt:'2026-01-01',text:'Write a working draft now. '+message}],results:[]},
+    [],undefined,new AbortController().signal);
+  }
+  const exact=await check(confirmed,[date],{index:0,status:'confirmed',quote:confirmed});
+  assert.equal(exact.question,null);
+  assert.deepEqual(exact.tasks[0].gaps,[]);
+  for(const quote of ['The trial starts May 12, 2027.','The trial begins','May 12']){
+    assert.deepEqual((await check(confirmed,[date],{index:0,status:'confirmed',quote})).tasks[0].gaps,[date]);
+  }
+  const unknown=await check(deferred,['Does the supplier retain inputs?',pending],{index:0,status:'deferred',quote:deferred});
+  assert.equal(unknown.question?.text,pending);
+  assert.equal(unknown.tasks[0].gaps.length,2);
 });

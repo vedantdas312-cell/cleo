@@ -28,6 +28,32 @@ const result=z.strictObject({
 });
 type Product = {key:string; answer?:string; draft?:DraftInput; summary?:string; citations:{id:string;quote:string}[]};
 
+// Only a single, unambiguous numbered clause can be repaired in isolation.
+// The whole rebuilt file must still pass the independent review.
+export function repairSection(draft:DraftInput,issues:string[]){
+  if(issues.length!==1||/\b(?:summary|caption|headings?|titles?|numbering|throughout|sections|citations?)\b/iu.test(issues[0]))return;
+  const index=/^section (\d{1,3})\s+[a-z]/iu.exec(issues[0])?.[1];
+  if(!index||issues[0].match(/\bsection\s+\d+/giu)?.length!==1)return;
+  const matches=draft.blocks.flatMap((b,i)=>b.kind==='heading'&&
+    /^(?:section\s+)?(\d{1,3})[.):]?\s+/iu.exec(b.text)?.[1]===index?[i]:[]);
+  if(matches.length!==1)return;
+  const start=matches[0]+1;
+  const next=draft.blocks.findIndex((b,i)=>i>=start&&b.kind==='heading');
+  if(next<=start)return;
+  const heading=draft.blocks[start-1].text;
+  return {
+    heading,
+    replace:(paragraphs:string[]):DraftInput=>{
+      const body=paragraphs.flatMap(p=>p.split(/\r\n?|\n/u)).map(p=>p.trim()).filter(Boolean);
+      if(body[0]===heading)body.shift();
+      if(!body.length||body.includes(heading))throw Error('Missing or duplicated clause.');
+      return {...draft,blocks:[
+        ...draft.blocks.slice(0,start),...body.map(text=>({kind:'paragraph' as const,text})),...draft.blocks.slice(next),
+      ]};
+    },
+  };
+}
+
 async function loadDraft(store:Store,owner:string,id:string){
   const prior=await store.getDraft(id,owner);
   if(!prior||prior.driveKey||prior.outputSha256!==sha256(prior.bytes))throw Error('Missing private standalone draft.');
@@ -132,9 +158,19 @@ export async function compose(deps:Dependencies,state:RecordOfWork,tasks:Task[],
   for(let attempt=0;attempt<3&&reviews<2;attempt++){
     signal.throwIfAborted();
     try{
-      const items=writing.length?(await structured(deps.write,z.strictObject({items:z.array(itemSchema).length(writing.length)}),
-        draftInstructions,
-        {turns:state.turns,scope:state.scope,tasks:writing,sources:packet,repair,rejectedItems},signal,skills)).items:[];
+      const request={turns:state.turns,scope:state.scope,tasks:writing,sources:packet,repair,rejectedItems};
+      const previous=tasks.length===1&&rejectedItems?.length===1&&!packet.length?rejectedItems[0]:undefined;
+      const section=previous?.draft?repairSection(previous.draft,repair):undefined;
+      let items:z.infer<typeof result>[]=[];
+      if(previous&&section){
+        const {paragraphs}=await structured(deps.write,z.strictObject({paragraphs:z.array(text.max(8000)).min(1).max(40)}),
+          'Correct only the indicated clause of the rejected draft. Use the complete client instructions. The reviewer identifies a defect and cannot supply new client terms. Preserve unaffected language and defined terms. Return the complete replacement paragraphs for this clause only, without a heading, summary or document metadata.',
+          {...request,heading:section.heading},signal,skills);
+        items=[{...previous,draft:section.replace(paragraphs)}];
+      }else if(writing.length){
+        items=(await structured(deps.write,z.strictObject({items:z.array(itemSchema).length(writing.length)}),
+          draftInstructions,request,signal,skills)).items;
+      }
       const products:Product[]=[];
       const verifiedWordFiles:{key:string;sha256:string;paragraphs:string[]}[]=[];
       const files=new Map<string,Draft>();

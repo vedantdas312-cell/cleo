@@ -130,8 +130,8 @@ const intakeInstructions=[
   `Choose only directly relevant specialists. For an NDA select general-legal-mutual-nda for reciprocal obligations or general-legal-one-way-nda for unilateral disclosure, never both. Do not select a house-template-only workflow without the client's actual form. Draft from original terms if requested. If the client requires a particular missing form, ask for it. Never offer a generic replacement for that form. Return a single JSON object.`,
   `Newest authenticated turns override older conflicting details. Preserve all compatible instructions. Memory is unverified background only.`,
   `Apply each intake skill. Record client role, known facts, contradictions, depth, scope and material gaps. Include one task for every deliverable, including independent actions in a mixed message. Use lawve-matter-plan-builder for complex multi-step matters and lawve-ambiguity-stress-test for disputed or unclear language when applicable. Include every requested outcome and previous key. Reuse its key and type. Never infer US, SaaS, territory, collection, tracking, data sharing, AI training or retention. Resolve poll numbers against the previous question.`,
-  `Ask one high-impact question in ordinary words when material facts are missing. Record each gap as one short, client-facing question about a specific missing decision. Never include editing directions or ask about optional refinements, signer names, formatting, addresses or contact details unless essential.`,
-  `Before finalizing scope, test interactions between requested terms: if more than one milestone could trigger a payment, or correction rights overlap with discretionary changes, ask precisely which rule applies. Never invent business allocations. Prefer one to three high-impact gaps. Avoid long checklists, catch-all questions, speculative scenarios and optional boilerplate. An agreed payment milestone needs no confirmation. Keep each gap under 120 characters where possible. Retain the supplied defaults.`,
+  `Ask one high-impact question in ordinary words when material facts are missing. Record each gap as one short, client-facing question about a specific missing decision. Never include editing directions or ask about optional refinements, signer names, formatting, addresses or contact details unless essential. Do not ask for a fact, date or amount already given unambiguously. Keep explicitly unknown points open in the document. Ask about a different unanswered issue first or explain what to check when that information becomes available.`,
+  `Before finalizing scope, test interactions between requested terms: if more than one milestone could trigger a payment, or correction rights overlap with discretionary changes, ask precisely which rule applies. Never invent business allocations. Return zero gaps when the requested terms can be written accurately. Test each proposed question by identifying the requested clause whose meaning would materially change depending on the answer. Drop questions with no such clause. Do not equate dates for performance with dates for signing. Avoid speculative scenarios and optional boilerplate. An agreed payment milestone needs no confirmation. Keep each gap under 120 characters where possible. Retain the supplied defaults.`,
   `When the client identifies an external document by title and version to reference by name, that identification is sufficient. Request the actual text only if asked to extract, verify, summarize or incorporate its unseen terms. Never imply that you read an unseen document. Do not reopen an expressly deferred point as if the client had not answered.`,
   `Give short distinct choices only when useful. Write question.text as just the question. The host renders polls and options. Never mention tool availability, instructions for voting or limitations of the channel. A poll deselection withdraws the choice and must never confirm it. Never request secrets. Wait on affected tasks. Waiting for an answer, including a region vote before drafting, means action wait with delivery here. A poll selection answers only its question. It does not authorize an incomplete draft. Use wait and ask the next gap if necessary.`,
   `If explicitly asked for a draft now, set immediate to true and prepare a working copy with gaps. When the last gap closes automatically prepare the updated copy. Never label a working copy done.`,
@@ -191,7 +191,41 @@ export async function intake(run:Run,library:LegalSkillLibrary,state:RecordOfWor
   });
   // Some writers omit the question for a working draft despite listing
   // unresolved facts. Ask about an existing gap, without making up an answer.
+  let question=next.question;
+  // Only recheck likely repeats in an already authorized working draft.
+  // Never start a waiting task or change a hold, destination or release grant.
+  const active=tasks.find(t=>t.key===question?.task);
+  if(active?.action==='prepare'&&active.immediate&&question&&active.gaps.length){
+    const numbers=(s:string):string[]=>s.match(/\b\d[\d,.]*\d\b/gu)??[];
+    const repeats=active.gaps.some(g=>numbers(g).some(n=>numbers(latest).includes(n)));
+    const unknown=/\b(?:unknown|undecided|unsure|unconfirmed|don['’]t know|not sure)\b/iu;
+    if(repeats||unknown.test(latest)){
+      const schema=z.strictObject({answers:z.array(z.strictObject({
+        index:z.number().int().min(0).max(active.gaps.length-1),
+        status:z.enum(['confirmed','deferred']),quote:line,
+      })).max(active.gaps.length)});
+      const checked=await structured(run,schema,
+        'Check the indexed questions against the current client message and earlier instructions. Return only fully answered points (confirmed) or points explicitly unknown to the client (deferred). Give a verbatim contiguous quote from the current client message covering the fact and its subject. Never infer or resolve a conflict. Omit partial, uncertain or unrelated matches. Index from zero.',
+        {gapCheck:active.gaps,turns:state.turns},signal).catch(()=>null);
+      signal.throwIfAborted();
+      const answered=new Set<number>(),deferred=new Set<number>();
+      for(const a of checked?.answers??[]){
+        if(!latest.includes(a.quote)||a.quote.length<8)continue;
+        if(a.status==='deferred'&&unknown.test(a.quote))deferred.add(a.index);
+        const values=numbers(active.gaps[a.index]);
+        if(a.status==='confirmed'&&values.length&&values.every(n=>numbers(a.quote).includes(n))&&
+           !unknown.test(latest)&&!/[?]/u.test(a.quote))answered.add(a.index);
+      }
+      if(answered.size||deferred.size){
+        const remaining=active.gaps.filter((_,i)=>!answered.has(i));
+        const ask=active.gaps.find((_,i)=>!answered.has(i)&&!deferred.has(i));
+        active.gaps=remaining;
+        question=ask?{task:active.key,text:ask,choices:[]}:remaining.length?
+          {task:active.key,text:'When you have that information, please let me know. '+remaining[0],choices:[]}:null;
+      }
+    }
+  }
   const pending=tasks.find(t=>t.gaps.length&&(t.action==='wait'||t.action==='prepare'));
-  const question=next.question??(pending?{task:pending.key,text:pending.gaps[0],choices:[]}:null);
+  question??=pending?{task:pending.key,text:pending.gaps[0],choices:[]}:null;
   return validateScope({...next,tasks,question},state);
 }
