@@ -162,7 +162,7 @@ try {
   // production image. Neither check can contact a real provider.
   const worker=name+'-harness';
   docker('run','--detach','--name',worker,'--publish','127.0.0.1::18789',
-    ...keys.flatMap(key=>['--env',key]),'--env','TEYA_HARNESS_ENABLED=true',image);
+    ...keys.flatMap(key=>['--env',key]),'--env','TEYA_HARNESS_ENABLED=true','--env','OPENAI_API_KEY=synthetic-ci-only',image);
   try{
     const endpoint=docker('port',worker,'18789/tcp').trim();
     assert.match(endpoint,/^127\.0\.0\.1:\d+$/);

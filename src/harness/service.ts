@@ -288,7 +288,7 @@ export class LegalHarness {
       const state:RecordOfWork={...prior,caller,results:prior.results??[],turns:[...(prior.turns??[]),
         {id:latest.id,text:latest.text,createdAt:latest.createdAt,inReplyTo:answered,
           ...(context.length?{context}:{}),
-          pollId:poll?reply_to:undefined,selected:poll&&!withdrawn?poll[2]:undefined}],questionStatus:undefined,blocked:undefined,
+          pollId:poll?reply_to:undefined,selected:poll&&!withdrawn?poll[2]:undefined}],questionStatus:undefined,blocked:undefined,waitingGroups:undefined,
         ...(source_id||draft_id?{sourceId:source_id,draftId:draft_id}:{})};
       if(withdrawn){
         // Never interpret removing a vote as a positive answer or delivery grant.
@@ -401,7 +401,7 @@ export class LegalHarness {
       if(state.planned!==revision){
         const hints=await Promise.race([recall,new Promise<undefined>(resolve=>setTimeout(()=>resolve(undefined),250).unref())]);
         state.sourceDigest=sha256(JSON.stringify(sources));
-        state.scope=await intake(write,library,state,sources,hints,signal);
+        state.scope=await intake(write,library,state,sources,hints,signal,!!this.options.research);
         state.planned=revision;
         await save();
         void memory?.add(namespace,sha256(namespace+messageId),JSON.stringify(turn),'conversation',turn.createdAt)
@@ -417,7 +417,7 @@ export class LegalHarness {
         if(result==='withheld')return 'withheld' as const;
         return result==='sent'?'accepted' as const:'unknown' as const;
       };
-      if(question&&(!state.questionStatus||state.questionStatus==='unknown')){
+      const ask=async(question:NonNullable<Scope['question']>)=>{
         const text=[question.text,...question.choices.map((c,i)=>(i+1)+'. '+c),
           ...(question.choices.length?['Reply with a number or in your own words.']:[])].join('\n');
         // An offer to Maru is not a provider receipt. Preserve the exact
@@ -429,8 +429,10 @@ export class LegalHarness {
           state.questionStatus=result==='withheld'?undefined:result;
         }
         await save();
-      }
-      const active=turn.pollId&&!turn.selected?[]:tasks.filter(t=>t.action==='prepare'||t.action==='release');
+      };
+      if(question&&(!state.questionStatus||state.questionStatus==='unknown'))await ask(question);
+      const active=turn.pollId&&!turn.selected?[]:tasks.filter(t=>
+        !state.waitingGroups?.includes(t.group)&&(t.action==='prepare'||t.action==='release'));
       const groups=Map.groupBy(active,t=>t.group);
       const match=(key:string)=>state.results.find(r=>r.key===key&&r.revision===revision);
       // Start up to two independent groups. Only the coordinator writes the
@@ -459,6 +461,21 @@ export class LegalHarness {
         const items=groups.get(group)!;
         if(!items.every(t=>match(t.key))){
           if(!bundle){state.blocked.push(group);continue;}
+          if(bundle.question){
+            // Preserve a single poll binding per revision. Pause the related
+            // documents together and let independent work finish normally.
+            const pending=bundle.question;
+            const target=items.find(t=>t.key===pending.task)!;
+            target.action='wait';
+            target.gaps=[pending.questions![0].question];
+            (state.waitingGroups??=[]).push(group);
+            if(!state.scope!.question){
+              state.scope!.question=pending;
+              await save();
+              await ask(pending);
+            }else await save();
+            continue;
+          }
           for(const t of items){
             const product=bundle.products.find(p=>p.key===t.key)!;
             const file=bundle.files.get(t.key);
@@ -467,7 +484,7 @@ export class LegalHarness {
             const entry:RecordOfWork['results'][number]={key:t.key,revision,version,draftId:file?.id,
               answer:product.answer,summary:file&&previous?.status==='accepted'?
                 'Version '+version+' replaces version '+previous.version+'. '+product.summary:product.summary,citations:product.citations,outputHash:file?.outputSha256,
-              working:!!t.gaps.length,status:t.delivery==='hold'?'private':'ready',
+              publicSources:bundle.publicSources,working:!!t.gaps.length,status:t.delivery==='hold'?'private':'ready',
               skills:[...new Set([...foundations,'lawve-matter-intake-scoping',...bundle.skills])]};
             state.results=[...state.results.filter(r=>r.key!==t.key),entry];
           }

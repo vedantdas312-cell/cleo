@@ -27,6 +27,10 @@ const voice = VoiceNotes.withKey(noteKey(process.env));
 const narration = Narration.withKey(noteKey(process.env));
 // Keep the voice credential out of document conversion and other child processes.
 delete process.env.CLEO_REALTIME_API_KEY;
+const agentsKey=process.env.TEYA_HARNESS_ENABLED==='true'?required('OPENAI_API_KEY'):undefined;
+const parallelKey=process.env.PARALLEL_API_KEY?.trim();
+delete process.env.OPENAI_API_KEY;
+delete process.env.PARALLEL_API_KEY;
 const port = Number(required('PORT'));
 if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('PORT must be a valid TCP port.');
 const store = process.env.CLEO_LOCAL_DB ? new LocalStore(process.env.CLEO_LOCAL_DB) : new PostgresStore(required('DATABASE_URL'));
@@ -59,20 +63,21 @@ if (process.env.CLEO_REVIEW_ENABLED==='true') {
 const exampleDelivery = review && process.env.KEIKI_NOTICE_API_KEY
   ? new ExampleDelivery(process.env.KEIKI_NOTICE_API_KEY) : undefined;
 let harness:import('../src/harness/service.ts').LegalHarness|undefined;
-if(process.env.TEYA_HARNESS_ENABLED==='true'){
+if(agentsKey){
   if(!(store instanceof PostgresStore)||!review?.history||!config.keikiIdentity)throw Error('Enable verified review before legal work.');
   const {LegalHarness}=await import('../src/harness/service.ts');
   const {HarnessLedger}=await import('../src/harness/ledger.ts');
-  const {createOpenCodeRunner}=await import('../src/harness/opencode.ts');
+  const {createAgentsRunner}=await import('../src/harness/agents.ts');
+  const {parallelResearch}=await import('../src/harness/research.ts');
   const {workerNotices}=await import('../src/harness/worker-notice.ts');
   const {privateMessenger}=await import('../src/harness/transport.ts');
   const {DraftSkillGate}=await import('../src/draft-skill-gate.ts');
   const {LegalSkillLibrary}=await import('../src/legal-skills.ts');
-  const apiKey=required('KEIKI_WORKER_KEY');
   harness=new LegalHarness({store,ledger:new HarnessLedger(store.pool),history:review.history,memory:review.memory,
     library:new LegalSkillLibrary(),gate:new DraftSkillGate(config.downloadSecret),
-    write:createOpenCodeRunner({apiKey,agentId:required('KEIKI_PAGE_AGENT')}),
-    review:createOpenCodeRunner({apiKey,agentId:required('KEIKI_REVIEW_AGENT')}),
+    write:createAgentsRunner({apiKey:agentsKey,role:'write',draftTemplateId:process.env.TEYA_LEGAL_TEMPLATE_ID?.trim()||undefined}),
+    review:createAgentsRunner({apiKey:agentsKey,role:'review'}),
+    research:parallelKey?parallelResearch(parallelKey):undefined,
     send:privateMessenger(review.history,required('KEIKI_NOTICE_API_KEY'),fetch,workerNotices(config.downloadSecret))});
   review.draftReviewer=harness.review;
   await harness.start();

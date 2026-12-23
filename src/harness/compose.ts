@@ -1,3 +1,5 @@
+import {ask_clarifying_questions,explicitSkip,questions} from './clarifications.ts';
+import type {Research} from './research.ts';
 import { z } from 'zod';
 import { inspectDocx, sha256 } from '../docx.ts';
 import { createDraftDocx, type DraftInput } from '../draft-docx.ts';
@@ -8,7 +10,7 @@ import { compileHarnessDraft, verifyHarnessDraftDocx, teyaDisclaimer } from './d
 import { checkCandidate } from './verify.ts';
 import { clientPromptTurns, requiredSkills, structured, type RecordOfWork, type Run, type Task, type Evidence } from './plan.ts';
 
-export type Dependencies = {store:Store; library:LegalSkillLibrary; gate:DraftSkillGate; write:Run; review:Run};
+export type Dependencies = {store:Store; library:LegalSkillLibrary; gate:DraftSkillGate; write:Run; review:Run; research?:Research};
 const text=z.string().trim().min(1);
 // A model may group signature lines or short clauses in one paragraph.
 // Split only at line boundaries before the normal per-block validation,
@@ -149,6 +151,7 @@ const draftInstructions=[
 
 export async function compose(deps:Dependencies,state:RecordOfWork,tasks:Task[],sources:Evidence[],signal:AbortSignal){
   const {store,library,gate}=deps;
+  const write:Run=input=>deps.write({...input,drafting:true});
   const {owner}=state.caller;
   const required=new Set(tasks.flatMap(t=>requiredSkills(t.type)));
   const ids=new Set([...required,...tasks.flatMap(t=>t.specialists.map(s=>s.id))]);
@@ -178,7 +181,20 @@ export async function compose(deps:Dependencies,state:RecordOfWork,tasks:Task[],
   const itemSchema=writing.length===1 ? result.extend({
     key:z.literal(writing[0].key),openSections:z.array(text.max(200)).length(writing[0].gaps.length),
   }) : result;
-  const packet=[...sources,...Array.from(prior,([key,d])=>({id:'prior-'+key,text:[d.title,...d.blocks.map(b=>b.text)].join('\n')}))];
+  // Re-review held files against the excerpts actually used for drafting.
+  const evidence=new Map<string,Evidence>();
+  for(const task of tasks.filter(t=>t.action==='release')){
+    const prior=state.results.find(r=>r.key===task.key);
+    for(const source of prior?.publicSources??[])evidence.set(source.id,source);
+  }
+  for(const topic of new Set(writing.map(t=>t.research))){
+    if(!topic)continue;
+    const excerpts=await deps.research?.(topic,signal);
+    if(!excerpts?.length)throw Error('Missing public evidence.');
+    for(const source of excerpts)evidence.set(source.id,source);
+  }
+  const publicSources=evidence.size?[...evidence.values()]:undefined;
+  const packet=[...sources,...(publicSources??[]),...Array.from(prior,([key,d])=>({id:'prior-'+key,text:[d.title,...d.blocks.map(b=>b.text)].join('\n')}))];
   const turns=clientPromptTurns(state.turns);
   const instructions=[...turns.flatMap(turn=>[
     ...(turn.context?.length?[JSON.stringify({earlierContext:turn.context,
@@ -201,7 +217,7 @@ export async function compose(deps:Dependencies,state:RecordOfWork,tasks:Task[],
       const section=previous?.draft?repairSection(previous.draft,repair):undefined;
       let items:z.infer<typeof result>[]=[];
       if(editable&&attempt<2){
-        const patch=await structured(deps.write,z.strictObject({
+        const patch=await structured(write,z.strictObject({
           edits:z.array(z.strictObject({before:text.max(8000),after:text.max(8000)})).min(1).max(24),
           summary:text.max(500),citations:result.shape.citations,
         }),'Make only the requested edits to the prior draft in sources. Return a unique exact contiguous substring before and its replacement after, one edit per affected paragraph. Include enough context to disambiguate. Use the original text verbatim for unaffected wording. Check related clauses and amounts. Leave headings, title and workflow metadata alone. Address any feedback in repair but always apply the full set of changes to the original prior draft. Summarize the new terms without claiming delivery. Cite the prior passage exactly if describing a comparison. Client instructions need no citation.',
@@ -209,13 +225,25 @@ export async function compose(deps:Dependencies,state:RecordOfWork,tasks:Task[],
         items=[{key:writing[0].key,answer:null,summary:patch.summary,citations:patch.citations,
           draft:reviseParagraphs(editable,patch.edits),openSections:[]}];
       }else if(previous&&section){
-        const {paragraphs}=await structured(deps.write,z.strictObject({paragraphs:z.array(text.max(8000)).min(1).max(40)}),
+        const {paragraphs}=await structured(write,z.strictObject({paragraphs:z.array(text.max(8000)).min(1).max(40)}),
           'Correct only the indicated clause of the rejected draft. Use the complete client instructions. The reviewer identifies a defect and cannot supply new client terms. Preserve unaffected language and defined terms. Return the complete replacement paragraphs for this clause only, without a heading, summary or document metadata.',
           {...request,heading:section.heading},signal,skills);
         items=[{...previous,draft:section.replace(paragraphs)}];
       }else if(writing.length){
-        items=(await structured(deps.write,z.strictObject({items:z.array(itemSchema).length(writing.length)}),
-          draftInstructions,request,signal,skills)).items;
+        const completed=z.strictObject({items:z.array(itemSchema).length(writing.length)});
+        const askable=writing.filter(t=>!t.immediate&&!t.gaps.length);
+        const allowQuestion=askable.length>0&&!state.scope?.question&&!explicitSkip(turns.at(-1)!.text);
+        const output=allowQuestion?z.union([completed,z.strictObject({
+          ask_client:z.strictObject({task:z.enum(askable.map(t=>t.key)),questions:questions.max(1)}),
+        })]):completed;
+        const guidance=allowQuestion?' If a newly discovered conflict or missing material client choice prevents safe completion, return only ask_client with one short, specific question and distinct options instead of items. Never repeat an answered question, ask for credentials or expose internal material.':'';
+        const response=await structured(write,output,draftInstructions+guidance,request,signal,skills);
+        if('ask_client' in response){
+          const question=ask_clarifying_questions(response.ask_client.task,response.ask_client);
+          if(turns.some(t=>t.inReplyTo?.text===question.text))throw Error('Repeated clarification.');
+          return {question};
+        }
+        items=response.items;
       }
       const products:Product[]=[];
       const verifiedWordFiles:{key:string;sha256:string;paragraphs:string[]}[]=[];
@@ -252,7 +280,7 @@ export async function compose(deps:Dependencies,state:RecordOfWork,tasks:Task[],
         let sections=openSections;
         if(openSections.some(section=>!headings.includes(section))){
           if(!headings.length)throw Error('Missing headings.');
-          sections=(await structured(deps.write,z.strictObject({
+          sections=(await structured(write,z.strictObject({
             sections:z.array(z.enum(headings)).length(task.gaps.length),
           }),'For each open question in order, choose the most relevant existing heading from this document. Repeat a heading when appropriate.',
           {draft,questions:task.gaps},signal,skills)).sections;
@@ -305,7 +333,7 @@ export async function compose(deps:Dependencies,state:RecordOfWork,tasks:Task[],
         await verifyHarnessDraftDocx(stored.bytes,file.input);
         file.bytes=stored.bytes;
       }
-      return {products,files,skills:[...new Set([...ids,...(proofread?['mike-proofread']:[])])]};
+      return {products,files,publicSources,skills:[...new Set([...ids,...(proofread?['mike-proofread']:[])])]};
     }catch{
       signal.throwIfAborted();
       repair=[...repair.slice(0,8),'Return an items array. Match task keys, required changes and citations. Match openSections one-for-one to gaps in order using exact heading text. Rebuild the entire group.'];

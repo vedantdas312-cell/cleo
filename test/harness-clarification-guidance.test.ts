@@ -1,7 +1,7 @@
 import {ask_clarifying_questions, clarificationContext} from '../src/harness/clarifications.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { formatClarifyingAnswers, mikeClarificationInstructions } from '../src/harness/mike-clarification.ts';
+import { formatClarifyingAnswers, clarificationInstructions } from '../src/harness/clarification-guidance.ts';
 
 test('explicit skip creates working draft open items without release authority', () => {
   const text = formatClarifyingAnswers({ answers: [], proceed: true });
@@ -37,7 +37,7 @@ test('business choices do not trigger a request for details', () => {
 
 test('three-part prompt retains strategic gate and working draft safeguards', () => {
   for (const phrase of ['STRUCTURAL or STRATEGIC', 'Can I already infer', 'missing FACT', 'HARD GATE', 'GROUND EVERY QUESTION', 'open items', 'never authorizes release']) {
-    assert.ok(mikeClarificationInstructions.includes(phrase), phrase);
+    assert.ok(clarificationInstructions.includes(phrase), phrase);
   }
 });
 
@@ -75,4 +75,20 @@ test('one batch preserves multi-select and prevents ambiguous partial choices',(
   assert.match(parse('skip and draft now')!,/proceed without answering/);
   const single=ask_clarifying_questions('privacy',{questions:[inputs]});
   assert.match(clarificationContext({text:'A,B',inReplyTo:single})!.formatted,/Text, Files/);
+});
+
+test('offers to supply facts wait while substantive sharing choices continue', () => {
+  for (const choice of ["I'll provide the dates", 'Let me enter details', 'I have the facts']) {
+    assert.match(formatClarifyingAnswers({proceed:false, answers:[{question:'What is missing?',selected:[choice]}]}), /Do NOT draft yet/);
+  }
+  for (const choice of ['Share with processors only', 'We share with vendors', 'Give users access']) {
+    assert.doesNotMatch(formatClarifyingAnswers({proceed:false, answers:[{question:'Who gets access?',selected:[choice]}]}), /Do NOT draft yet/);
+  }
+});
+
+test('withdrawn votes and ambiguous repeated labels never authorize drafting', () => {
+  const q=ask_clarifying_questions('privacy',{questions:[path]});
+  assert.equal(clarificationContext({text:'1',pollId:'p',inReplyTo:q}),undefined);
+  assert.throws(()=>ask_clarifying_questions('privacy',{questions:[{...path,options:[{label:'One notice'},{label:'ONE NOTICE'}]}]}));
+  assert.equal(clarificationContext({text:'99',inReplyTo:q}),undefined);
 });
