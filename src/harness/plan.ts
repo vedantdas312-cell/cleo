@@ -63,7 +63,10 @@ export type RecordOfWork = {
   turns:Turn[]; scope?:Scope; planned?:number; caller:DraftSkillCaller;
   sourceId?:string; draftId?:string; sourceDigest?:string;
   results: {key:string; revision:number; version:number; draftId?:string; outputHash?:string; answer?:string; summary?:string; citations?:{id:string;quote:string}[];
-    publicSources?:Evidence[]; working:boolean; status:'private'|'ready'|'accepted'|'unknown'|'withheld'; skills:string[]}[];
+    publicSources?:Evidence[]; working:boolean; status:'private'|'ready'|'accepted'|'unknown'|'withheld'; skills:string[];
+    // Required skill ids whose self-report and reviewer checklist both
+    // passed for this result. Absent means no such claim may be made.
+    skillsChecked?:string[]}[];
   recovery?:{revision:number;outcome:'needs_confirmation'|'confirmation_accepted'};
   // Consecutive identical recovery asks for one pending question. Reset
   // whenever a turn is recorded; see the loop-breaker in service.ts.
