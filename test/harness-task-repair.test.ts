@@ -214,3 +214,17 @@ test('a follow-up arriving before the previous plan saves cannot bypass a hold',
   const fixed=await planWith(async()=>model(unsafe),prior);
   assert.deepEqual(fixed.tasks.map(t=>[t.action,t.delivery]),[['pause','hold'],['prepare','here']]);
 });
+
+test('a saved hold rejects a substitute on a later reply but keeps an established second document',async()=>{
+  const existing={...prepare(terms),key:'second_terms',objective:'Terms for a second product.'};
+  const held=pause(terms);
+  const prior=state(plan([held,existing,privacy],ask(privacy)));
+  prior.planned=1;
+  prior.turns.at(-1)!.text='The company is Cedar Studio.';
+  const safe=plan([held,existing,prepare(privacy)]);
+  const substitute={...prepare(terms),key:'replacement'};
+  await assert.rejects(planWith(async()=>model(plan([...safe.tasks,substitute])),prior),
+    {name:'TaskContinuityError',reason:'held_replacement'});
+  const result=await planWith(async()=>model(safe),prior);
+  assert.deepEqual(result.tasks.map(t=>t.action),['pause','prepare','prepare']);
+});

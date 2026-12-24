@@ -195,10 +195,16 @@ function checkTaskContinuity(next:PlannedTasks,state:RecordOfWork){
   if(missing?.length)throw new TaskContinuityError('missing',missing.map(t=>t.key));
   const changed=state.scope?.tasks.filter(old=>next.tasks.some(t=>t.key===old.key&&t.type!==old.type));
   if(changed?.length)throw new TaskContinuityError('type_changed',changed.map(t=>t.key));
-  for(const pause of unplannedPauses(state)){
-    const held=next.tasks.find(t=>t.key===pause.task);
-    if(held&&next.tasks.some(t=>t.type===held.type&&t.key!==held.key&&!['pause','cancel'].includes(t.action)))
-      throw new TaskContinuityError('held_replacement',[pause.task]);
+  // A new task key cannot bypass a current or previously saved hold.
+  // Distinct documents already on the matter retain their own permissions.
+  const prior=state.scope?.tasks??[];
+  const known=new Set(prior.map(t=>t.key));
+  const pending=new Set(unplannedPauses(state).map(p=>p.task));
+  for(const held of prior){
+    if(held.type==='answer'||(!pending.has(held.key)&&held.delivery!=='hold'&&
+      !['pause','cancel'].includes(held.action)))continue;
+    if(next.tasks.some(t=>t.type===held.type&&!known.has(t.key)&&!['pause','cancel'].includes(t.action)))
+      throw new TaskContinuityError('held_replacement',[held.key]);
   }
 }
 
