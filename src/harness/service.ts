@@ -11,10 +11,10 @@ import { matterNamespace, type Supermemory } from '../supermemory.ts';
 import { HarnessLedger, type HarnessJob } from './ledger.ts';
 import { compose, draftVersion, originals, type Dependencies } from './compose.ts';
 import { checkCandidate } from './verify.ts';
-import { intake, foundations, scopeConfirmation, unplannedPauses, TaskContinuityError, type RecordOfWork, type Scope } from './plan.ts';
+import { intake, foundations, requiredRequestTypes, scopeConfirmation, unplannedPauses, TaskContinuityError, type RecordOfWork, type Scope } from './plan.ts';
 import type { HarnessUnverifiedReason } from './reasons.ts';
 import type { Send } from './transport.ts';
-import { adjacentEdit, catchUpInstructions, missedInstruction, restatedRequest, pausedTask, editRequest, namedPause, progress, recentDocumentThread, unresolvedDocumentContinuation } from './recovery.ts';
+import { adjacentEdit, catchUpInstructions, looksLikeHold, missedInstruction, restatedRequest, pausedTask, editRequest, namedPause, progress, recentDocumentThread, unresolvedDocumentContinuation } from './recovery.ts';
 
 const id=z.string().regex(/^[a-f0-9]{64}$/);
 const handoff=z.strictObject({workflow:z.literal('legal-v1'),status_only:z.boolean().optional(),new_work:z.boolean().optional(),work_id:id.optional(),reply_to:id.optional(),source_id:id.optional(),draft_id:id.optional()});
@@ -387,11 +387,19 @@ export class LegalHarness {
         instruction:'No request recorded. Ask once for their complete latest instructions in one message starting with “Updated request”, naming each document and what stays on hold. Stop and wait for a new client message. Never write the restatement yourself. Use this same work_id and pending question_id as reply_to for that answer. Do not retry this turn, start new work or send a draft.'});
       // A fresh, explicit restatement replaces unrecorded context only. It
       // cannot release stored restrictions or turn a vote into a new request.
-      const priorTypes=prior.scope?.tasks?.filter(t=>t.type!=='answer'&&!['cancel','done'].includes(t.action)).map(t=>t.type)??
-        prior.turns?.find(turn=>turn.recoveredDocumentTypes)?.recoveredDocumentTypes;
-      const restated=priorTypes&&verifiedMessages&&matchingCase&&!selection&&!source_id&&!draft_id&&
-        parsed.data.work_id===matter&&(pending?canRecover&&reply_to===expected:!reply_to||reply_to===expected)?
-        restatedRequest(priorTypes,latest.text):undefined;
+      const pendingTypes=prior.turns&&requiredRequestTypes(prior);
+      const priorTypes=pendingTypes??prior.scope?.tasks?.filter(t=>t.type!=='answer'&&!['cancel','done'].includes(t.action)).map(t=>t.type);
+      const boundRestatement=verifiedMessages&&matchingCase&&!selection&&!source_id&&!draft_id&&
+        parsed.data.work_id===matter&&(pending?canRecover&&reply_to===expected:!reply_to||reply_to===expected);
+      // When no document type has ever been established, a client-supplied
+      // replacement can only open a scope question. Never infer a grant.
+      const replacement=boundRestatement&&!priorTypes&&!prior.scope&&!prior.sourceId&&!prior.draftId?
+        /^updated request[ ,:.-]+(.{8,})$/iu.exec(latest.text.trim())?.[1]:undefined;
+      const confirmReplacement=replacement?scopeConfirmation(replacement):undefined;
+      if(confirmReplacement&&prior.turns.some(turn=>turn.heldDocumentTypes?.some(type=>
+        !confirmReplacement.tasks.some(task=>task.type===type&&task.action==='pause'))))return askForLatest();
+      const restated=confirmReplacement?replacement:
+        priorTypes&&boundRestatement?restatedRequest(priorTypes,latest.text):undefined;
       const catchUp=!recoverThread&&canRecover&&!restated&&parsed.data.work_id===matter?
         catchUpInstructions(prior,currentTurn,verifiedMessages!,this.options.send?.matchesNotice):undefined;
       if(catchUp==='ambiguous'||(catchUp&&parsed.data.reply_to!==expected))return askForLatest();
@@ -408,8 +416,13 @@ export class LegalHarness {
       for(const fact of [...threadFacts,currentTurn]){
         const text=fact===currentTurn&&restated?restated:fact.text;
         const restriction=namedPause(text);
-        if(!restriction)continue;
-        if(prior.scope){
+        if(!restriction){
+          if(looksLikeHold(text))return current.revision?askForLatest():staleBinding();
+          continue;
+        }
+        const pendingAddition=pendingTypes?.includes(restriction.held)&&
+          !prior.scope?.tasks.some(t=>t.type===restriction.held);
+        if(prior.scope&&!pendingAddition){
           const key=pausedTask(prior.scope.tasks,text);
           if(!key)return staleBinding();
           pauses.push({...fact,task:key});
@@ -436,9 +449,10 @@ export class LegalHarness {
           ...(pauses.length?{recoveredPauses:pauses}:{}),
           pollId:poll?reply_to:undefined,selected:poll&&!withdrawn?poll[2]:undefined}],questionStatus:undefined,blocked:undefined,waitingGroups:undefined,
         ...(source_id||draft_id?{sourceId:source_id,draftId:draft_id}:{})};
-      if(askOnly&&!current.revision){
-        state.scope=askOnly;
-        state.planned=1;
+      const confirmation=current.revision?confirmReplacement:askOnly;
+      if(confirmation){
+        state.scope=confirmation;
+        state.planned=current.revision+1;
         state.sourceDigest=sha256(JSON.stringify([]));
       }
       if(withdrawn){

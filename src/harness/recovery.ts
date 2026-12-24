@@ -71,7 +71,7 @@ export function directDocumentRequest(text:string):string[]|undefined{
 
 export function namedPause(text:string){
   if(text.length>260)return;
-  const match=pause.exec(text.trim().replace(/\s+[-–—]$/u,''));
+  const match=pause.exec(text.trim().replace(/\s+[-–—]$/u,'').replace(/,?\s+(?:please|pls|plz)[.!]*$/iu,''));
   if(!match)return;
   const held=documentType(match[1]??match[2]);
   const activeName=match[4]?.replace(/^only | only$/giu,'');
@@ -101,8 +101,12 @@ function matchesDocumentRequest(types:string[],text:string){
     namedDocumentFact(types,text);
 }
 
+export const looksLikeHold=(text:string)=>
+  /^(?:updated request[ ,:.-]+)?(?:(?:actually|please|also|pls|plz|wait|ok|okay|can you|could you)[, ]+)*(?:hold\b|pause\b|put off\b|(?:put|keep|leave)\b.*\bon hold\b)/isu.test(text.trim());
+
 export const unresolvedDocumentContinuation=(text:string)=>
-  /^(?:(?:actually|please|also)[, ]+)*(?:hold|pause|cancel|stop|resume|unpause|skip)\b/iu.test(text.trim())||
+  !!namedPause(text)||looksLikeHold(text)||
+  /^(?:(?:actually|please|also)[, ]+)*(?:cancel|stop|resume|unpause|skip)\b/iu.test(text.trim())||
   namedDocumentFact(['commercial_agreement','privacy_policy','terms_of_use'],text.trim());
 
 const harmlessSideChat=/^(?:okay|ok|alright|thanks|thank you|got it|is that (?:a bad idea|okay|ok|safe)|what does that mean|why|can you explain)[,.!?]*$/iu;

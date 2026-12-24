@@ -206,7 +206,7 @@ export function unplannedPauses(state:RecordOfWork){
   return state.turns.slice(state.planned??0).flatMap(turn=>turn.recoveredPauses??[]);
 }
 
-function requiredRequestTypes(state:RecordOfWork){
+export function requiredRequestTypes(state:RecordOfWork){
   const pending=state.turns.slice(state.planned??0);
   const required=new Set<string>();
   for(const turn of pending){
