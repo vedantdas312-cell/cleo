@@ -131,3 +131,24 @@ test('only an exact unambiguous delivered native poll can recover missing bindin
   assert.equal((await submit()).status,'unverified');
   assert.equal((await ledger.read(caller.owner,matter)).revision,2);
 });
+
+test('a factual number retries privately and is accepted with its explicit question ID',async()=>{
+  const text='How many employees?',q={task:'policy',text,choices:[]};
+  const anchor={id:'1',direction:'inbound' as const,text:request,createdAt:new Date(Date.now()-10000).toISOString()};
+  const latest={...anchor,id:'3',text:'12',createdAt:new Date().toISOString()};
+  const history=new History('synthetic',caller.line,async()=>number);
+  history.messages=async()=>[anchor,{id:'2',direction:'outbound',text,createdAt:new Date(Date.now()-3000).toISOString(),deliveryStatus:'delivered'},latest];
+  const state={caller:{...caller,messageId:'1'},turns:[anchor],planned:1,results:[],questionStatus:'offered',
+    scope:{question:q,tasks:[{key:q.task,type:'privacy_policy',action:'wait'}]}};
+  let updates=0;
+  const ledger={workForOwner:async()=>[{matter,turn:'1',revision:1}],read:async()=>({revision:1,state,stateVersion:1}),
+    update:async()=>{updates++;return 'applied';},claim:async()=>null,jobOutcome:async()=>({status:'done'})};
+  const harness=new LegalHarness({ledger,history,send:async()=>{}} as unknown as ConstructorParameters<typeof LegalHarness>[0]);
+  const input={workflow:'legal-v1',work_id:matter};
+  const missing=await harness.submit(caller,input,'12');
+  assert.equal('reason' in missing&&missing.reason,'reply_missing_question_id');
+  const status=await harness.submit(caller,{...input,status_only:true},'12');
+  assert.equal(updates,0);
+  assert.equal((await harness.submit(caller,{...input,reply_to:'question_id' in status&&status.question_id},'12')).status,'queued');
+  assert.equal(updates,1);
+});

@@ -1117,17 +1117,20 @@ test('status distinguishes blocked review, withheld drafts and unconfirmed capti
   assert.equal(progress({...state,unresolved:[result]},2,'done').status,'delivery_unconfirmed');
 });
 
-test('missed correction prompts once without dispatching the superseded draft or authorizing work from history',{skip:!database},async t=>{
-  const {options,done}=await fixture(t);
+for(const uncertain of [false,true])
+test('missed correction uses one prompt operation and keeps the superseded file private, uncertain='+uncertain,{skip:!database},async t=>{
+  const {options,done,pool}=await fixture(t);
   const {History}=await import('../src/handoff/history.ts');
   const history=new History('test','line',async()=>undefined);
   const first={...await options.history.latest(),createdAt:new Date(Date.now()-10000).toISOString()};
   const correction={...first,id:'b',text:'Change the retention period.',createdAt:new Date().toISOString()};
   const messages=[first];
   history.messages=async()=>messages;
-  const sent:string[]=[];
+  const sent:string[]=[],keys:string[]=[];
   const send=privateMessenger({destination:async()=> 'verified',messages:async()=>messages},'test-only',async(url,init)=>{
     sent.push(String(url));
+    keys.push(new Headers(init?.headers).get('idempotency-key')!);
+    if(uncertain&&sent.length===1)return Response.json({status:'queued',conversationId:'verified',operationId:'op'},{status:202});
     assert.match(String(init?.body),/Which document/);
     return Response.json({status:'accepted',conversationId:'verified',operationId:'op'},{status:201});
   });
@@ -1138,14 +1141,21 @@ test('missed correction prompts once without dispatching the superseded draft or
   const harness=new LegalHarness({...options,history,send,review});
   t.after(()=>harness.stop());
   const result=await harness.submit(caller,body,request);
-  await done();
   const work_id=String('work_id' in result&&result.work_id);
+  if(uncertain){
+    for(let i=0;i<200&&await options.ledger.jobStatus(caller.owner,work_id,1)!=='queued';i++)await wait(15);
+    assert.equal(sent.length,1);
+    await pool.query("UPDATE teya_harness_jobs SET due_at=now() WHERE status='queued'");
+    await harness.poll();
+  }
+  await done();
   const next={...caller,messageId:'b'};
   const status=await harness.submit(next,{...body,work_id,status_only:true},correction.text);
   assert.equal(status.status,'withheld');
   assert.equal('recovery' in status&&status.recovery,'confirmation_accepted');
   assert.equal((await options.ledger.read(caller.owner,work_id)).revision,1);
-  assert.deepEqual(sent,['https://onkeiki.com/api/v1/developer/messaging/messages']);
+  assert.equal(new Set(keys).size,1);
+  assert.deepEqual(sent,Array(uncertain?2:1).fill('https://onkeiki.com/api/v1/developer/messaging/messages'));
 });
 
 test('no automatic correction across a hold, another line, a different field or a release',async()=>{

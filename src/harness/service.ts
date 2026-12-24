@@ -234,6 +234,9 @@ export class LegalHarness {
         const rendered='[Poll: '+pending.text+' — '+pending.choices.map((choice,i)=>(i+1)+'. '+choice).join(', ')+']';
         if(anchorEvidence.rendered!==rendered)return confirmAmbiguousVote();
       }else{
+        // A bare number may answer a factual question. Recover the exact
+        // question ID privately instead of treating it as an invalid choice.
+        if(!pending.choices.length)return reject('reply_missing_question_id');
         const index=Number(numberedChoice?.[0])-1;
         selected=pending.choices[index];
         if(!selected||pending.choices.length<2)return reject('reply_option_mismatch');
@@ -310,7 +313,7 @@ export class LegalHarness {
         if(!reply_to)return reject('reply_missing_question_id');
         if(!last&&(!prior.questionStatus||prior.questionStatus==='unknown'))return reject('reply_question_unconfirmed');
         const text=latest.text.trim();
-        if(/^\d+$/.test(text)&&(!Number(text)||Number(text)>answered.choices.length))return reject('reply_option_mismatch');
+        if(answered.choices.length&&/^\d+$/.test(text)&&(!Number(text)||Number(text)>answered.choices.length))return reject('reply_option_mismatch');
       }
       const withdrawn=poll?.[1]==='deselected';
       if(last&&(withdrawn?last.selected!==poll![2]:last.selected===poll![2]))return reject('reply_vote_unchanged');
@@ -407,9 +410,11 @@ export class LegalHarness {
       const text='I paused this request when your next message came in. Which document should I work on, and what should change?';
       const fingerprint=sha256(JSON.stringify([send.credentialScope,owner,latest.id,key,text]));
       signal.throwIfAborted();
-      const outcome=await ledger.disposition(job,key)??await ledger.deliver(job,key,(s,receipt)=>
+      const prior=await ledger.disposition(job,key);
+      const outcome=prior==='sent'||prior==='withheld'?prior:await ledger.deliver(job,key,(s,receipt)=>
         send(owner,latest.id,key,{text},AbortSignal.any([signal,s]),receipt),fingerprint);
       if(outcome==='sent')state.recovery.outcome='confirmation_accepted';
+      return outcome==='unknown';
     }catch{ /* The durable withheld state remains visible to a status check. */ }
   }
 
@@ -607,11 +612,14 @@ export class LegalHarness {
         const failed=tasks.some(t=>state.blocked?.includes(t.group)&&t.delivery==='here'&&!match(t.key));
         if(failed)await dispatch('verification-failed',{text:'I couldn’t verify part of this request, so I’ve held that work back. I can try again if you’d like.'});
       }
-      if(withheld||state.results.some(r=>r.revision===revision&&r.status==='withheld')){
-        await this.reconcileWithheld(job,state,signal);
+      let retryConfirmation=false;
+      if(withheld||state.recovery?.revision===revision||state.results.some(r=>r.revision===revision&&r.status==='withheld')){
+        retryConfirmation=!!await this.reconcileWithheld(job,state,signal);
         signal.throwIfAborted();
       }
-      if(send.credentialScope&&job.attempt<5&&(priorRetryAfter||state.questionStatus==='unknown'||
+      // A terminal or expired prior operation cannot be replayed safely.
+      // Keep it visible as unconfirmed without consuming more attempts.
+      if(send.credentialScope&&job.attempt<5&&(retryConfirmation||priorRetryAfter||state.questionStatus==='unknown'||
         state.results.some(r=>r.revision===revision&&r.status==='unknown'))){
         await save();
         await ledger.retry(job,Math.max(job.attempt*5000,priorRetryAfter-Date.now()));
