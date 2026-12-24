@@ -35,7 +35,7 @@ function quote(s:Citation) {
   if(pos<0)return safe(s.quote);
   return safe(s.quote.slice(0,pos))+'<mark>'+safe(s.focus)+'</mark>'+safe(s.quote.slice(pos+s.focus.length));
 }
-const labels={timing:'Timing',ownership:'Ownership',payments:'Money',comparison:'Compare terms',obligations:'Obligations'};
+const labels={timing:'Timing',ownership:'Ownership',payments:'Money',comparison:'Compare terms',obligations:'Obligations',vesting:'Vesting',liability:'Liability'};
 const names={dates:'See the dates',passages:'Read the wording',bars:'Compare values',effect:'What it means',question:'What to ask',calculation:'Check the math'};
 function comparison(s:Extract<Scene,{kind:'bars'}>) {
   const [a,b]=s.values;
