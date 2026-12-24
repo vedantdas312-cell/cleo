@@ -160,3 +160,28 @@ test('recovered context carries restrictions without authorizing a draft or leak
   assert.equal(result.tasks[0].authority,null);
   assert.equal(result.tasks[0].immediate,null);
 });
+
+test('a recovered client hold survives a planner that asks about or tries to draft the paused task',async()=>{
+  for(const proposed of [terms,prepare(terms)]){
+    const prior=state(plan([terms,privacy],ask(privacy)));
+    const turn=prior.turns.at(-1)!;
+    turn.text='Okay, I will wait.';
+    turn.recoveredPauses=[{task:terms.key,id:'hold',createdAt:'2026-01-01T10:00Z',text:'Pause the terms.'}];
+    const result=await planWith(async()=>model(plan([proposed,privacy],ask(terms))),prior);
+    assert.deepEqual(result.tasks.map(t=>[t.action,t.delivery]),[['pause','hold'],['wait','here']]);
+    assert.deepEqual(result.question,ask(privacy));
+    assert.throws(()=>validateScope(plan([prepare(terms),prepare(privacy)]),prior),/hold/i);
+  }
+});
+
+test('intake asks for one decision and preserves the remaining gaps',async()=>{
+  const prior=state(plan([privacy],ask(privacy)));
+  const choices={header:'Users',question:'Who is this for?',options:[{label:'Teams'},{label:'Individuals'}]};
+  const run:Run=async({system,responseSchema})=>{
+    assert.match(system,/one question at a time/i);
+    assert.equal(JSON.parse(JSON.stringify(responseSchema)).properties.question.anyOf[0].properties.questions.maxItems,1);
+    return JSON.stringify({...JSON.parse(model(plan([privacy]))),question:{task:privacy.key,questions:[choices]}});
+  };
+  const result=await planWith(run,prior);
+  assert.deepEqual(result.question?.choices,['Teams','Individuals']);
+});

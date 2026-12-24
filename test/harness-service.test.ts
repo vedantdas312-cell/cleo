@@ -1173,3 +1173,58 @@ test('no automatic correction across a hold, another line, a different field or 
     assert.equal(adjacentEdit(state,1,caller,latest,[first,latest],undefined),false);
   }
 });
+
+for(const outcome of ['missed','poll','answered','voice','text','late poll','restart','uncertain']){
+  test('an offered question survives a duplicate worker call and a restart: '+outcome,{skip:!database},async t=>{
+    const {options,pool}=await fixture(t);
+    const anchor={...await options.history.latest(),createdAt:new Date(Date.now()-10000).toISOString()};
+    const rows:import('../src/handoff/history.ts').Message[]=[anchor];
+    const append=(direction:'inbound'|'outbound',text:string|null)=>rows.push({
+      id:String(rows.length+1),direction,text,createdAt:new Date().toISOString()});
+    const history={latest:async()=>anchor,messages:async()=>rows};
+    const keys:string[]=[];
+    const send=privateMessenger({destination:async()=>'chat',messages:async()=>{
+      if(outcome==='late poll')append('outbound','[Poll: '+gap+' — 1. Yes, 2. No]');
+      return rows;
+    }},'test-only',async(url,init)=>{
+      assert.match(String(url),/\/messages$/u);
+      assert.match(JSON.parse(String(init?.body)).text,/Can your provider train.+\n1\. Yes\n2\. No/u);
+      keys.push(new Headers(init?.headers).get('Idempotency-Key')!);
+      if(outcome==='uncertain'&&keys.length===1)throw Error('response lost');
+      return Response.json({status:'accepted',operationId:'op',conversationId:'chat'},{status:201});
+    });
+    let planned=0;
+    const write=async()=>{planned++;return JSON.stringify({...initial,tasks:[{...modelTask,action:'wait',immediate:false}]});};
+    const worker=new LegalHarness({...options,history,write,send});
+    t.after(()=>worker.stop());
+    const first=await worker.submit(caller,body);
+    assert.equal(first.status,'clarify');
+    const work_id=String('work_id' in first&&first.work_id);
+    const pending=async()=> (await pool.query('SELECT kind,status FROM teya_harness_jobs')).rows[0];
+    const replay=await worker.submit(caller,{...body,work_id,reply_to:'question_id' in first?first.question_id:''});
+    assert.equal(replay.status,'clarify');
+    assert.equal('question' in replay&&replay.question,gap);
+    assert.equal('question_id' in replay&&replay.question_id,'question_id' in first&&first.question_id);
+    for(let i=0;i<100&&(await pending()).status==='leased';i++)await wait(10);
+    assert.deepEqual(await pending(),{kind:'question_check',status:'queued'});
+    const status=await worker.submit(caller,{...body,work_id,status_only:true});
+    assert.equal(status.status,'awaiting_answer');
+    assert.equal(keys.length,0);
+    worker.stop();
+    if(outcome==='poll')append('outbound','[Poll: '+gap+' — 1. Yes, 2. No]');
+    if(outcome==='text')append('outbound',gap);
+    if(outcome==='voice')append('outbound',null);
+    if(outcome==='answered')append('inbound','stop');
+    if(outcome==='missed')append('outbound','I’m finishing the document.');
+    const restarted=new LegalHarness({...options,history,write,send});
+    t.after(()=>restarted.stop());
+    for(let i=0;i<2;i++){
+      await pool.query("UPDATE teya_harness_jobs SET due_at=now() WHERE status='queued'");
+      await restarted.poll();
+    }
+    assert.equal(planned,1);
+    assert.equal((await pending()).status,'done');
+    assert.equal(keys.length,outcome==='uncertain'?2:['missed','restart'].includes(outcome)?1:0);
+    assert.ok(new Set(keys).size<=1);
+  });
+}

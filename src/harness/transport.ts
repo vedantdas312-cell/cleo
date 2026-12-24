@@ -1,8 +1,10 @@
 import type {workerNotices} from './worker-notice.ts';
 import type { History } from '../handoff/history.ts';
 import { sha256 } from '../docx.ts';
+import {needsQuestion} from './question-relay.ts';
+import type {Turn} from './plan.ts';
 
-export type Outgoing = {text:string; bytes?:Buffer; filename?:string};
+export type Outgoing = {text:string; bytes?:Buffer; filename?:string; fallback?:{anchor:Turn;question:string}};
 export class SupersededBeforeSend extends Error {}
 export const isHarmlessAcknowledgment=(text:string|null)=>!!text&&/^(?:thanks|thank you)[.!]?$/iu.test(text.trim());
 export const supersededReplayWindowMs=600_000;
@@ -18,6 +20,8 @@ export function privateMessenger(history:Pick<History,'destination'|'messages'>,
       const messages=await history.messages(owner);
       const anchor=messages.find(m=>m.direction==='inbound'&&m.id===messageId);
       if(!anchor)throw Error('New or ambiguous client instruction.');
+      if(output.fallback&&!needsQuestion(messages,output.fallback.anchor,output.fallback.question))
+        throw new SupersededBeforeSend('Question no longer needed.');
       const time=Date.parse(anchor.createdAt);
       const later=messages.filter(m=>m.direction==='inbound'&&m.id!==messageId&&Date.parse(m.createdAt)>=time&&
         !(Date.parse(m.createdAt)>time&&isHarmlessAcknowledgment(m.text)));

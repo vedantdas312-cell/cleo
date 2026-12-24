@@ -1,4 +1,5 @@
 import {explicitSkip} from './clarifications.ts';
+import {clarification,needsQuestion,questionText} from './question-relay.ts';
 import { z } from 'zod';
 import { verifyHarnessDraftDocx } from './drafts.ts';
 import { inspectDocx, sha256, type RedlinePlan } from '../docx.ts';
@@ -12,7 +13,7 @@ import { checkCandidate } from './verify.ts';
 import { intake, foundations, TaskContinuityError, type RecordOfWork, type Scope } from './plan.ts';
 import type { HarnessUnverifiedReason } from './reasons.ts';
 import { isHarmlessAcknowledgment, type Send } from './transport.ts';
-import { adjacentEdit, editRequest, progress } from './recovery.ts';
+import { adjacentEdit, catchUpInstructions, pausedTask, editRequest, progress } from './recovery.ts';
 
 const id=z.string().regex(/^[a-f0-9]{64}$/);
 const handoff=z.strictObject({workflow:z.literal('legal-v1'),status_only:z.boolean().optional(),new_work:z.boolean().optional(),work_id:id.optional(),reply_to:id.optional(),source_id:id.optional(),draft_id:id.optional()});
@@ -274,7 +275,7 @@ export class LegalHarness {
       };
     }
     const reply=<T extends object>(value:T)=>this.options.send?.stampNotice?.(owner,messageId,providerId,value)??value;
-    const queued={status:'queued',work_id:matter,question_id:questionId(messageId),instruction:'Work is recorded. Keep work_id for follow-ups. No promises about completion or delivery. Never create or resend a file yourself.'};
+    const queued={status:'queued',work_id:matter,question_id:questionId(messageId),instruction:'Request recorded only. No evidence of active drafting, completion or delivery. Keep work_id for follow-ups. Check status privately before reporting progress. Never create or resend a file yourself.'};
     const recorded=async(revision:number,question?:Scope['question'],questionTurn=messageId)=>{
       const {taskContinuityFailed,internalNoticeFailed}=await ledger.jobOutcome(owner,matter,revision);
       if(internalNoticeFailed)return reply({...noticeFailure,work_id:matter});
@@ -293,6 +294,13 @@ export class LegalHarness {
       if(duplicate){
         if(duplicate.text!==latest.text||duplicate.createdAt!==latest.createdAt)return reject('conflicting_revision');
         const latestTurn=prior.turns.at(-1)!;
+        // A worker retry cannot answer its own clarification or hide it behind
+        // a generic recorded acknowledgement.
+        const q=prior.planned===current.revision&&prior.scope?.question;
+        if(q&&duplicate===latestTurn&&prior.questionStatus==='offered'&&
+          prior.scope?.tasks.some(t=>t.key===q.task&&t.action==='wait')&&
+          (!verifiedMessages||needsQuestion(verifiedMessages,latestTurn,q.text)))
+          return reply(clarification(matter,questionId(messageId,q),q));
         return recorded(duplicateIndex+1,prior.scope?.question,latestTurn.id);
       }
       if(current.revision&&(!work_id||Date.parse(prior.turns.at(-1)!.createdAt)>=Date.parse(latest.createdAt)))return reject('conflicting_revision');
@@ -318,19 +326,29 @@ export class LegalHarness {
       const withdrawn=poll?.[1]==='deselected';
       if(last&&(withdrawn?last.selected!==poll![2]:last.selected===poll![2]))return reject('reply_vote_unchanged');
       const anchor=prior.turns?.at(-1);
-      const canRecover=!!verifiedMessages&&cases.length===1&&cases[0].matter===matter&&
-        cases[0].revision===current.revision&&prior.planned===current.revision&&
+      const matchingCase=cases.find(entry=>entry.matter===matter&&entry.revision===current.revision&&entry.turn===anchor?.id);
+      const canRecover=!!verifiedMessages&&!!matchingCase&&prior.planned===current.revision&&
         prior.caller?.owner===owner&&prior.caller.agent===caller.agent&&prior.caller.line===caller.line&&
         prior.caller.messageId===anchor?.id&&!!anchor&&!!pending&&
-        !pending.choices.length&&!pending.questions&&
         (prior.questionStatus==='offered'||prior.questionStatus==='accepted')&&
-        !poll&&!source_id&&!draft_id&&!parsed.data.new_work&&
+        !poll&&!source_id&&!draft_id&&!parsed.data.new_work;
+      const currentTurn={id:latest.id,text:latest.text,createdAt:latest.createdAt};
+      const askForLatest=()=>({...reject('ambiguous_turn'),
+        instruction:'No request recorded. Ask the client to restate their latest instructions, including what should stay on hold. Do not retry this turn, treat it as new work or send a draft.'});
+      const catchUp=canRecover&&!selection&&parsed.data.work_id===matter?
+        catchUpInstructions(prior,currentTurn,verifiedMessages!):undefined;
+      if(catchUp==='ambiguous'||(catchUp&&parsed.data.reply_to!==expected))return askForLatest();
+      const hold=prior.scope&&!poll&&pausedTask(prior.scope.tasks,latest.text);
+      const pauses=catchUp?.pauses??[];
+      if(hold)pauses.push({...currentTurn,task:hold});
+      const exactQuestion=canRecover&&cases.length===1&&!pending!.choices.length&&!pending!.questions&&
         (reply_to===expected||possibleContinuation(latest.text));
-      const context=canRecover?recoverPlainAnswers(verifiedMessages!,anchor!,
-        {id:latest.id,text:latest.text,createdAt:latest.createdAt},pending!.text,owner,this.options.send?.matchesNotice):[];
+      const context=catchUp?.facts??(exactQuestion?recoverPlainAnswers(verifiedMessages!,anchor!,currentTurn,
+        pending!.text,owner,this.options.send?.matchesNotice):[]);
       const state:RecordOfWork={...prior,caller,recovery:undefined,results:prior.results??[],turns:[...(prior.turns??[]),
-        {id:latest.id,text:latest.text,createdAt:latest.createdAt,inReplyTo:answered,
+        {...currentTurn,inReplyTo:answered,
           ...(context.length?{context}:{}),
+          ...(pauses.length?{recoveredPauses:pauses}:{}),
           pollId:poll?reply_to:undefined,selected:poll&&!withdrawn?poll[2]:undefined}],questionStatus:undefined,blocked:undefined,waitingGroups:undefined,
         ...(source_id||draft_id?{sourceId:source_id,draftId:draft_id}:{})};
       if(withdrawn){
@@ -340,7 +358,8 @@ export class LegalHarness {
             {...t,action:'wait',immediate:null,authority:null,gaps:[...new Set([...t.gaps,answered!.text])].slice(-12)}:t)};
         state.planned=current.revision+1;
       }
-      const status=await ledger.update(owner,matter,messageId,current.revision,state,{kind:'legal',payload:{}},current.stateVersion);
+      const status=await ledger.update(owner,matter,messageId,current.revision,state,{kind:'legal',payload:{}},current.stateVersion,catchUp?.events);
+      if(status==='context_conflict')return askForLatest();
       if(status==='stale'){
         if(recovered)return reject('conflicting_revision');
         continue;
@@ -361,8 +380,7 @@ export class LegalHarness {
         const offer:Offer=q=>{
           if(!waiting)return false;
           waiting=false;clearTimeout(timer);
-          resolve(reply({status:'clarify',work_id:matter,question_id:questionId(messageId,q),question:q.text,choices:q.choices,
-            instruction:'Ask once here, verbatim. With choices use native ask_question with the exact question and options in order, or number them if unavailable. With no choices send the entire text once. Accept typed answers and explicit skip. Pass the next reply with work_id and reply_to set to question_id.'}));
+          resolve(reply(clarification(matter,questionId(messageId,q),q)));
           return true;
         };
         const claimFailure=()=>{
@@ -443,6 +461,37 @@ export class LegalHarness {
       };
       const fingerprint=(turnId:string,key:string,output:Parameters<Send>[3])=>send.credentialScope?
         sha256(JSON.stringify([send.credentialScope,owner,turnId,key,output.filename,output.text,output.bytes&&sha256(output.bytes)])):undefined;
+      if(job.kind==='question_check'){
+        // This job can only ask the same pending question. Never run intake,
+        // compose or dispatch an artifact here, even on a recovered lease.
+        const anchor=state.turns.at(-1)!;
+        const q=state.scope?.question;
+        const {history}=this.options;
+        if(q&&history.messages&&send.credentialScope&&state.planned===revision&&
+          state.caller.owner===owner&&anchor.id===messageId&&
+          (state.questionStatus==='offered'||state.questionStatus==='unknown')&&
+          state.scope?.tasks.some(t=>t.key===q.task&&t.action==='wait')){
+          const previous=await ledger.disposition(job,'question');
+          if(previous==='sent')state.questionStatus='accepted';
+          else if(previous!=='withheld'&&needsQuestion(await history.messages(owner),anchor,q.text)){
+            const output={text:questionText(q),fallback:{anchor,question:q.text}};
+            const result=await ledger.deliver(job,'question',(s,receipt)=>
+              send(owner,messageId,'question',output,AbortSignal.any([signal,s]),receipt),
+              fingerprint(messageId,'question',output));
+            if(result==='sent')state.questionStatus='accepted';
+            else if(result==='unknown'){
+              state.questionStatus='unknown';
+              if(job.attempt<5){
+                await save();
+                await ledger.retry(job,job.attempt*5000);
+                return;
+              }
+            }
+          }
+        }
+        await ledger.finish(job,state);
+        return;
+      }
       const artifact=async(entry:RecordOfWork['results'][number])=>{
         const file=entry.draftId?await store.getDraft(entry.draftId,owner):undefined;
         if(entry.draftId){
@@ -511,12 +560,15 @@ export class LegalHarness {
         return result==='sent'?'accepted' as const:'unknown' as const;
       };
       const ask=async(question:NonNullable<Scope['question']>)=>{
-        const text=[question.text,...question.choices.map((c,i)=>(i+1)+'. '+c),
-          ...(question.choices.length?['Reply with a number or in your own words.']:[])].join('\n');
+        const text=questionText(question);
         // An offer to Maru is not a provider receipt. Preserve the exact
         // pending question for status recovery without logging a false send.
-        if(offer&&await ledger.save(job,state)&&(await this.options.history.latest(owner)).id===messageId&&offer(question))state.questionStatus='offered';
-        else if(await ledger.disposition(job,'question')==='sent')state.questionStatus='accepted';
+        if(offer&&(await this.options.history.latest(owner)).id===messageId){
+          state.questionStatus='offered';
+          await save();
+          if(offer(question))return;
+        }
+        if(await ledger.disposition(job,'question')==='sent')state.questionStatus='accepted';
         else {
           const result=await dispatch('question',{text});
           state.questionStatus=result==='withheld'?undefined:result;
@@ -625,7 +677,10 @@ export class LegalHarness {
         await ledger.retry(job,Math.max(job.attempt*5000,priorRetryAfter-Date.now()));
         return;
       }
-      await ledger.finish(job,state);
+      const checkQuestion=!!(send.credentialScope&&this.options.history.messages&&
+        state.questionStatus==='offered'&&state.scope?.question&&
+        tasks.some(t=>t.key===state.scope?.question?.task&&t.action==='wait'));
+      await ledger.finish(job,state,checkQuestion);
     }catch(error){
       if(error instanceof TaskContinuityError){
         if(signal.aborted)return 'ownership_lost';
@@ -637,7 +692,7 @@ export class LegalHarness {
           'task-continuity-failed',{text:continuityNotice},AbortSignal.any([signal,s]),receipt));
         return failed?'task_continuity':'ownership_lost';
       }
-      if(!controller.signal.aborted&&job.attempt>=5){
+      if(!controller.signal.aborted&&job.attempt>=5&&job.kind!=='question_check'){
         const current=await ledger.read(owner,matter);
         const turn=current.revision===revision&&(current.state as RecordOfWork).turns?.at(-1);
         if(turn)await ledger.deliver(job,'intake-failed',(s,receipt)=>send(owner,turn.id,'intake-failed',
