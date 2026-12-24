@@ -71,9 +71,23 @@ async function open(t,board,blocked=false,preview=false,reduced=false){
     }).observe(document,{subtree:true,childList:true});
   });
   await page.bringToFront();
-  await page.goto(url);
   if(blocked){
+    // Playwright's Chromium function calls set userGesture. An early locator
+    // can unlock Web Audio before the player checks autoplay. Observe the
+    // real prompt from inside the page before making any locator calls.
+    await page.addInitScript(()=>{
+      const observer=new MutationObserver(()=>{
+        if(!document.querySelector('[data-start]:not([hidden])'))return;
+        observer.disconnect();
+        console.debug('board awaiting gesture');
+      });
+      observer.observe(document,{subtree:true,childList:true,attributes:true,attributeFilter:['hidden']});
+    });
     try{
+      await Promise.all([
+        page.waitForEvent('console',message=>message.text()==='board awaiting gesture'),
+        page.goto(url),
+      ]);
       await page.locator('[data-start]').waitFor();
     }catch(error){
       t.diagnostic(JSON.stringify({posts,errors,board:await page.evaluate(()=>({
@@ -84,7 +98,7 @@ async function open(t,board,blocked=false,preview=false,reduced=false){
       }))}));
       throw error;
     }
-  }
+  }else await page.goto(url);
   return {page,posts};
 }
 test('opens blank, draws to the audio clock, pauses and replays without another POST',async t=>{
