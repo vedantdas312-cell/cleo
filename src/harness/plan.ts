@@ -6,7 +6,7 @@ import { draftSkillRoute, type DraftSkillCaller } from '../draft-skill-gate.ts';
 import type { LegalSkillLibrary } from '../legal-skills.ts';
 import type { AgentInput } from './agents.ts';
 import {isWorkerNotice} from './worker-notice.ts';
-import {directDocumentRequest,namedPause,type RecoveredPause} from './recovery.ts';
+import {requestedDocuments,namedPause,type RecoveredPause} from './recovery.ts';
 
 export type Run = (input: AgentInput) => Promise<string>;
 export type Evidence = {id:string; text:string};
@@ -71,7 +71,7 @@ export type RecordOfWork = {
 };
 
 export class TaskContinuityError extends Error {
-  readonly reason:'duplicate'|'missing'|'type_changed'|'held_replacement'|'requested_documents';
+  readonly reason:'duplicate'|'missing'|'type_changed'|'held_replacement'|'requested_documents'|'missing_hold';
   readonly taskKeys:string[];
 
   constructor(reason:TaskContinuityError['reason'],taskKeys:string[]) {
@@ -214,16 +214,19 @@ export function requiredRequestTypes(state:RecordOfWork){
     for(const type of turn.recoveredDocumentTypes??[])if(!required.includes(type))required.push(type);
     const addition=/^(?:and |please )?also[, ]+(.+)$/iu.exec(turn.text.trim());
     if(!addition)continue;
-    const types=directDocumentRequest(addition[1]);
-    if(!types)continue;
-    const distinct=types.length===1&&/\b(?:another|separate|additional)\b/iu.test(addition[1]);
-    for(const type of types)if(distinct||!required.includes(type))required.push(type);
+    for(const {type,distinct} of requestedDocuments(addition[1])??[]){
+      if(distinct||!required.includes(type))required.push(type);
+    }
   }
   if(required.length>priorCount)return required;
 }
 
+function pendingHeldTypes(state:RecordOfWork){
+  return new Set(state.turns.slice(state.planned??0).flatMap(turn=>turn.heldDocumentTypes??[]));
+}
+
 function restrictDocumentKeys(state:RecordOfWork,tasks:PlannedTasks['tasks']){
-  const held=new Set(state.turns.slice(state.planned??0).flatMap(turn=>turn.heldDocumentTypes??[]));
+  const held=pendingHeldTypes(state);
   return tasks.filter(task=>held.has(task.type)).map(task=>task.key);
 }
 
@@ -246,6 +249,10 @@ function checkTaskContinuity(next:PlannedTasks,state:RecordOfWork){
       tasks.filter(t=>t.type===type).length!==requested.filter(t=>t===type).length))
       throw new TaskContinuityError('requested_documents',requested);
   }
+  // An early hold can arrive before the full document list is known.
+  // Require its task even when there is no exact list to compare against.
+  const omitted=[...pendingHeldTypes(state)].filter(type=>!next.tasks.some(t=>t.type===type));
+  if(omitted.length)throw new TaskContinuityError('missing_hold',omitted);
   // A new task key cannot bypass a current or previously saved hold.
   // Distinct documents already on the matter retain their own permissions.
   const prior=state.scope?.tasks??[];
@@ -377,7 +384,7 @@ export async function intake(run:Run,library:LegalSkillLibrary,state:RecordOfWor
     requiredDocumentTypes:requiredRequestTypes(state)};
   const plan=async(correction?:{reason:TaskContinuityError['reason'];taskKeys:string[]})=>{
     const instructions=correction?intakeInstructions+
-      ' The preceding plan failed its task continuity check. Correct the listed keys or, for requested_documents, document types. Return the complete plan, with each prior key exactly once and one document for each requiredDocumentTypes entry, preserving repeated entries. For held_replacement keep the named task paused without an active replacement of its type. Use the authenticated turns to decide what to prepare and what to pause.':
+      ' The preceding plan failed its task continuity check. Correct the listed keys or, for requested_documents, document types. Return the complete plan, with each prior key exactly once and one document for each requiredDocumentTypes entry, preserving repeated entries. For missing_hold include the omitted document types as paused tasks with delivery hold. For held_replacement keep the named task paused without an active replacement of its type. Use the authenticated turns to decide what to prepare and what to pause.':
       intakeInstructions;
     const proposed=await structured(run,compatible,instructions,{...input,correction},signal,skills,inputScope);
     const {tasks,aliases}=restoreIntakeKeys(proposed.tasks,state);

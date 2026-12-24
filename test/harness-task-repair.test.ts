@@ -45,6 +45,42 @@ test('an explicit additional NDA keeps the existing one and requires another key
   assert.deepEqual(result.tasks.map(t=>t.key),['nda_a','nda_b']);
 });
 
+test('a planner cannot omit an early hold even without a complete document list',async()=>{
+  const nda=prepare(task('nda','nda','Vendor NDA.'));
+  const prior:RecordOfWork={caller,results:[],turns:[
+    {id:'a',text:'I need some help with a vendor NDA and a privacy policy.',createdAt:'2026-01-01'},
+    {id:'b',text:'Hold the NDA.',heldDocumentTypes:['nda'],createdAt:'2026-01-02'},
+  ]};
+  let attempts=0;
+  const result=await planWith(async({prompt})=>{
+    if(++attempts===1)return model(plan([prepare(privacy)]));
+    assert.deepEqual(JSON.parse(prompt).correction,{reason:'missing_hold',taskKeys:['nda']});
+    return model(plan([prepare(privacy),nda]));
+  },prior);
+  assert.deepEqual(result.tasks.map(t=>[t.key,t.action,t.delivery]),[
+    ['privacy','prepare','here'],['nda','pause','hold'],
+  ]);
+  await assert.rejects(planWith(async()=>model(plan([prepare(privacy)])),prior),TaskContinuityError);
+});
+
+test('a mixed addition counts another NDA without doubling the unqualified document',async()=>{
+  const a=prepare(task('nda_a','nda','Agreement for Vendor A.'));
+  const b=prepare(task('nda_b','nda','Agreement for Vendor B.'));
+  for(const [request,existing] of [
+    ['Please also draft another NDA and a privacy policy.',[a]],
+    ['Please also draft a privacy policy and an additional NDA.',[a,prepare(privacy)]],
+  ] as const){
+    const prior=state(plan([...existing]));
+    prior.planned=1;
+    prior.turns[1].text=request;
+    const result=await planWith(async({prompt})=>{
+      assert.deepEqual(JSON.parse(prompt).requiredDocumentTypes.sort(),['nda','nda','privacy_policy']);
+      return model(plan([a,b,prepare(privacy)]));
+    },prior);
+    assert.deepEqual(result.tasks.map(t=>t.key),['nda_a','nda_b','privacy']);
+  }
+});
+
 test('adding a policy preserves two distinct NDAs and their separate permissions',async()=>{
   const a=prepare(task('nda_a','nda','Agreement for Vendor A.'));
   const b=pause(task('nda_b','nda','Agreement for Vendor B.'));

@@ -54,7 +54,7 @@ const documentType=(name:string)=>Object.keys(documentAliases).find(type=>aliase
 
 // Require a complete request naming supported documents, with a restricted
 // grammar for work that arrives without a matter ID.
-export function directDocumentRequest(text:string):string[]|undefined{
+export function requestedDocuments(text:string){
   if(text.length>500||/[\r\n\[\]<>@/\\\x60"“”]|\p{Cf}/u.test(text))return;
   const wording=text.trim().replace(/[.!?]\s+(?:i (?:don['’]?t know|am not sure)|idk|not sure) what (?:i(?:['’]?m| am) supposed to|to) (?:put|include) in (?:them|it|either(?: of (?:them|those))?|those|these)[.!?]?$/iu,'');
   const request=/^(?:(?:hey|hi|teya|okay|ok|alright|please|fuck it)[, ]+)*(?:(?:can|could|would) (?:you|u) )?(?:(?:please|just) )*(?:(?:draft|write|prepare|create|make|put together)(?: (?:me|us))?|(?:i|we) (?:need|want)) (.+?)[.!?]?$/iu.exec(wording)?.[1];
@@ -62,11 +62,16 @@ export function directDocumentRequest(text:string):string[]|undefined{
   const names=request.replace(/ for (?:(?:our|my|the|this) (?:app|product|service|site|website|company|business|project|designer|freelancer|contractor)|her|him|them|us)(?: please)?$/iu,'')
     .replace(/\bterms and conditions\b/giu,'terms of use')
     .split(/,\s*(?:and\s+)?|\s+(?:and|&)\s+/iu);
-  const types=names.map(name=>documentType(name.replace(/^(?:(?:an?|the) )?(?:new|separate|unrelated|another) /iu,'')));
+  const qualifier=/^(?:(?:an?|the) )?(?:new|separate|unrelated|another|additional) /iu;
+  const types=names.map(name=>documentType(name.replace(qualifier,'')));
   if(types.length>4||types.some(type=>!type)||new Set(types).size!==types.length)return;
   if(names.some(name=>documentName(name)==='terms')&&!types.includes('privacy_policy')&&
     !/\bfor (?:our|my|the|this) (?:app|product|service|site|website)\b/iu.test(request))return;
-  return types as string[];
+  return types.map((type,index)=>({type:type!,distinct:qualifier.test(names[index])}));
+}
+
+export function directDocumentRequest(text:string){
+  return requestedDocuments(text)?.map(document=>document.type);
 }
 
 export function namedPause(text:string,known:string[]=[]){
