@@ -197,6 +197,25 @@ export class HarnessLedger {
     });
   }
 
+  // Record one recovery ask without advancing the revision, recording an
+  // event, or superseding jobs: the client turn was not accepted, so the
+  // matter itself must not move. Returns the consecutive-ask count for
+  // this pending question, or undefined when the matter moved meanwhile.
+  async noteRecoveryAsk(owner:string,matter:string,revision:number,stateVersion:number,
+    questionId:string|undefined):Promise<number|undefined>{
+    const {rows}=await this.pool.query<{count:number}>(`
+      UPDATE teya_harness_matters
+      SET state_version = state_version + 1,
+        state = jsonb_set(state,'{recoveryAsks}',
+          jsonb_build_object('questionId',$5::text,'count',
+            CASE WHEN state->'recoveryAsks'->>'questionId' IS NOT DISTINCT FROM $5::text
+              THEN COALESCE((state->'recoveryAsks'->>'count')::int,0) + 1 ELSE 1 END))
+      WHERE owner = $1 AND matter = $2 AND revision = $3 AND state_version = $4
+      RETURNING (state->'recoveryAsks'->>'count')::int AS count
+    `,[owner,matter,revision,stateVersion,questionId??null]);
+    return rows[0]?.count;
+  }
+
   async claim(leaseMs = 300_000, owner?: string, matter?: string): Promise<HarnessJob | null> {
     const leaseId = randomUUID();
     for (;;) {

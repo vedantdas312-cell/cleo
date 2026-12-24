@@ -20,7 +20,7 @@ export function clientPromptTurns(turns:Turn[]){
 }
 export const foundations = ['teya-client-scope','urp-sp2-information-gap-analysis',
   'urp-ip4-information-sufficiency-calibration','urp-mc12-depth-calibration'];
-const line = z.string().trim().min(1).max(500).regex(/^[^\r\n]+$/u);
+const line = z.string().trim().min(1).max(500).regex(/^(?:(?!\{\{|\}\})[^\r\n])+$/u);
 const key = z.string().regex(/^[a-z][a-z0-9_-]{0,47}$/);
 const documentTypes = draftSkillRoute(null,true).supported_draft_types!;
 const fullInstruction = z.string().trim().min(1).max(12000).nullable();
@@ -65,6 +65,9 @@ export type RecordOfWork = {
   results: {key:string; revision:number; version:number; draftId?:string; outputHash?:string; answer?:string; summary?:string; citations?:{id:string;quote:string}[];
     publicSources?:Evidence[]; working:boolean; status:'private'|'ready'|'accepted'|'unknown'|'withheld'; skills:string[]}[];
   recovery?:{revision:number;outcome:'needs_confirmation'|'confirmation_accepted'};
+  // Consecutive identical recovery asks for one pending question. Reset
+  // whenever a turn is recorded; see the loop-breaker in service.ts.
+  recoveryAsks?:{questionId?:string;count:number};
   unresolved?:RecordOfWork['results'];
   questionStatus?:'offered'|'accepted'|'unknown'; blocked?:string[]; waitingGroups?:string[];
   deferredQuestions?:NonNullable<Scope['question']>[];

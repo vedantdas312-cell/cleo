@@ -36,9 +36,15 @@ export function unchangedAfter(messages:Message[],anchor:Pick<Message,'id'|'crea
       receipts.set(row.id,time);
       continue;
     }
-    const match=[...receipts].find(([id,start])=>time>start&&matchesNotice?.(owner,id,row.text));
-    if(!match)return false;
-    receipts.delete(match[0]);
+    const anchors=[...receipts].filter(([,start])=>time>start).map(([id])=>id);
+    if(!anchors.length)return false;
+    // A single result consumes only its own anchor; one batched notice
+    // can carry receipts for several earlier turns and consumes them all.
+    const single=anchors.find(id=>matchesNotice?.(owner,id,row.text));
+    if(single)receipts.delete(single);
+    else if(matchesNotice?.(owner,anchors,row.text))
+      for(const id of anchors)receipts.delete(id);
+    else return false;
   }
   return true;
 }

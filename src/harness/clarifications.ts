@@ -3,7 +3,7 @@
 import {z} from 'zod';
 import {formatClarifyingAnswers,offersSpecificDetails} from './clarification-guidance.ts';
 
-const line=z.string().trim().min(1).regex(/^[^\r\n]+$/u);
+const line=z.string().trim().min(1).regex(/^(?:(?!\{\{|\}\})[^\r\n])+$/u);
 const option=z.strictObject({label:line.max(60),description:line.max(120).optional()});
 export const questions=z.array(z.strictObject({
   header:line.max(12),question:line.max(240),multiSelect:z.boolean().optional(),

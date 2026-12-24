@@ -74,7 +74,7 @@ test('verified inbound recovery skips only authenticated worker notices and keep
   const latest={id:'latest',direction:'inbound' as const,text:'additional facts',createdAt:time(5)};
   const history=new History('synthetic','line',async()=>'+15555550199');
   history.messages=async()=>[original,notice,latest];
-  const matches=(owner:string,anchor:string,text:string|null)=>owner==='owner'&&anchor==='original'&&text===notice.text;
+  const matches=(owner:string,anchor:string|string[],text:string|null)=>owner==='owner'&&[anchor].flat().includes('original')&&text===notice.text;
   const verified=await history.verifiedForTool('owner','latest','Original request\nadditional facts',original,matches);
   assert.equal(verified.latest.id,'latest');
   history.messages=async()=>[original,notice];
