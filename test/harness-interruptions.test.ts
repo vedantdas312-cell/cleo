@@ -8,7 +8,7 @@ import {LegalSkillLibrary} from '../src/legal-skills.ts';
 import {DraftSkillGate} from '../src/draft-skill-gate.ts';
 import {HarnessLedger} from '../src/harness/ledger.ts';
 import {LegalHarness} from '../src/harness/service.ts';
-import {validateScope,type RecordOfWork,type Run,type Scope,type Task} from '../src/harness/plan.ts';
+import {requiredSkills,validateScope,type RecordOfWork,type Run,type Scope,type Task} from '../src/harness/plan.ts';
 import {plainFact} from '../src/harness/recovery.ts';
 import {workerNotices} from '../src/harness/worker-notice.ts';
 import type {Message} from '../src/handoff/history.ts';
@@ -221,6 +221,7 @@ test('changing the price mid-draft supersedes the running job and delivers once'
     return JSON.stringify({items:[{key:'agreement',summary:'Price updated.',answer:null,
       draft:{title:'Freelance Agreement',blocks:[{kind:'heading',text:'Fees'},
         {kind:'paragraph',text:'The fee is $6,000, payable 30% upfront and 70% on delivery.'}]},
+      skills_applied:requiredSkills('commercial_agreement').map(id=>({id,where:'Fees'})),
       openSections:[],citations:[]}]});
   };
   const review:Run=async({prompt})=>{
