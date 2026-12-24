@@ -30,6 +30,21 @@ const model=(s:Scope)=>JSON.stringify({...s,tasks:s.tasks.map(t=>({...t,authorit
 const library=new LegalSkillLibrary();
 const planWith=(run:Run,prior:RecordOfWork)=>intake(run,library,prior,[],undefined,new AbortController().signal);
 
+test('an explicit additional NDA keeps the existing one and requires another key',async()=>{
+  const a=prepare(task('nda_a','nda','Agreement for Vendor A.'));
+  const b=prepare(task('nda_b','nda','Agreement for Vendor B.'));
+  const prior=state(plan([a]));
+  prior.planned=1;
+  prior.turns[1].text='Please also draft another NDA.';
+  let count=0;
+  const result=await planWith(async({prompt})=>{
+    assert.deepEqual(JSON.parse(prompt).requiredDocumentTypes,['nda','nda']);
+    return model(plan(++count===1?[a]:[a,b]));
+  },prior);
+  assert.equal(count,2);
+  assert.deepEqual(result.tasks.map(t=>t.key),['nda_a','nda_b']);
+});
+
 test('adding a policy preserves two distinct NDAs and their separate permissions',async()=>{
   const a=prepare(task('nda_a','nda','Agreement for Vendor A.'));
   const b=pause(task('nda_b','nda','Agreement for Vendor B.'));

@@ -76,6 +76,9 @@ test('a bare acknowledgement attached to a question asks for an answer without g
   const result=await submit();
   assert.equal(result.status,'unverified');
   assert.match(String(result.instruction),/Ask once which answer/);
+  const noQuestionId=await submit({workflow:'legal-v1',work_id:matter});
+  assert.equal(noQuestionId.status,'unverified');
+  assert.match(String(noQuestionId.instruction),/Ask once which answer/);
   assert.equal(writes.length,0);
 });
 

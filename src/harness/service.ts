@@ -173,13 +173,9 @@ export class LegalHarness {
     const messageId=latest.id;
     caller={...caller,messageId};
     const reply=<T extends object>(value:T)=>this.options.send?.stampNotice?.(owner,messageId,providerId,value)??value;
-    if(!parsed.data.status_only&&!source_id&&!draft_id&&isHarmlessAcknowledgment(latest.text)){
-      if(reply_to)return reply({...reject('reply_option_mismatch'),
-        instruction:'No answer recorded. A bare acknowledgment cannot authorize a choice. Ask once which answer they meant and wait. Do not retry, start work or send a draft.'});
-      return reply({status:'acknowledgment',instruction:'No change. This acknowledgment starts no work and answers no question. Do not retry, promise progress or send a reply.'});
-    }
-    if(source_id&&!await store.getSource(source_id,owner))return reject('unknown_source');
-    if(draft_id&&!await store.getDraft(draft_id,owner))return reject('unknown_draft');
+    const acknowledgment=!parsed.data.status_only&&isHarmlessAcknowledgment(latest.text);
+    if(!acknowledgment&&source_id&&!await store.getSource(source_id,owner))return reject('unknown_source');
+    if(!acknowledgment&&draft_id&&!await store.getDraft(draft_id,owner))return reject('unknown_draft');
     // Prioritize visible anchors before the lookup limit so old conversations
     // cannot crowd out every active matter. Recorded events always come first.
     const visibleTurns=verifiedMessages?.filter(m=>m.direction==='inbound').map(m=>m.id);
@@ -188,6 +184,12 @@ export class LegalHarness {
     const hasAnchor=(turn:Pick<Message,'id'|'text'|'createdAt'>|undefined)=>!!turn&&verifiedMessages?.some(
       row=>row.direction==='inbound'&&row.id===turn.id&&row.text===turn.text&&row.createdAt===turn.createdAt);
     const visibleCases=visibleTurns?cases.filter(c=>visibleTurns.includes(c.turn)):cases;
+    if(acknowledgment){
+      if(reply_to||work_id&&visibleCases.some(c=>c.matter===work_id&&c.pending))
+        return reply({...reject('reply_option_mismatch'),
+          instruction:'No answer recorded. A bare acknowledgment cannot authorize a choice. Ask once which answer they meant and wait. Do not retry, start work or send a draft.'});
+      return reply({status:'acknowledgment',instruction:'No change. This acknowledgment starts no work and answers no question. Do not retry, promise progress or send a reply.'});
+    }
     const resolveWork=(instruction:string)=>({status:'resolve_work',matches:visibleCases.slice(0,20)
       .map(c=>({work_id:c.matter,types:c.types})),instruction});
     const staleBinding=()=>({...reject('ambiguous_turn'),instruction:'No request recorded. The selected work is not linked to this conversation turn. '+

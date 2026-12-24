@@ -162,7 +162,29 @@ test('a late stamped request cannot be consumed as an OK or create a case from t
   add('Ok');
   assert.equal((await submit({},earlier)).status,'unverified');
   assert.equal((await submit()).status,'acknowledgment');
+  for(const field of ['source_id','draft_id'])
+    assert.equal((await submit({[field]:'d'.repeat(64)})).status,'acknowledgment');
   assert.equal((await ledger.workForOwner(caller.owner)).length,1);
+});
+
+test('an updated request cannot invert a previously recorded pause while planning',{skip:!database},async t=>{
+  const {add,submit,ledger}=await fixture(t);
+  add(request);
+  const first=await submit();
+  assert.ok('work_id' in first&&typeof first.work_id==='string');
+  const work_id=first.work_id;
+  add('Hold the NDA.');
+  assert.equal((await submit({work_id})).status,'queued');
+  add('Updated request, hold the freelance contract and draft the NDA.');
+  const outcome=await submit({work_id});
+  assert.equal(outcome.status,'queued');
+  const state=(await ledger.read(caller.owner,work_id)).state as RecordOfWork;
+  const result=await intake(async()=>JSON.stringify({goal:'Contracts',depth:'Plain',facts:[],question:null,
+    tasks:['commercial_agreement','nda'].map(type=>({
+      key:type,type,group:type,objective:type,action:'prepare',delivery:'here',
+      gaps:[],decision:'Prepare it.',specialists:[],authority:false,immediate:false}))}),
+    new LegalSkillLibrary(),state,[],undefined,AbortSignal.timeout(5000));
+  assert.deepEqual(result.tasks.map(t=>[t.action,t.delivery]),[['pause','hold'],['pause','hold']]);
 });
 
 test('a new request cannot inherit an old visible matter merely because that matter has recorded events',{skip:!database},async t=>{

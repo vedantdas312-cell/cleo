@@ -208,18 +208,18 @@ export function unplannedPauses(state:RecordOfWork){
 
 export function requiredRequestTypes(state:RecordOfWork){
   const pending=state.turns.slice(state.planned??0);
-  const required=new Set<string>();
+  const required:string[]=(state.scope?.tasks??[]).filter(t=>t.type!=='answer').map(t=>t.type);
+  const priorCount=required.length;
   for(const turn of pending){
-    for(const type of turn.recoveredDocumentTypes??[])required.add(type);
+    for(const type of turn.recoveredDocumentTypes??[])if(!required.includes(type))required.push(type);
     const addition=/^(?:and |please )?also[, ]+(.+)$/iu.exec(turn.text.trim());
     if(!addition)continue;
     const types=directDocumentRequest(addition[1]);
     if(!types)continue;
-    for(const type of types)required.add(type);
+    const distinct=types.length===1&&/\b(?:another|separate|additional)\b/iu.test(addition[1]);
+    for(const type of types)if(distinct||!required.includes(type))required.push(type);
   }
-  if(!required.size)return;
-  const prior:string[]=(state.scope?.tasks??[]).filter(t=>t.type!=='answer').map(t=>t.type);
-  return [...prior,...[...required].filter(type=>!prior.includes(type))];
+  if(required.length>priorCount)return required;
 }
 
 function restrictDocumentKeys(state:RecordOfWork,tasks:PlannedTasks['tasks']){
