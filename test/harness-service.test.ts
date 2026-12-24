@@ -9,7 +9,7 @@ import {DraftSkillGate} from '../src/draft-skill-gate.ts';
 import {HarnessLedger} from '../src/harness/ledger.ts';
 import {workerNotices} from '../src/harness/worker-notice.ts';
 import {LegalHarness} from '../src/harness/service.ts';
-import {foundations,scope,validateScope,type RecordOfWork,type Run,type Scope,type Task} from '../src/harness/plan.ts';
+import {foundations,requiredSkills,scope,validateScope,type RecordOfWork,type Run,type Scope,type Task} from '../src/harness/plan.ts';
 import {privateMessenger,type Outgoing,type Send} from '../src/harness/transport.ts';
 import {inspectDocx} from '../src/docx.ts';
 
@@ -30,6 +30,7 @@ const approve:Run=async({prompt})=>{
 };
 function product(working:boolean){
   return {key:'policy',summary:working?'Training is open.':'Updated training.',answer:null,
+    skills_applied:requiredSkills('privacy_policy').map(id=>({id,where:'Training'})),
     draft:{title:'Privacy Policy',blocks:[{kind:'heading',text:'Training'},
       {kind:'paragraph',text:working?'Our provider processes inputs.':'Our provider may not train on client data.'}]},
     openSections:working?['Training']:[],citations:[]};
@@ -256,7 +257,7 @@ test('related policy and terms are reviewed together, held terms stay private un
       return JSON.stringify({...initial,tasks,question:null});
     }
     const original=product(false);
-    return JSON.stringify({items:[original,{...original,key:'terms',draft:{...original.draft,title:'Terms of Use'}}]});
+    return JSON.stringify({items:[original,{...original,key:'terms',skills_applied:requiredSkills('terms_of_use').map(id=>({id,where:'Training'})),draft:{...original.draft,title:'Terms of Use'}}]});
   },review:async input=>{
     const items=JSON.parse(input.prompt).candidate;
     if(items)reviewed.push(items.map((item:{key:string})=>item.key));
@@ -288,7 +289,7 @@ test('an unrelated verified result can leave while another writer is blocked',{s
       ...modelTask,key,group:key,type:'answer',gaps:[],immediate:false}))});
     const key=data.tasks[0].key;
     if(key==='slow')await release.promise;
-    return JSON.stringify({items:[{key,answer:key,summary:null,draft:null,openSections:[],citations:[]}]});
+    return JSON.stringify({items:[{key,answer:key,summary:null,draft:null,openSections:[],citations:[],skills_applied:[]}]});
   },send:async(owner,id,key,out)=>{await options.send(owner,id,key,out);first.resolve();}});
   await service.submit(caller,body);
   await first.promise;
@@ -400,7 +401,7 @@ test('a narrow revision edits the reviewed original and rechecks the exact rebui
       return JSON.stringify({items:[item]});
     }
     edits++;
-    return JSON.stringify({edits:[{before:'30 days',after:'15 days'}],summary:'Updated retention.',citations:[]});
+    return JSON.stringify({edits:[{before:'30 days',after:'15 days'}],summary:'Updated retention.',citations:[],skills_applied:requiredSkills('privacy_policy').map(id=>({id,where:'Retention'}))});
   },review:async input=>{
     if(JSON.parse(input.prompt).candidate)comparisons++;
     return approve(input);
@@ -1044,7 +1045,7 @@ test('concurrent drafting questions keep distinct bindings across restarts for '
         options:choices(key).map(label=>({label}))}]}});
     }
     if(mode!=='explicit correction')assert.ok(packet.turns.some((turn:{inReplyTo?:{task:string}})=>turn.inReplyTo?.task===key));
-    return JSON.stringify({items:[{key,answer:'Explained '+key,summary:null,draft:null,openSections:[],citations:[]}]});
+    return JSON.stringify({items:[{key,answer:'Explained '+key,summary:null,draft:null,openSections:[],citations:[],skills_applied:[]}]});
   };
   const first=await new LegalHarness(options).submit(caller,body);
   await done();
@@ -1327,7 +1328,9 @@ for(const scenario of [
       }
       written.push(...data.tasks.map((item:Task)=>item.type));
       const facts=data.turns[0].context.slice(1).map((fact:{text:string})=>fact.text);
-      return JSON.stringify({items:[{...product(false),key:'current',draft:{title:scenario.title,blocks:[
+      return JSON.stringify({items:[{...product(false),key:'current',
+        skills_applied:requiredSkills(scenario.type).map(id=>({id,where:'Scope'})),
+        draft:{title:scenario.title,blocks:[
         {kind:'heading',text:'Scope'},{kind:'paragraph',text:facts.join(' ')}]}}]});
     },review:async input=>{
       const packet=JSON.parse(input.prompt);

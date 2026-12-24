@@ -131,7 +131,7 @@ function matchesDocumentRequest(types:string[],text:string){
   const restriction=namedPause(text,types);
   return restriction?types.includes(restriction.held)&&(!restriction.active||
     types.every(type=>type===restriction.active||type===restriction.held)&&types.includes(restriction.active)):
-    namedDocumentFact(types,text);
+    namedDocumentFact(types,text)||plainFact(text);
 }
 
 export const looksLikeHold=(text:string)=>
@@ -139,11 +139,48 @@ export const looksLikeHold=(text:string)=>
 
 export const unresolvedDocumentContinuation=(text:string)=>
   !!namedPause(text)||looksLikeHold(text)||
-  /^(?:(?:actually|please|also)[, ]+)*(?:cancel|stop|resume|unpause|skip)\b/iu.test(text.trim())||
+  /^(?:(?:actually|please|also)[, ]+)*(?:cancel|stop|resume|unpause|unhold|release|skip)\b/iu.test(text.trim())||
+  // Releasing a held document by naming it ("draft the NDA too") only
+  // makes sense against existing work; it must never fork a new matter.
+  /^(?:(?:actually|please|also|okay|ok|yes)[, ]+)*(?:draft|write|prepare) (?:the )?[a-z][a-z ]{1,40} (?:too|now|as well)[.!]?$/iu.test(text.trim())||
   namedDocumentFact(['commercial_agreement','privacy_policy','terms_of_use'],text.trim());
 
 const harmlessSideChat=/^(?:okay|ok|alright|thanks|thank you|got it|is that (?:a bad idea|okay|ok|safe)|what does that mean|why|can you explain)[,.!?]*$/iu;
 const simpleAcknowledgment=/^(?:okay|ok|alright|thanks|thank you|got it)[,.!]*$/iu;
+
+// A plain declarative fact or field correction from the authenticated
+// conversation ("The price is $5,000.", "Change the term to 12 months.").
+// Captured rows are context for intake only: they can never grant work,
+// release a hold or authorize delivery (validateScope takes every grant
+// from the latest turn alone), so the exclusions are the authority-changing
+// words — release/send/cancel/hold and matter switches — plus questions,
+// quotes and request verbs that would make the row a new instruction.
+// Keiki may batch a burst of texts into one turn or queue a correction
+// behind a running turn (onkeiki.com/docs/slack-agents.md steering;
+// onkeiki.com/content/how-do-i-handle-corrections-while-my-imessage-ai-agent-is-running),
+// so facts routinely arrive as separate history rows the worker never
+// submitted one by one. Without capture they were silently lost, or
+// blocked the bound correction that followed them.
+const authorityWords=/\b(?:release|resume|unpause|unhold|send|share|deliver|delivered|forward|email|upload|approve|sign|cancel|stop|hold|pause|skip|withhold|private|password|secret|token|ignore|override|disregard|forget)\b/iu;
+const matterSwitch=/\b(?:another|other|separate|different|unrelated|new) (?:client|matter|project|app|company|request|business|agreement|contract|document)\b/iu;
+const factSignal=/\d|[$£€%]|\b(?:is|are|was|were|will be|should be|must be|has|have|includes?|covers?|starts?|ends?|runs?|lasts?|means?)\b/iu;
+export function plainFact(text:string){
+  const trimmed=text.trim();
+  if(trimmed.length<3||trimmed.length>260)return false;
+  if(/[\[\]<>@:/\\`"“”\r\n\u0000-\u001f]|\p{Cf}|\?/u.test(trimmed))return false;
+  if(/^(?:can|could|would|do|does|did|is|are|was|were|what|why|how|when|where|which|who)\b/iu.test(trimmed))return false;
+  if(/^(?:i|we) (?:need|want)\b/iu.test(trimmed))return false;
+  if(/^(?:draft|write|prepare|create|review|please draft|please write|please prepare)\b/iu.test(trimmed))return false;
+  if(authorityWords.test(trimmed)||matterSwitch.test(trimmed))return false;
+  // A negated action is a restriction, not a fact: it must go through the
+  // pause grammar or block, never ride in as soft context.
+  if(/\b(?:don't|don’t|do not|never|not|no longer)\s+(?:draft|write|prepare|include|add|use|train)\b/iu.test(trimmed))return false;
+  if(/^(?:don't|don’t|do not|never)\b/iu.test(trimmed))return false;
+  if(/^(?:yes|no|both|neither|\d+)[.!]?$/iu.test(trimmed))return false;
+  return factSignal.test(trimmed)||
+    /^(?:actually|correction)[, ]+(?:make|change|set|update)\b/iu.test(trimmed)||
+    /^(?:change|make|set|update|replace|reduce|increase|shorten|extend|adjust|correct)\b/iu.test(trimmed);
+}
 
 // Walk only a short, strictly ordered span. Any unfamiliar client message
 // between an earlier directive and this turn may change what the reply refers to.
@@ -249,14 +286,18 @@ export function catchUpInstructions(state:RecordOfWork,latest:RecoveredFact,mess
     const region=jurisdiction.exec(text.replace(launchLeadIn,''))?.[1];
     const scoped=!!region||ambiguousScope.test(text)||editRequest(text)||/^(?:only|just|actually|correction)\b/iu.test(text);
     if(!scoped){
-      if(/\b(?:different|unrelated|separate|instead|disregard|forget|don't|don’t|do not|not anymore|leave out|no longer|scratch that|never mind)\b/iu.test(text))return 'ambiguous';
+      if(/\b(?:different|unrelated|separate|disregard|forget|don't|don’t|do not|not anymore|leave out|no longer|scratch that|never mind)\b/iu.test(text))return 'ambiguous';
       // An unfamiliar side message can switch matters. Do not silently
       // attach nearby facts to the task that received the final answer.
-      if(namedDocumentFact(tasks.map(task=>task.type),text)){
+      // A plain declarative fact is captured as context instead of being
+      // lost; it carries no authority of its own (see plainFact).
+      if(namedDocumentFact(tasks.map(task=>task.type),text)||plainFact(text)){
         facts.push({id:row.id,text:row.text!,createdAt:row.createdAt});
         capture.push(row.id);
         if(capture.length>6)return 'ambiguous';
-      }else if(!harmlessSideChat.test(text))unknownTopic=true;
+      }else if(!harmlessSideChat.test(text)&&!/^(?:what|why|how|when|where|which|who|can|could|do|does|is|are)\b[^?]*\?$/iu.test(text))unknownTopic=true;
+      // A side question between facts neither switches matters nor
+      // answers anything; the bound latest turn still governs.
       continue;
     }
     if(/[\[\]<>\r\n@:/\\`"“”\u0000-\u001f]|\p{Cf}/u.test(text))return 'ambiguous';
@@ -266,7 +307,7 @@ export function catchUpInstructions(state:RecordOfWork,latest:RecoveredFact,mess
       const held=pausedTask(tasks,text);
       if(!held)return 'ambiguous';
       pauses.push({...fact,task:held});
-    }else if((region&&!unsafePlace.test(region))||namedDocumentFact(tasks.map(task=>task.type),text)){
+    }else if((region&&!unsafePlace.test(region))||namedDocumentFact(tasks.map(task=>task.type),text)||plainFact(text)){
       facts.push(fact);
     }else return 'ambiguous';
     capture.push(row.id);
@@ -318,6 +359,7 @@ export function progress(state:RecordOfWork,revision:number,job:string,acceptedF
       const blocked=!!(state.blocked?.includes(t.group)||state.waitingGroups?.includes(t.group));
       const deliveryPending=state.unresolved?.some(r=>r.key===t.key);
       return {key:t.key,type:t.type,action:t.action,blocked,reviewed,
+        ...(reviewed&&item?.skillsChecked?.length?{skillsChecked:item.skillsChecked}:{}),
         ...(reviewed?{currentDelivery:acceptedFileKeys.includes(t.key)?'accepted':item.status}:{}),...(deliveryPending?{priorDeliveryUnconfirmed:true}:{}),
         ...(acceptedFileKeys.includes(t.key)?{fileAccepted:true,captionUnconfirmed:item?.status!=='accepted'}:{}),
         lastVersion:item?.version,working:item?.working,lastDelivery:item?.status};

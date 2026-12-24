@@ -76,7 +76,7 @@ test('deployed visual activation keeps legal relay first and uses only configure
   for(const name of ['show_context_example','show_review_card','show_teya_card','review_status','review_uploads','review_findings'])
     assert.ok(configured.has(name),name+' must actually be deployed');
   assert.deepEqual(configured.get('show_context_example').input_schema.properties.topic.enum,
-    ['timing','ownership','payments','comparison','obligations']);
+    ['timing','ownership','payments','comparison','obligations','vesting','liability']);
   assert.deepEqual(configured.get('show_review_card').input_schema.properties.topic.enum,['explain','lawyer']);
   assert.deepEqual(configured.get('show_teya_card').input_schema.properties.topic.enum,['payment','lawyer','upload']);
   // Activation must preserve the approved tool contracts and drawing controls.
@@ -90,13 +90,14 @@ test('actual release bundle keeps interactive learning distinct from quick nativ
   assert.match(prompt,/No render_cards on these turns, even on failure/);
   assert.match(prompt,/Discover show_context_example by exact name if hidden/);
   assert.match(prompt,/never substitute render_cards or a sandbox deck/);
-  assert.match(prompt,/Native render_cards image decks may be useful for quick summaries/);
+  assert.doesNotMatch(prompt,/render_cards image decks may be useful/);
+  assert.match(prompt,/Never call render_cards to explain/);
   assert.match(prompt,/Never send another deck to repeat a failed explanation/);
   const example=tools.find(t=>t.name==='show_context_example');
   assert.match(example.description,/explicit visual learning, walkthroughs or continuing confusion/);
   assert.match(example.description,/never substitute render_cards or a native image deck/);
-  assert.match(example.description,/Reserve native cards for separate quick summaries/);
-  assert.match(prompt,/Never call render_cards on a walkthrough or continued-confusion turn, even as a supplement or fallback/);
+  assert.match(example.description,/omit scene_script and the server draws the topic template board/);
+  assert.match(prompt,/Never call render_cards to explain, on a walkthrough or continued-confusion turn, even as a supplement or fallback/);
   assert.match(prompt,/An explanation request alone never authorizes a draft/);
   assert.match(prompt,/An explanation-only hypothetical uses the example route, never manage_legal_work/);
   assert.match(prompt,/If worker-only, skip front execution and delegate once to invoke manage_legal_work/);

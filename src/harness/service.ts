@@ -14,7 +14,7 @@ import { checkCandidate } from './verify.ts';
 import { intake, foundations, requiredRequestTypes, scopeConfirmation, unplannedPauses, TaskContinuityError, type RecordOfWork, type Scope } from './plan.ts';
 import type { HarnessUnverifiedReason } from './reasons.ts';
 import type { Send } from './transport.ts';
-import { adjacentEdit, catchUpInstructions, directDocumentRequest, looksLikeHold, missedInstruction, restatedRequest, pausedTask, editRequest, namedPause, progress, recentDocumentThread, unresolvedDocumentContinuation } from './recovery.ts';
+import { adjacentEdit, catchUpInstructions, directDocumentRequest, looksLikeHold, missedInstruction, plainFact, restatedRequest, pausedTask, editRequest, namedPause, progress, recentDocumentThread, unresolvedDocumentContinuation } from './recovery.ts';
 
 const id=z.string().regex(/^[a-f0-9]{64}$/);
 const handoff=z.strictObject({workflow:z.literal('legal-v1'),status_only:z.boolean().optional(),new_work:z.boolean().optional(),work_id:id.optional(),reply_to:id.optional(),source_id:id.optional(),draft_id:id.optional()});
@@ -237,9 +237,15 @@ export class LegalHarness {
     const shortAnswerToPending=otherCases.some(c=>c.pending)&&latest.text.trim().length<=160&&
       !nativeChoice&&!/^\[Poll option selected: .+\]$/u.test(latest.text.trim())&&
       !directDocumentRequest(latest.text);
+    // A plain fact, hold, release or cancellation is never a new matter,
+    // even when no question is pending and the work is mid-draft: marking
+    // it new_work would fork the fact onto a scope-only matter and lose
+    // it from the work it belongs to (issue #79 attempts 1-6).
     if(!work_id&&!recoverThread&&parsed.data.new_work&&!source_id&&!draft_id&&otherCases.length&&
       !explicitlySeparate(latest.text)&&(possibleContinuation(latest.text)||editRequest(latest.text)||
-        likelyAnswer||shortAnswerToPending)){
+        likelyAnswer||shortAnswerToPending||
+        !directDocumentRequest(latest.text)&&(plainFact(latest.text)||
+          unresolvedDocumentContinuation(latest.text)))){
       return resolveWork('No change made. This may continue existing work. Recover the exact prior work_id privately and check status. Ask which task if ambiguous. Do not set new_work for an answer or correction.');
     }
     const boundId=(matter:string,turn:string,question?:Scope['question'])=>
@@ -404,6 +410,19 @@ export class LegalHarness {
         prior.caller.messageId===anchor?.id&&!!anchor&&!!pending&&
         (prior.questionStatus==='offered'||prior.questionStatus==='accepted')&&
         !last&&!source_id&&!draft_id&&!parsed.data.new_work;
+      // Catch-up is not only for pending questions. A correction bound to
+      // work that is already drafting (no question outstanding) must also
+      // collect the facts and holds the client sent as separate messages
+      // since the recorded turn — Keiki steering may batch or queue them
+      // behind the running turn, so the worker often submits only the
+      // latest (docs/slack-agents.md; Maru passes corrections to the
+      // worker, blog/maru.md). Recording the correction supersedes the
+      // running job in the ledger; the re-plan then sees every fact.
+      const canCatchUp=!!verifiedMessages&&!!matchingCase&&prior.planned===current.revision&&
+        prior.caller?.owner===owner&&prior.caller.agent===caller.agent&&prior.caller.line===caller.line&&
+        prior.caller.messageId===anchor?.id&&!!anchor&&
+        (pending?canRecover:true)&&
+        !last&&!source_id&&!draft_id&&!parsed.data.new_work;
       // Loop-breaker: the same recovery ask may go out twice for one
       // pending question. A third failure switches strategy — an honest
       // blocked report with a specific choice — instead of asking the
@@ -415,9 +434,9 @@ export class LegalHarness {
           asks=await ledger.noteRecoveryAsk?.(owner,matter,current.revision,current.stateVersion,expected)??asks;
         }catch{/* Counting must never change the client-visible result. */}
         if(asks>2)return reply({...reject('ambiguous_turn'),work_id:matter,question_id:expected,recovery_asks:asks,
-          instruction:'No request recorded, and this handoff is blocked: the earlier messages could not be verified against this work, so nothing has been drafted or sent. Do not ask for an “Updated request” restatement again and do not promise progress. Tell the client plainly that this request is stuck on verification, then ask one specific choice: start a fresh request naming each document they want and what stays on hold, or leave this work paused. Use this same work_id and pending question_id as reply_to only if they answer that choice. Never write their answer yourself.'});
+          instruction:'No request recorded, and this handoff is blocked: the earlier messages could not be verified against this work, so nothing has been drafted or sent. Do not ask for an “Updated request” restatement again and do not promise progress. Tell the client plainly that this request is stuck on verification, then ask one specific choice: start a fresh request naming each document they want and what stays on hold, or leave this work paused. Use this same work_id'+(pending?' and pending question_id as reply_to':'')+' only if they answer that choice. Never write their answer yourself.'});
         return reply({...reject('ambiguous_turn'),work_id:matter,question_id:expected,recovery_asks:asks,
-          instruction:'No request recorded. Ask once for their complete latest instructions in one message — plain words are fine, for example naming the document to draft and the document on hold. Stop and wait for a new client message. Never write the restatement yourself. Use this same work_id and pending question_id as reply_to for that answer. Do not retry this turn, start new work or send a draft.'});
+          instruction:'No request recorded. Ask once for their complete latest instructions in one message — plain words are fine, for example naming the document to draft and the document on hold. Stop and wait for a new client message. Never write the restatement yourself. Use this same work_id'+(pending?' and pending question_id as reply_to':'')+' for that answer. Do not retry this turn, start new work or send a draft.'});
       };
       // A fresh, explicit restatement replaces unrecorded context only. It
       // cannot release stored restrictions or turn a vote into a new request.
@@ -445,9 +464,9 @@ export class LegalHarness {
         latest.text.trim():undefined;
       const restated=confirmReplacement?replacement:
         priorTypes&&boundRestatement?restatedRequest(priorTypes,latest.text)??plainBound:undefined;
-      const catchUp=!recoverThread&&canRecover&&!restated&&parsed.data.work_id===matter?
+      const catchUp=!recoverThread&&canCatchUp&&!restated&&parsed.data.work_id===matter?
         catchUpInstructions(prior,currentTurn,verifiedMessages!,this.options.send?.matchesNotice):undefined;
-      if(catchUp==='ambiguous'||(catchUp&&parsed.data.reply_to!==expected))return askForLatest();
+      if(catchUp==='ambiguous'||(catchUp&&pending&&parsed.data.reply_to!==expected))return askForLatest();
       if(!recoverThread&&!catchUp&&!restated&&anchor&&verifiedMessages&&
         missedInstruction(verifiedMessages,anchor,currentTurn,owner,this.options.send?.matchesNotice,priorTypes??[]))return askForLatest();
       const pauses=catchUp?.pauses??[];
@@ -616,6 +635,22 @@ export class LegalHarness {
         signal.throwIfAborted();
         if(!await ledger.save(job,state))throw Error('Superseded.');
       };
+      // A correction recorded by another process supersedes this job in
+      // the ledger but cannot abort this controller. Checkpoints before
+      // the expensive stages make the supersede deterministic instead of
+      // waiting for the next save/delivery lease check: aborting here
+      // propagates to the Agents API session, whose cleanup cancels the
+      // active turn (agent.session.input.cancel; HTTP 202 is acceptance,
+      // not completion, so the ledger lease and the pre-send history
+      // check remain the delivery authority). Keiki-side steering cannot
+      // stop a backend job either — cancellation there does not undo a
+      // tool call already accepted (onkeiki.com/docs/harnesses.md).
+      const superseded=async()=>{
+        if(controller.signal.aborted)return true;
+        if((await ledger.read(owner,matter)).revision===revision)return false;
+        controller.abort();
+        return true;
+      };
       const fingerprint=(turnId:string,key:string,output:Parameters<Send>[3])=>send.credentialScope?
         sha256(JSON.stringify([send.credentialScope,owner,turnId,key,output.filename,output.text,output.bytes&&sha256(output.bytes)])):undefined;
       if(job.kind==='question_check'){
@@ -688,6 +723,7 @@ export class LegalHarness {
       const turn=state.turns.at(-1)!;
       const recall=memory?.recall(namespace,turn.text).catch(()=>undefined);
       const sources=await originals(store,owner,state);
+      if(await superseded())return 'ownership_lost';
       if(state.planned!==revision){
         const hints=await Promise.race([recall,new Promise<undefined>(resolve=>setTimeout(()=>resolve(undefined),250).unref())]);
         state.sourceDigest=sha256(JSON.stringify(sources));
@@ -756,11 +792,13 @@ export class LegalHarness {
           preparing.set(group,work);
         }
       };
+      if(await superseded())return 'ownership_lost';
       schedule();
       state.blocked=[];
       while(preparing.size){
         const {group,bundle}=await Promise.race(preparing.values());
         signal.throwIfAborted();
+        if(await superseded())return 'ownership_lost';
         preparing.delete(group);
         schedule();
         const items=groups.get(group)!;
@@ -793,7 +831,8 @@ export class LegalHarness {
               answer:product.answer,summary:file&&previous?.status==='accepted'?
                 'Version '+version+' replaces version '+previous.version+'. '+product.summary:product.summary,citations:product.citations,outputHash:file?.outputSha256,
               publicSources:bundle.publicSources,working:!!t.gaps.length,status:t.delivery==='hold'?'private':'ready',
-              skills:[...new Set([...foundations,'lawve-matter-intake-scoping',...bundle.skills])]};
+              skills:[...new Set([...foundations,'lawve-matter-intake-scoping',...bundle.skills])],
+              ...(bundle.skillCheck?.[t.key]?.length?{skillsChecked:bundle.skillCheck[t.key]}:{})};
             state.results=[...state.results.filter(r=>r.key!==t.key),entry];
           }
           // Checkpoint the exact jointly reviewed set before attempting any send.

@@ -18,10 +18,18 @@ function revisionReport(result:ReturnType<typeof progress>){
     case 'verification_blocked': return 'I couldn’t verify part of this request.';
     case 'caption_unconfirmed': return 'The service accepted a file. I couldn’t confirm its caption.';
     case 'awaiting_answer': return 'There’s still a question open on this request.';
-    case 'done':
-      if(result.planned&&result.tasks?.some(t=>t.reviewed&&t.type!=='answer'&&t.currentDelivery==='accepted'))
-        return 'The service accepted a reviewed file. I can’t confirm it reached you.';
+    case 'done': {
+      const accepted=result.tasks?.filter(t=>t.reviewed&&t.type!=='answer'&&t.currentDelivery==='accepted')??[];
+      if(result.planned&&accepted.length){
+        // Claim the skill check only when every accepted file carries the
+        // backend-verified required-skill list; Maru relays, never infers.
+        const checked=accepted.every(t=>t.skillsChecked?.length)
+          ? new Set(accepted.flatMap(t=>t.skillsChecked!)).size : 0;
+        return 'The service accepted a reviewed file. I can’t confirm it reached you.'+
+          (checked?` It was checked against ${checked} required skill${checked===1?'':'s'}.`:'');
+      }
       return 'I can’t confirm a file was sent.';
+    }
     default: return recordedReport;
   }
 }
