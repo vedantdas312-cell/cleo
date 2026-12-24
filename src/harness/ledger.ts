@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { transaction } from '../intake/access.ts';
-import { SupersededBeforeSend } from './transport.ts';
+import { SupersededBeforeSend, supersededReplayWindowMs } from './transport.ts';
 
 type State = Record<string, unknown>;
 type JobInput = { kind: string; payload: State };
@@ -14,6 +14,7 @@ export type HarnessJob = JobInput & {
 };
 type Matter = { revision: number; stateVersion: number; state: State };
 type Delivery = 'sent' | 'unknown';
+type PriorDelivery = {status:'sent'|'unsent'} | {status:'unknown';retryAfter?:number};
 
 const maxAttempts = 5;
 const deliveryDeadlineMs = 20_000;
@@ -109,11 +110,16 @@ export class HarnessLedger {
   }
 
   async jobOutcome(owner:string,matter:string,revision:number){
-    const {rows}=await this.pool.query<{status:string;failure:string|null}>(`
-      SELECT status,failure FROM teya_harness_jobs WHERE owner=$1 AND matter=$2 AND revision=$3
+    const {rows}=await this.pool.query<{status:string;failure:string|null;acceptedFileKeys:string[]}>(`
+      SELECT status,failure,ARRAY(
+        SELECT substring(file_id FROM 8) FROM teya_harness_deliveries
+        WHERE owner=$1 AND matter=$2 AND revision=$3 AND file_id LIKE 'result-%'
+          AND receipt->'fileAccepted'='true'::jsonb
+      ) AS "acceptedFileKeys"
+      FROM teya_harness_jobs WHERE owner=$1 AND matter=$2 AND revision=$3
     `,[owner,matter,revision]);
     const job=rows[0];
-    return {status:job?.status??'unknown',
+    return {status:job?.status??'unknown',acceptedFileKeys:job?.acceptedFileKeys??[],
       taskContinuityFailed:job?.status==='failed'&&job.failure==='task_continuity',
       internalNoticeFailed:job?.status==='failed'&&job.failure==='internal_notice'};
   }
@@ -285,21 +291,36 @@ export class HarnessLedger {
   // A later customer turn can supersede generation but cannot erase a
   // provider operation. Only check a known operation with its original key.
   async reconcilePrior(job:HarnessJob,revision:number,fileId:string,fingerprint:string,
-    check:(receipt:Record<string,unknown>)=>Promise<void>):Promise<'sent'|'unsent'|'unknown'>{
+    check:(receipt:Record<string,unknown>)=>Promise<void>):Promise<PriorDelivery>{
     if(revision>=job.revision)throw Error('Expected an older operation.');
     const keys=[job.owner,job.matter,revision,fileId];
     const {rows:[row]}=await this.pool.query(`
       SELECT status,fingerprint,receipt FROM teya_harness_deliveries
       WHERE owner=$1 AND matter=$2 AND revision=$3 AND file_id=$4`,keys);
-    if(!row)return 'unsent';
-    if(row.status==='sent'||row.receipt?.fileAccepted)return 'sent';
-    if(row.receipt?.rejected||row.receipt?.supersededBeforeSend===true)return 'unsent';
-    if(!fingerprint||row.fingerprint!==fingerprint||!row.receipt?.operationId||!row.receipt?.key)return 'unknown';
-    try{await check(row.receipt);}catch{return 'unknown';}
-    await this.pool.query(`UPDATE teya_harness_deliveries SET status='sent',receipt=$5
-      WHERE owner=$1 AND matter=$2 AND revision=$3 AND file_id=$4 AND status='unknown' AND fingerprint=$6`,
-      [...keys,row.receipt,fingerprint]);
-    return 'sent';
+    if(!row)return {status:'unsent'};
+    if(row.status==='sent'||row.receipt?.fileAccepted)return {status:'sent'};
+    if(row.receipt?.rejected||row.receipt?.supersededBeforeSend===true)return {status:'unsent'};
+    if(row.status!=='unknown'||!fingerprint||row.fingerprint!==fingerprint||!row.receipt?.operationId||!row.receipt?.key)
+      return {status:'unknown'};
+
+    const receipt:Record<string,unknown>={...row.receipt};
+    const retryAt=()=>{
+      const requested=Number(receipt.requestedAt);
+      const now=Date.now();
+      const next=Math.max(now,Number(receipt.retryAfter)||now);
+      return !receipt.terminal&&requested>0&&requested<=now&&next<requested+supersededReplayWindowMs?next:undefined;
+    };
+    const due=retryAt();
+    if(due===undefined||due>Date.now())return {status:'unknown',retryAfter:due};
+    let status:PriorDelivery['status']='sent';
+    try { await check(receipt); }
+    catch { status=receipt.fileAccepted===true?'sent':receipt.rejected===true?'unsent':'unknown'; }
+    if(status==='sent'||JSON.stringify(receipt)!==JSON.stringify(row.receipt)){
+      await this.pool.query(`UPDATE teya_harness_deliveries SET status=$8,receipt=$5
+        WHERE owner=$1 AND matter=$2 AND revision=$3 AND file_id=$4 AND status='unknown' AND fingerprint=$6 AND receipt=$7::jsonb`,
+        [...keys,receipt,fingerprint,row.receipt,status==='sent'?'sent':'unknown']);
+    }
+    return status==='unknown'?{status,retryAfter:retryAt()}:{status};
   }
 
   async reserveDelivery(job: HarnessJob, fileId: string): Promise<'reserved' | 'duplicate' | 'stale'> {

@@ -43,15 +43,16 @@ export function createApp(workflow: Workflow, skills = new LegalSkillLibrary(), 
   const draftSkills = new DraftSkillGate(workflow.config.downloadSecret);
   // The host's event log does not include app stderr. Retain only recent
   // authenticated routing outcomes inside a private, ephemeral directory.
-  const routes:{time:string;stage:string;reason?:HarnessUnverifiedReason}[]=[];
+  let attempt=0;
+  const routes:{time:string;stage:string;attempt?:number;reason?:HarnessUnverifiedReason}[]=[];
   const safeReasons=new Set<string>(harnessUnverifiedReasons);
   let routeDir:string|undefined;
-  const noteRoute=(stage:string,reason?:HarnessUnverifiedReason)=>{
+  const noteRoute=(stage:string,reason?:HarnessUnverifiedReason,attempt?:number)=>{
     try{
       routeDir??=mkdtempSync(join(tmpdir(),'teya-routing-'));
-      routes.push({time:new Date().toISOString(),stage,
+      routes.push({time:new Date().toISOString(),stage,attempt,
         ...(stage==='unverified'&&reason&&safeReasons.has(reason)?{reason}:{})});
-      if(routes.length>16)routes.shift();
+      if(routes.length>128)routes.shift();
       writeFileSync(join(routeDir,'recent.json'),JSON.stringify(routes),{mode:0o600});
     }catch{ /* Diagnostic failures cannot affect authorization or delivery. */ }
   };
@@ -235,12 +236,13 @@ export function createApp(workflow: Workflow, skills = new LegalSkillLibrary(), 
       });
       if(harnessRoute&&harness){
         if(!privateDraftTurn(context)){noteRoute('private_turn_rejected');return denied();}
-        noteRoute('submitted');
+        const current=++attempt;
+        noteRoute('submitted',undefined,current);
         let reason:HarnessUnverifiedReason|undefined;
         const result=await harness.submit(draftCaller(),body.input,typeof source==='object'?source?.inboundText:undefined,
-          value=>{reason=value;});
+          value=>{reason=value;}).catch(error=>{noteRoute('submission_failed',undefined,current);throw error;});
         const status=String(result.status);
-        noteRoute(['queued','recorded','clarify','unverified','resolve_work','failed'].includes(status)?status:'status_check',reason);
+        noteRoute(['queued','recorded','clarify','unverified','resolve_work','failed'].includes(status)?status:'status_check',reason,current);
         return json(200,result);
       }
       if (url.pathname==='/tools/create_legal_draft') {

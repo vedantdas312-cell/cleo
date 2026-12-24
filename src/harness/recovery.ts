@@ -1,0 +1,53 @@
+import type {Message} from '../handoff/history.ts';
+import type {DraftSkillCaller} from '../draft-skill-gate.ts';
+import type {RecordOfWork} from './plan.ts';
+import type {Send} from './transport.ts';
+import {isWorkerNotice} from './worker-notice.ts';
+
+// Never silently fork a possible correction. Binding requires independent
+// evidence from the verified conversation as well as an active drafting job.
+export const editRequest=(text:string)=>/^(?:(?:actually|please|can you|could you)[, ]+)*(?:change|replace|update|revise|reduce|increase|shorten|extend|remove|delete|amend|switch|edit|adjust|correct|make it|set the|hold|pause|cancel|stop)\b/iu.test(text.trim());
+
+export function adjacentEdit(state:RecordOfWork,revision:number,caller:DraftSkillCaller,latest:Message,
+  messages:Message[],matchesNotice:Send['matchesNotice']){
+  const anchor=state.turns.at(-1);
+  const text=latest.text?.trim();
+  if(!text||!editRequest(text)||isWorkerNotice(text)||text.length>500||
+    /[\r\n?@"“”\[\]]|\b(?:new|separate|other|another|unrelated|send|release|share|deliver|resume|email|upload|forward|approve|sign|restart|cancel|hold|pause|stop)\b/iu.test(text))return false;
+  if(!anchor||state.caller.owner!==caller.owner||state.caller.agent!==caller.agent||
+    state.caller.line!==caller.line||state.caller.messageId!==anchor.id||
+    state.planned!==revision||state.scope?.tasks.length!==1||state.scope.tasks[0].action!=='prepare'||
+    state.scope.tasks[0].delivery!=='here'||state.scope.tasks[0].type==='answer')return false;
+  // One open job isn't evidence that an arbitrary command refers to it.
+  // Limit implicit corrections to a specific field in the recorded request.
+  const field=/^(?:(?:actually|please|can you|could you)[, ]+)*(?:change|reduce|increase|shorten|extend|set|update) (?:the )?([\p{L}-]+(?: [\p{L}-]+){0,3}) to (?:\d{1,5}) (?:days?|weeks?|months?|years?|hours?|percent)[.!]?$/iu.exec(text)?.[1];
+  if(!field||field.length<5||!state.turns.some(t=>!t.pollId&&t.text.toLowerCase().includes(field.toLowerCase())))return false;
+  const start=messages.findIndex(m=>m.id===anchor.id&&m.direction==='inbound'&&m.text===anchor.text&&m.createdAt===anchor.createdAt);
+  const end=messages.findIndex(m=>m.id===latest.id&&m.direction==='inbound'&&m.text===latest.text&&m.createdAt===latest.createdAt);
+  const elapsed=Date.parse(latest.createdAt)-Date.parse(anchor.createdAt);
+  if(start<0||end<=start||end-start>2||!(elapsed>0&&elapsed<=30*60_000))return false;
+  const middle=messages[start+1];
+  return end===start+1||middle.direction==='inbound'&&Date.parse(middle.createdAt)>Date.parse(anchor.createdAt)&&
+    Date.parse(middle.createdAt)<Date.parse(latest.createdAt)&&!!matchesNotice?.(caller.owner,anchor.id,middle.text);
+}
+
+export function progress(state:RecordOfWork,revision:number,job:string,acceptedFileKeys:string[]=[]){
+  const current=state.results.filter(item=>item.revision===revision);
+  const planned=state.planned===revision;
+  const unconfirmed=!!state.unresolved?.length||current.some(r=>r.status==='unknown'&&!acceptedFileKeys.includes(r.key))||state.questionStatus==='unknown';
+  const captionPending=current.some(r=>r.status==='unknown'&&acceptedFileKeys.includes(r.key));
+  const withheld=current.some(r=>r.status==='withheld')||state.recovery?.revision===revision;
+  const status=job!=='done'?job:unconfirmed?'delivery_unconfirmed':withheld?'withheld':
+    captionPending?'caption_unconfirmed':state.blocked?.length?'verification_blocked':planned&&state.scope?.question?'awaiting_answer':job;
+  return {status,revision,planned,recovery:state.recovery?.revision===revision?state.recovery.outcome:undefined,
+    tasks:state.scope?.tasks.map(t=>{
+      const item=state.results.find(r=>r.key===t.key);
+      const reviewed=item?.revision===revision;
+      const blocked=!!(state.blocked?.includes(t.group)||state.waitingGroups?.includes(t.group));
+      const deliveryPending=state.unresolved?.some(r=>r.key===t.key);
+      return {key:t.key,type:t.type,action:t.action,blocked,reviewed,
+        ...(reviewed?{currentDelivery:acceptedFileKeys.includes(t.key)?'accepted':item.status}:{}),...(deliveryPending?{priorDeliveryUnconfirmed:true}:{}),
+        ...(acceptedFileKeys.includes(t.key)?{fileAccepted:true,captionUnconfirmed:item?.status!=='accepted'}:{}),
+        lastVersion:item?.version,working:item?.working,lastDelivery:item?.status};
+    }),instruction:'Report the current revision only. A finished job, an older version or review is not proof of delivery. Provider acceptance does not prove receipt. Never attach a previous file or retry a send from status. If withheld, ask for the latest instructions if still unclear. If verification_blocked or delivery_unconfirmed, say so plainly.'};
+}

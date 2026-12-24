@@ -11,11 +11,12 @@ import { compose, draftVersion, originals, type Dependencies } from './compose.t
 import { checkCandidate } from './verify.ts';
 import { intake, foundations, TaskContinuityError, type RecordOfWork, type Scope } from './plan.ts';
 import type { HarnessUnverifiedReason } from './reasons.ts';
-import type { Send } from './transport.ts';
+import { isHarmlessAcknowledgment, type Send } from './transport.ts';
+import { adjacentEdit, editRequest, progress } from './recovery.ts';
 
 const id=z.string().regex(/^[a-f0-9]{64}$/);
 const handoff=z.strictObject({workflow:z.literal('legal-v1'),status_only:z.boolean().optional(),new_work:z.boolean().optional(),work_id:id.optional(),reply_to:id.optional(),source_id:id.optional(),draft_id:id.optional()});
-type Options=Dependencies & {ledger:HarnessLedger; history:Pick<History,'latest'> & Partial<Pick<History,'latestForTool'|'verifiedForTool'|'verifiedPoll'>>; send:Send;
+type Options=Dependencies & {ledger:HarnessLedger; history:Pick<History,'latest'> & Partial<Pick<History,'messages'|'latestForTool'|'verifiedForTool'|'verifiedPoll'>>; send:Send;
   memory?:Pick<Supermemory,'add'|'recall'>; waitMs?:number};
 const lease=15*60_000;
 const continuityNotice='I couldn’t match your latest instructions to the work already recorded, so I stopped before drafting this update. Please tell me which documents you want now and which should stay on hold.';
@@ -137,18 +138,25 @@ export class LegalHarness {
     const {ledger,history,store}=this.options;
     const eligibleRecovery=!parsed.data.status_only&&!parsed.data.new_work&&!source_id&&!draft_id&&
       (!work_id||!reply_to)&&history.latestForTool&&history.verifiedPoll;
-    const nativeChoice=eligibleRecovery&&/^\[Poll option selected: (.+)\]$/u.exec(stamped??'');
-    if(reply_to&&!work_id&&!nativeChoice)return reject('reply_missing_work');
+    const nativeChoice=eligibleRecovery?/^\[Poll option selected: (.+)\]$/u.exec(stamped??''):null;
+    const numberedChoice=eligibleRecovery?/^[1-9]\d{0,2}$/u.exec(stamped?.trim()??''):null;
+    const confirmAmbiguousVote=()=>{
+      const failure=reject('reply_question_unavailable');
+      return {...failure,instruction:'No answer recorded. Ask once which question and option the client meant, in their own words. Do not retry the same vote or number, start work or send anything.'};
+    };
+    if(reply_to&&!work_id&&!nativeChoice&&!numberedChoice)return reject('reply_missing_work');
     let latest:Awaited<ReturnType<History['latest']>>;
     let verifiedMessages:Message[]|undefined;
     try{
       const previous=work_id&&stamped?.includes('\n')?
         ((await ledger.read(owner,work_id)).state as RecordOfWork).turns?.at(-1):undefined;
       if(history.verifiedForTool){
-        const verified=await history.verifiedForTool(owner,providerId,stamped,previous);
+        const verified=await history.verifiedForTool(owner,providerId,stamped,previous,this.options.send?.matchesNotice);
         latest=verified.latest;verifiedMessages=verified.messages;
       }else latest=await (history.latestForTool?history.latestForTool(owner,providerId,stamped,previous):history.latest(owner));
     }catch(error){
+      if(error instanceof HistoryTurnError&&error.reason==='ambiguous_turn'&&
+        (nativeChoice||numberedChoice||/^(?:\[Poll option (?:selected|deselected): .+\]|\d+|yes|no)$/iu.test(stamped??'')))return confirmAmbiguousVote();
       return reject(error instanceof HistoryTurnError?error.reason:'history_unavailable');
     }
     if(!history.latestForTool&&latest.id!==providerId)return reject('turn_id_mismatch');
@@ -169,24 +177,45 @@ export class LegalHarness {
     // even if the caller mistakenly labels it as new work.
     const recordedCases=cases.filter(c=>c.recorded);
     if(!work_id&&parsed.data.new_work&&recordedCases.length===1)work_id=recordedCases[0].matter;
+    let recovered:Awaited<ReturnType<HarnessLedger['read']>>|undefined;
+    // Only the authenticated tool turn can supply an edit. Losing an ID
+    // must not turn a correction into a second standalone request.
+    if(!work_id&&!reply_to&&!source_id&&!draft_id&&verifiedMessages&&cases.length===1&&
+      !recordedCases.length&&editRequest(latest.text)&&!explicitlySeparate(latest.text)){
+      const candidate=cases[0];
+      const snapshot=await ledger.read(owner,candidate.matter);
+      const state=snapshot.state as RecordOfWork;
+      if(candidate.revision===snapshot.revision&&candidate.turn===state.turns.at(-1)?.id&&
+        adjacentEdit(state,snapshot.revision,caller,latest,verifiedMessages,this.options.send?.matchesNotice)){
+        const status=await ledger.jobStatus(owner,candidate.matter,snapshot.revision);
+        if(status==='leased'||status==='queued'||status==='done'&&state.results.some(r=>
+          r.revision===snapshot.revision&&r.status==='withheld')){
+          recovered=snapshot;
+          work_id=candidate.matter;
+        }
+      }
+    }
     const otherCases=cases.filter(c=>c.turn!==messageId);
     const likelyAnswer=possibleShortAnswer(latest.text)&&otherCases.some(c=>c.pending);
     if(!work_id&&parsed.data.new_work&&!source_id&&!draft_id&&otherCases.length&&
-      !explicitlySeparate(latest.text)&&(possibleContinuation(latest.text)||likelyAnswer)){
+      !explicitlySeparate(latest.text)&&(possibleContinuation(latest.text)||editRequest(latest.text)||likelyAnswer)){
       return {status:'resolve_work',matches:cases.slice(0,20).map(c=>({work_id:c.matter,types:c.types})),
         instruction:'No change made. This may continue existing work. Recover the exact prior work_id privately and check status. Ask which task if ambiguous. Do not set new_work for an answer or correction.'};
     }
     const boundId=(matter:string,turn:string,question?:Scope['question'])=>
       sha256(JSON.stringify([owner,matter,turn,question?.task,question?.text,question?.choices]));
-    let recovered:Awaited<ReturnType<HarnessLedger['read']>>|undefined;
-    if(nativeChoice){
+    if(nativeChoice||numberedChoice){
       if(stamped!==latest.text)return reject('stamped_text_mismatch');
-      let evidence:Awaited<ReturnType<History['verifiedPoll']>>;
-      try{evidence=await history.verifiedPoll!(owner,latest,nativeChoice[1],this.options.send?.matchesNotice);}
-      catch(error){return reject(error instanceof HistoryTurnError?error.reason:'history_unavailable');}
-      if(!evidence||cases.length>=21)return reject('reply_question_unavailable');
-      const matches=cases.filter(c=>c.turn===evidence.anchor.id);
-      if(matches.length!==1)return reject('reply_question_unavailable');
+      let anchorEvidence:Awaited<ReturnType<History['verifiedPoll']>>;
+      try{
+        anchorEvidence=await history.verifiedPoll!(owner,latest,nativeChoice?.[1],this.options.send?.matchesNotice);
+      }catch(error){
+        if(error instanceof HistoryTurnError&&error.reason==='ambiguous_turn')return confirmAmbiguousVote();
+        return reject(error instanceof HistoryTurnError?error.reason:'history_unavailable');
+      }
+      if(!anchorEvidence||cases.length>=21)return confirmAmbiguousVote();
+      const matches=cases.filter(c=>c.turn===anchorEvidence.anchor.id);
+      if(matches.length!==1)return confirmAmbiguousVote();
       const [match]=matches;
       if(work_id&&work_id!==match.matter)return reject('reply_question_mismatch');
       recovered=await ledger.read(owner,match.matter);
@@ -195,12 +224,27 @@ export class LegalHarness {
       const pending=prior.scope?.question;
       if(match.revision!==recovered.revision||prior.planned!==recovered.revision||
         prior.caller?.owner!==owner||prior.caller.agent!==caller.agent||prior.caller.line!==caller.line||
-        prior.caller.messageId!==anchor?.id||anchor?.id!==evidence.anchor.id||anchor.createdAt!==evidence.anchor.createdAt||
-        anchor.text!==evidence.anchor.text||!pending||prior.questionStatus!=='offered'||anchor.pollId||
-        !prior.scope?.tasks.some(t=>t.key===pending.task&&t.action!=='pause'&&t.action!=='cancel')||
-        pending.choices.filter(choice=>choice===nativeChoice[1]).length!==1)return reject('reply_question_unavailable');
-      const rendered='[Poll: '+pending.text+' — '+pending.choices.map((choice,i)=>(i+1)+'. '+choice).join(', ')+']';
-      if(evidence.rendered!==rendered)return reject('reply_question_mismatch');
+        prior.caller.messageId!==anchor?.id||anchor?.id!==anchorEvidence.anchor.id||anchor.createdAt!==anchorEvidence.anchor.createdAt||
+        anchor.text!==anchorEvidence.anchor.text||!pending||!['offered','accepted'].includes(prior.questionStatus??'')||
+        !prior.scope?.tasks.some(t=>t.key===pending.task&&t.action!=='pause'&&t.action!=='cancel'))return confirmAmbiguousVote();
+      let selected:string;
+      if(nativeChoice){
+        selected=nativeChoice[1];
+        if(pending.choices.filter(choice=>choice===selected).length!==1)return reject('reply_option_mismatch');
+        const rendered='[Poll: '+pending.text+' — '+pending.choices.map((choice,i)=>(i+1)+'. '+choice).join(', ')+']';
+        if(anchorEvidence.rendered!==rendered)return confirmAmbiguousVote();
+      }else{
+        const index=Number(numberedChoice?.[0])-1;
+        selected=pending.choices[index];
+        if(!selected||pending.choices.length<2)return reject('reply_option_mismatch');
+        const rendered=[pending.text,...pending.choices.map((choice,i)=>(i+1)+'. '+choice),
+          'Reply with a number or in your own words.'].join('\n');
+        if(anchorEvidence.rendered!==rendered)return confirmAmbiguousVote();
+      }
+      // A verified selection can itself start the next clarification. Never
+      // attach a changed vote for the preceding poll to a new question.
+      if(anchor.pollId&&(!anchor.selected||!anchor.inReplyTo||anchor.inReplyTo.text===pending.text||
+        anchor.inReplyTo.choices.includes(selected)))return confirmAmbiguousVote();
       const exact=boundId(match.matter,anchor.id,pending);
       if(reply_to&&reply_to!==exact||prior.turns.some(t=>t.pollId===exact))return reject('reply_question_mismatch');
       work_id=match.matter;
@@ -217,18 +261,14 @@ export class LegalHarness {
       if(!snapshot.revision)return reject('unknown_work');
       const state=snapshot.state as RecordOfWork;
       const pending=state.planned===snapshot.revision?state.scope?.question:null;
-      const {status,taskContinuityFailed,internalNoticeFailed}=await ledger.jobOutcome(owner,matter,snapshot.revision);
+      const {status,taskContinuityFailed,internalNoticeFailed,acceptedFileKeys}=await ledger.jobOutcome(owner,matter,snapshot.revision);
       if(taskContinuityFailed)return {...continuityFailure,work_id:matter};
       if(internalNoticeFailed)return {...noticeFailure,work_id:matter};
-      return {status,work_id:matter,
+      return {...progress(state,snapshot.revision,status,acceptedFileKeys),work_id:matter,
         question_id:questionId(state.turns.at(-1)!.id,pending),pending,questionStatus:state.questionStatus,
         votes:[...new Map(state.turns.filter(t=>t.pollId).map(t=>[t.pollId,
           {question_id:t.pollId,question:t.inReplyTo,selected:t.selected}])).values()].slice(-10),
-        tasks:state.scope?.tasks.map(t=>{
-          const item=state.results.find(r=>r.key===t.key);
-          return {key:t.key,type:t.type,action:t.action,blocked:!!(state.blocked?.includes(t.group)||state.waitingGroups?.includes(t.group)),
-            lastVersion:item?.version,working:item?.working,lastDelivery:item?.status};
-        }),instruction:'Report the recorded state only. Provider acceptance does not prove receipt. Never attach a previous file or retry a send from status.'};
+      };
     }
     const reply=<T extends object>(value:T)=>this.options.send?.stampNotice?.(owner,messageId,providerId,value)??value;
     const queued={status:'queued',work_id:matter,question_id:questionId(messageId),instruction:'Work is recorded. Keep work_id for follow-ups. No promises about completion or delivery. Never create or resend a file yourself.'};
@@ -285,7 +325,7 @@ export class LegalHarness {
         (reply_to===expected||possibleContinuation(latest.text));
       const context=canRecover?recoverPlainAnswers(verifiedMessages!,anchor!,
         {id:latest.id,text:latest.text,createdAt:latest.createdAt},pending!.text,owner,this.options.send?.matchesNotice):[];
-      const state:RecordOfWork={...prior,caller,results:prior.results??[],turns:[...(prior.turns??[]),
+      const state:RecordOfWork={...prior,caller,recovery:undefined,results:prior.results??[],turns:[...(prior.turns??[]),
         {id:latest.id,text:latest.text,createdAt:latest.createdAt,inReplyTo:answered,
           ...(context.length?{context}:{}),
           pollId:poll?reply_to:undefined,selected:poll&&!withdrawn?poll[2]:undefined}],questionStatus:undefined,blocked:undefined,waitingGroups:undefined,
@@ -339,6 +379,40 @@ export class LegalHarness {
     }
     return reject('conflicting_revision');
   }
+  // History alone cannot authorize a new job. If Maru missed a turn, use
+  // the existing private, receipt-tracked sender to request a fresh binding.
+  private async reconcileWithheld(job:HarnessJob,state:RecordOfWork,signal:AbortSignal){
+    const {owner,revision,matter}=job;
+    const {history,send,ledger}=this.options;
+    if(state.recovery?.revision===revision&&state.recovery.outcome==='confirmation_accepted')return;
+    state.recovery={revision,outcome:'needs_confirmation'};
+    if(!history.messages||!send.credentialScope)return;
+    try{
+      const messages=await history.messages(owner);
+      const anchor=state.turns.at(-1)!;
+      const start=messages.findIndex(m=>m.id===anchor.id&&m.direction==='inbound'&&m.createdAt===anchor.createdAt&&m.text===anchor.text);
+      if(start<0)return;
+      const later=messages.slice(start+1).filter(m=>!send.matchesNotice?.(owner,anchor.id,m.text));
+      // Do not speak over Maru, follow a stop with a reminder, or prompt for
+      // an outdated edit. Only a sole, fresh, unanswered client turn qualifies.
+      const [latest]=later;
+      if(later.length!==1||!latest||Math.abs(Date.now()-Date.parse(latest.createdAt))>300000)return;
+      if(!latest.text||latest.id===anchor.id||latest.direction!=='inbound'||isWorkerNotice(latest.text)||
+        !(Date.parse(latest.createdAt)>Date.parse(anchor.createdAt))||
+        /\b(?:stop|pause|cancel|hold|wait|never|unsubscribe|don['’]t|do not|no more|leave me alone)\b/iu.test(latest.text)||
+        isHarmlessAcknowledgment(latest.text))return;
+      const cases=await ledger.workForOwner(owner,{agent:state.caller.agent,line:state.caller.line,eventId:latest.id});
+      if(cases.some(c=>c.recorded)||!cases.some(c=>c.matter===matter&&c.revision===revision))return;
+      const key='confirm-latest';
+      const text='I paused this request when your next message came in. Which document should I work on, and what should change?';
+      const fingerprint=sha256(JSON.stringify([send.credentialScope,owner,latest.id,key,text]));
+      signal.throwIfAborted();
+      const outcome=await ledger.disposition(job,key)??await ledger.deliver(job,key,(s,receipt)=>
+        send(owner,latest.id,key,{text},AbortSignal.any([signal,s]),receipt),fingerprint);
+      if(outcome==='sent')state.recovery.outcome='confirmation_accepted';
+    }catch{ /* The durable withheld state remains visible to a status check. */ }
+  }
+
   private async background(job:HarnessJob,offer?:Offer,claimFailure?:()=>boolean){
     try{return await this.execute(job,offer,claimFailure);}catch{console.warn('Legal queue unavailable.');}
   }
@@ -378,19 +452,21 @@ export class LegalHarness {
       const prior=new Map([...(state.unresolved??[]),...state.results.filter(r=>r.revision<revision&&
         (r.status==='ready'||r.status==='unknown'))].map(r=>[r.revision+':'+r.key,r]));
       state.unresolved=[];
+      let priorRetryAfter=0;
       for(const entry of prior.values()){
         const turnId=state.turns[entry.revision-1].id;
         const key='result-'+entry.key;
         const output=await artifact(entry);
-        const status=await ledger.reconcilePrior(job,entry.revision,key,fingerprint(turnId,key,output)??'',
+        const disposition=await ledger.reconcilePrior(job,entry.revision,key,fingerprint(turnId,key,output)??'',
           receipt=>send(owner,turnId,key,output,AbortSignal.any([signal,AbortSignal.timeout(12000)]),receipt,true));
         const active=state.results.find(r=>r.key===entry.key);
-        if(status==='unknown'){
+        if(disposition.status==='unknown'){
           state.unresolved.push(entry);
+          priorRetryAfter=Math.max(priorRetryAfter,disposition.retryAfter??0);
           if(active?.revision===entry.revision)active.status='unknown';
         }else if(active?.revision===entry.revision){
-          active.status=status==='sent'?'accepted':'private';
-        }else if(status==='sent'&&active?.status==='ready'&&active.summary){
+          active.status=disposition.status==='sent'?'accepted':'private';
+        }else if(disposition.status==='sent'&&active?.status==='ready'&&active.summary){
           active.summary='Version '+active.version+' replaces version '+entry.version+'. '+active.summary;
         }
       }
@@ -417,12 +493,16 @@ export class LegalHarness {
       }
       if(state.sourceDigest!==sha256(JSON.stringify(sources)))throw Error('Evidence changed.');
       const {question,tasks}=state.scope!;
+      let withheld=false;
       const dispatch=async(key:string,output:Parameters<Send>[3])=>{
         signal.throwIfAborted();
         const result=await ledger.deliver(job,key,(s,receipt)=>send(owner,messageId,key,output,AbortSignal.any([signal,s]),receipt),
           fingerprint(messageId,key,output));
         if(result==='stale')throw Error('Superseded.');
-        if(result==='withheld')return 'withheld' as const;
+        if(result==='withheld'){
+          withheld=true;
+          return 'withheld' as const;
+        }
         return result==='sent'?'accepted' as const:'unknown' as const;
       };
       const ask=async(question:NonNullable<Scope['question']>)=>{
@@ -527,10 +607,14 @@ export class LegalHarness {
         const failed=tasks.some(t=>state.blocked?.includes(t.group)&&t.delivery==='here'&&!match(t.key));
         if(failed)await dispatch('verification-failed',{text:'I couldn’t verify part of this request, so I’ve held that work back. I can try again if you’d like.'});
       }
-      if(send.credentialScope&&job.attempt<5&&(state.unresolved.length||state.questionStatus==='unknown'||
+      if(withheld||state.results.some(r=>r.revision===revision&&r.status==='withheld')){
+        await this.reconcileWithheld(job,state,signal);
+        signal.throwIfAborted();
+      }
+      if(send.credentialScope&&job.attempt<5&&(priorRetryAfter||state.questionStatus==='unknown'||
         state.results.some(r=>r.revision===revision&&r.status==='unknown'))){
         await save();
-        await ledger.retry(job,job.attempt*5000);
+        await ledger.retry(job,Math.max(job.attempt*5000,priorRetryAfter-Date.now()));
         return;
       }
       await ledger.finish(job,state);
