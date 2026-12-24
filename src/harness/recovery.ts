@@ -318,6 +318,7 @@ export function progress(state:RecordOfWork,revision:number,job:string,acceptedF
       const blocked=!!(state.blocked?.includes(t.group)||state.waitingGroups?.includes(t.group));
       const deliveryPending=state.unresolved?.some(r=>r.key===t.key);
       return {key:t.key,type:t.type,action:t.action,blocked,reviewed,
+        ...(reviewed&&item?.skillsChecked?.length?{skillsChecked:item.skillsChecked}:{}),
         ...(reviewed?{currentDelivery:acceptedFileKeys.includes(t.key)?'accepted':item.status}:{}),...(deliveryPending?{priorDeliveryUnconfirmed:true}:{}),
         ...(acceptedFileKeys.includes(t.key)?{fileAccepted:true,captionUnconfirmed:item?.status!=='accepted'}:{}),
         lastVersion:item?.version,working:item?.working,lastDelivery:item?.status};

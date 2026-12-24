@@ -793,7 +793,8 @@ export class LegalHarness {
               answer:product.answer,summary:file&&previous?.status==='accepted'?
                 'Version '+version+' replaces version '+previous.version+'. '+product.summary:product.summary,citations:product.citations,outputHash:file?.outputSha256,
               publicSources:bundle.publicSources,working:!!t.gaps.length,status:t.delivery==='hold'?'private':'ready',
-              skills:[...new Set([...foundations,'lawve-matter-intake-scoping',...bundle.skills])]};
+              skills:[...new Set([...foundations,'lawve-matter-intake-scoping',...bundle.skills])],
+              ...(bundle.skillCheck?.[t.key]?.length?{skillsChecked:bundle.skillCheck[t.key]}:{})};
             state.results=[...state.results.filter(r=>r.key!==t.key),entry];
           }
           // Checkpoint the exact jointly reviewed set before attempting any send.
