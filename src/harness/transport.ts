@@ -4,6 +4,8 @@ import { sha256 } from '../docx.ts';
 
 export type Outgoing = {text:string; bytes?:Buffer; filename?:string};
 export class SupersededBeforeSend extends Error {}
+export const isHarmlessAcknowledgment=(text:string|null)=>!!text&&/^(?:thanks|thank you)[.!]?$/iu.test(text.trim());
+export const supersededReplayWindowMs=600_000;
 export type Send = ((owner:string, messageId:string, key:string, output:Outgoing, signal:AbortSignal,
   receipt?:Record<string,unknown>, reconcile?:boolean)=>Promise<void>) & {credentialScope?:string; stampNotice?:ReturnType<typeof workerNotices>['stamp']; matchesNotice?:ReturnType<typeof workerNotices>['matches']};
 
@@ -17,7 +19,8 @@ export function privateMessenger(history:Pick<History,'destination'|'messages'>,
       const anchor=messages.find(m=>m.direction==='inbound'&&m.id===messageId);
       if(!anchor)throw Error('New or ambiguous client instruction.');
       const time=Date.parse(anchor.createdAt);
-      const later=messages.filter(m=>m.direction==='inbound'&&m.id!==messageId&&Date.parse(m.createdAt)>=time);
+      const later=messages.filter(m=>m.direction==='inbound'&&m.id!==messageId&&Date.parse(m.createdAt)>=time&&
+        !(Date.parse(m.createdAt)>time&&isHarmlessAcknowledgment(m.text)));
       if(later.length&&!(later.length===1&&Date.parse(later[0].createdAt)>time&&
         notices?.matches(owner,messageId,later[0].text)))throw new SupersededBeforeSend('New or ambiguous client instruction.');
     }
@@ -27,7 +30,7 @@ export function privateMessenger(history:Pick<History,'destination'|'messages'>,
     const component=captionOnly?key+'-caption':key;
     const id=sha256(JSON.stringify([owner,messageId,component]));
     if(reconcile&&(!receipt.operationId||receipt.key!==id||captionOnly||!receipt.requestedAt||
-      Date.now()-Number(receipt.requestedAt)>600000))throw Error('Cannot safely replay a superseded request.');
+      Date.now()-Number(receipt.requestedAt)>supersededReplayWindowMs))throw Error('Cannot safely replay a superseded request.');
     receipt.requestedAt??=Date.now();
     receipt[captionOnly?'captionKey':'key']=id;
     const headers=new Headers({Authorization:'Bearer '+token,'Idempotency-Key':id});
@@ -50,14 +53,19 @@ export function privateMessenger(history:Pick<History,'destination'|'messages'>,
       receipt.retryAfter=/^\d+$/.test(retry)?Date.now()+Number(retry)*1000:Date.parse(retry)||Date.now()+5000;
       throw Error('Operation in progress.');
     }
+    const field=captionOnly?'captionOperationId':'operationId';
     if(result?.status==='rejected'||result?.code==='idempotency_conflict'){
+      if(result.status==='rejected'&&
+        (response.status!==502||result.conversationId!==target.conversationId||typeof result.operationId!=='string'||
+          !result.operationId.trim()||receipt[field]&&result.operationId!==receipt[field]))
+        throw Error('Delivery unconfirmed.');
+      if(result.status==='rejected')receipt[field]=result.operationId;
       receipt.terminal=true;
       receipt.rejected=result?.status==='rejected';
       throw Error('Delivery rejected.');
     }
     if(result?.conversationId!==target.conversationId||typeof result.operationId!=='string'||!result.operationId.trim())
       throw Error('Delivery unconfirmed.');
-    const field=captionOnly?'captionOperationId':'operationId';
     if(receipt[field]&&receipt[field]!==result.operationId)throw Error('Operation changed.');
     receipt[field]=result.operationId;
     if(response.status!==201||result.status!=='accepted')throw Error('Delivery unconfirmed.');

@@ -1074,3 +1074,102 @@ test('concurrent drafting questions keep distinct bindings across restarts for '
   assert.equal(sent.length,2);
   assert.match(sent[1].text,new RegExp(other));
 });
+
+test('one verified adjacent edit supersedes an active draft without forking when the work ID is lost',{skip:!database},async t=>{
+  const {options,done}=await fixture(t);
+  const {History}=await import('../src/handoff/history.ts');
+  const history=new History('test','line',async()=>undefined);
+  const first={...await options.history.latest(),text:'Write a policy with a retention period of 30 days.',createdAt:new Date(Date.now()-10000).toISOString()};
+  const correction={...first,id:'b',text:'Please reduce the retention period to 15 days.',createdAt:new Date().toISOString()};
+  history.messages=async()=>[first,correction];
+  const matter='a'.repeat(64);
+  const state={caller,turns:[first],planned:1,scope:{...initial,question:null},results:[]};
+  const {ledger}=options;
+  await ledger.update(caller.owner,matter,first.id,0,state,{kind:'legal',payload:{}});
+  const harness=new LegalHarness({...options,history});
+  t.after(()=>harness.stop());
+  const submit=()=>harness.submit({...caller,messageId:'b'},{...body,new_work:true},correction.text);
+  assert.equal((await submit()).status,'queued');
+  await done();
+  assert.equal((await submit()).status,'recorded');
+  const saved=await ledger.read(caller.owner,matter);
+  assert.equal(saved.revision,2);
+  assert.equal((saved.state as RecordOfWork).turns.at(-1)?.text,correction.text);
+  assert.equal(await ledger.jobStatus(caller.owner,matter,1),'superseded');
+  assert.equal((await ledger.workForOwner(caller.owner)).length,1);
+});
+
+test('status distinguishes blocked review, withheld drafts and unconfirmed captions from earlier accepted files',async()=>{
+  const {progress}=await import('../src/harness/recovery.ts');
+  const result={key:'policy',revision:1,version:1,working:false,skills:[],status:'accepted' as const};
+  const state={caller,turns:[],planned:1,scope:initial,results:[result]};
+  const held=progress({...state,results:[{...result,status:'withheld'}]},1,'done');
+  assert.equal(held.status,'withheld');
+  assert.equal(held.tasks![0].reviewed,true);
+  const old=progress({...state,blocked:['privacy'],planned:2},2,'done');
+  assert.equal(old.status,'verification_blocked');
+  assert.equal(old.tasks![0].reviewed,false);
+  assert.equal(old.tasks![0].currentDelivery,undefined);
+  const pending=progress({...state,results:[{...result,status:'unknown'}]},1,'done',['policy']);
+  assert.equal(pending.status,'caption_unconfirmed');
+  assert.equal(pending.tasks![0].fileAccepted,true);
+  assert.equal(pending.tasks![0].captionUnconfirmed,true);
+  assert.equal(progress({...state,unresolved:[result]},2,'done').status,'delivery_unconfirmed');
+});
+
+for(const uncertain of [false,true])
+test('missed correction uses one prompt operation and keeps the superseded file private, uncertain='+uncertain,{skip:!database},async t=>{
+  const {options,done,pool}=await fixture(t);
+  const {History}=await import('../src/handoff/history.ts');
+  const history=new History('test','line',async()=>undefined);
+  const first={...await options.history.latest(),createdAt:new Date(Date.now()-10000).toISOString()};
+  const correction={...first,id:'b',text:'Change the retention period.',createdAt:new Date().toISOString()};
+  const messages=[first];
+  history.messages=async()=>messages;
+  const sent:string[]=[],keys:string[]=[];
+  const send=privateMessenger({destination:async()=> 'verified',messages:async()=>messages},'test-only',async(url,init)=>{
+    sent.push(String(url));
+    keys.push(new Headers(init?.headers).get('idempotency-key')!);
+    if(uncertain&&sent.length===1)return Response.json({status:'queued',conversationId:'verified',operationId:'op'},{status:202});
+    assert.match(String(init?.body),/Which document/);
+    return Response.json({status:'accepted',conversationId:'verified',operationId:'op'},{status:201});
+  });
+  const review:Run=async input=>{
+    if(messages.length===1)messages.push(correction);
+    return approve(input);
+  };
+  const harness=new LegalHarness({...options,history,send,review});
+  t.after(()=>harness.stop());
+  const result=await harness.submit(caller,body,request);
+  const work_id=String('work_id' in result&&result.work_id);
+  if(uncertain){
+    for(let i=0;i<200&&await options.ledger.jobStatus(caller.owner,work_id,1)!=='queued';i++)await wait(15);
+    assert.equal(sent.length,1);
+    await pool.query("UPDATE teya_harness_jobs SET due_at=now() WHERE status='queued'");
+    await harness.poll();
+  }
+  await done();
+  const next={...caller,messageId:'b'};
+  const status=await harness.submit(next,{...body,work_id,status_only:true},correction.text);
+  assert.equal(status.status,'withheld');
+  assert.equal('recovery' in status&&status.recovery,'confirmation_accepted');
+  assert.equal((await options.ledger.read(caller.owner,work_id)).revision,1);
+  assert.equal(new Set(keys).size,1);
+  assert.deepEqual(sent,Array(uncertain?2:1).fill('https://onkeiki.com/api/v1/developer/messaging/messages'));
+});
+
+test('no automatic correction across a hold, another line, a different field or a release',async()=>{
+  const {adjacentEdit}=await import('../src/harness/recovery.ts');
+  const first={id:'a',text:'Write a policy with a retention period of 30 days.',direction:'inbound' as const,createdAt:'2026-01-01T10:00:00Z'};
+  const state={caller,turns:[first],planned:1,scope:initial,results:[]};
+  const text='Reduce the retention period to 15 days.';
+  const edit={...first,id:'b',text,createdAt:'2026-01-01T10:01:00Z'};
+  const hold={...first,id:'hold',text:'Wait',createdAt:'2026-01-01T10:00:30Z'};
+  assert.equal(adjacentEdit(state,1,caller,edit,[first,hold,edit],undefined),false);
+  assert.equal(adjacentEdit(state,1,{...caller,line:'other'},edit,[first,edit],undefined),false);
+  for(const text of ['Send it now','Change the lease term to 3 months','Reduce the retention period to 15 days and send.',
+    'Cancel that','Change another policy','Yes','[Poll option selected: Yes]']){
+    const latest={...edit,text};
+    assert.equal(adjacentEdit(state,1,caller,latest,[first,latest],undefined),false);
+  }
+});

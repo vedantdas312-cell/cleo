@@ -65,3 +65,23 @@ test('the signed triggering message starts the transcript even if later texts ar
   rows.splice(1,1);
   await assert.rejects(history.snapshot(owner,history_start!));
 });
+
+test('verified inbound recovery skips only authenticated worker notices and keeps the notice turn rejectable',async()=>{
+  const now=Date.now();
+  const time=(seconds:number)=>new Date(now-seconds*1000).toISOString();
+  const original={id:'original',direction:'inbound' as const,text:'Original request',createdAt:time(20)};
+  const notice={id:'notice',direction:'inbound' as const,text:'verified worker notice',createdAt:time(15)};
+  const latest={id:'latest',direction:'inbound' as const,text:'additional facts',createdAt:time(5)};
+  const history=new History('synthetic','line',async()=>'+15555550199');
+  history.messages=async()=>[original,notice,latest];
+  const matches=(owner:string,anchor:string,text:string|null)=>owner==='owner'&&anchor==='original'&&text===notice.text;
+  const verified=await history.verifiedForTool('owner','latest','Original request\nadditional facts',original,matches);
+  assert.equal(verified.latest.id,'latest');
+  history.messages=async()=>[original,notice];
+  assert.equal((await history.verifiedForTool('owner','original',original.text,undefined,matches)).latest.id,'original');
+  await assert.rejects(history.verifiedForTool('owner','original',original.text));
+  const submittedNotice=await history.verifiedForTool('owner','notice',notice.text,original,matches);
+  assert.equal(submittedNotice.latest.id,'notice');
+  history.messages=async()=>[original,notice,latest];
+  assert.equal((await history.verifiedForTool('owner','latest',latest.text,original,matches)).latest.id,'latest');
+});

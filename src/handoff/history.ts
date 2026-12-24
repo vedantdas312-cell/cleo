@@ -112,23 +112,29 @@ export class History {
   }
   // Return the same authenticated history used to bind the turn, avoiding a
   // second fetch when recovering missed answers.
-  async verifiedForTool(owner:string,providerId:string,stamped?:string,recorded?:Pick<Message,'id'|'createdAt'|'text'>){
+  async verifiedForTool(owner:string,providerId:string,stamped?:string,recorded?:Pick<Message,'id'|'createdAt'|'text'>,
+    matchesNotice?:(owner:string,anchor:string,text:string|null)=>boolean){
     if(typeof stamped!=='string'||!stamped.trim())throw new HistoryTurnError('missing_stamped_text');
     if(stamped.length>12000)throw new HistoryTurnError('invalid_turn_text');
     const messages=await this.messages(owner);
-    const last=this.latestInbound(messages);
+    const turns=this.genuineInbound(messages,owner,matchesNotice);
+    const rawLast=messages.findLast(m=>m.direction==='inbound');
+    const signedLatest=rawLast&&(rawLast.id===providerId||rawLast.text===stamped)&&turns.at(-1)?.id!==rawLast.id;
+    const ids=new Set(turns.map(t=>t.id));
+    const trusted=messages.filter(m=>m.direction==='outbound'||ids.has(m.id));
+    const last=signedLatest?this.latestInbound([rawLast]):this.latestInbound(trusted);
     if(last.id!==providerId){
       const byId=messages.find(m=>m.id===providerId);
       if(byId?.direction==='inbound')throw new HistoryTurnError('superseded_turn');
       if(byId||!/^\d+$/u.test(last.id)||!providerId.trim()||/^\d+$/u.test(providerId))
         throw new HistoryTurnError('turn_id_mismatch');
-      const prior=messages.some(m=>m!==last&&m.direction==='inbound'&&m.text===stamped);
+      const prior=turns.some(m=>m!==last&&m.text===stamped);
       if(prior)throw new HistoryTurnError(last.text===stamped?'ambiguous_turn':'superseded_turn');
     }
     // Keiki can join inbound texts. Only strip a prefix already recorded
     // verbatim as the immediately preceding turn of this same matter.
     if(last.text!==stamped){
-      const previous=messages.filter(m=>m.direction==='inbound').at(-2);
+      const previous=turns.at(-2);
       if(!recorded?.text||!last.text||previous?.id!==recorded.id||previous.text!==recorded.text||
         previous.createdAt!==recorded.createdAt||Date.parse(previous.createdAt)>=Date.parse(last.createdAt)||
         messages.some(m=>m!==previous&&Date.parse(m.createdAt)===Date.parse(previous.createdAt))||
@@ -137,31 +143,58 @@ export class History {
     }
     return {latest:last,messages};
   }
-  async verifiedPoll(owner:string,turn:Message,choice:string,
+  async verifiedPoll(owner:string,turn:Message,choice:string|undefined,
     matchesNotice?:(owner:string,anchor:string,text:string|null)=>boolean){
     const messages=await this.messages(owner);
     const latest=this.latestInbound(messages);
     if(latest.id!==turn.id||latest.text!==turn.text||latest.createdAt!==turn.createdAt)return;
-    const inbound=messages.filter(m=>m.direction==='inbound');
-    const before=inbound.at(-3),previous=inbound.at(-2);
-    // Delegated calls can insert a signed tool receipt before the poll. Ignore
-    // at most one, authenticated for exactly this owner and original inbound.
-    const receipt=before&&previous&&matchesNotice?.(owner,before.id,previous.text)?previous:undefined;
-    const anchor=receipt?before:previous;
+    const turns=this.genuineInbound(messages,owner,matchesNotice);
+    if(turns.at(-1)?.id!==latest.id)return;
+    const anchor=turns.at(-2);
     if(!anchor||!anchor.text||messages.some(m=>m!==anchor&&Date.parse(m.createdAt)===Date.parse(anchor.createdAt)))return;
-    if(messages.some(m=>m!==latest&&m.direction==='inbound'&&
+    if(choice===undefined){
+      // A number is meaningful only after one unmistakable, delivered prompt.
+      if(turns.some(m=>m!==latest&&m.text?.trim()===latest.text?.trim()))return;
+      const between=messages.slice(messages.indexOf(anchor)+1,messages.indexOf(latest))
+        .filter(m=>m.direction==='outbound');
+      const [prompt]=between;
+      if(between.length!==1||!prompt.text||prompt.deliveryStatus!=='delivered'||
+        messages.some(m=>m!==prompt&&(m.text===prompt.text||Date.parse(m.createdAt)===Date.parse(prompt.createdAt))))return;
+      return {anchor,rendered:prompt.text};
+    }
+    // Any earlier answer with this value could be a changed or replayed vote.
+    if(turns.some(m=>m!==latest&&
       (m.text?.trim()==='[Poll option selected: '+choice+']'||m.text?.trim()==='[Poll option deselected: '+choice+']')))return;
-    // Another native poll that could contain this choice makes an ID-less vote
-    // ambiguous even if that poll is older or lacks a confirmed delivery.
-    const polls=messages.filter(m=>m.direction==='outbound'&&m.text?.trimStart().startsWith('[Poll:')&&m.text.includes(choice));
+    // Without a stable poll ID, an older poll containing this exact option could
+    // still be the one the sender meant. Substrings are not option matches.
+    const polls=messages.filter(m=>m.direction==='outbound'&&m.text?.trimStart().startsWith('[Poll:')&&
+      (this.pollOptions(m.text)?.includes(choice)??m.text.includes(choice)));
     if(polls.length!==1)return;
     const [poll]=polls;
     const at=Date.parse(poll.createdAt);
-    if(receipt&&(Date.parse(receipt.createdAt)<=Date.parse(anchor.createdAt)||Date.parse(receipt.createdAt)>=at||
-      messages.some(m=>m!==receipt&&Date.parse(m.createdAt)===Date.parse(receipt.createdAt))))return;
     if(poll.deliveryStatus!=='delivered'||at<=Date.parse(anchor.createdAt)||at>=Date.parse(latest.createdAt)||
       messages.some(m=>m!==poll&&Date.parse(m.createdAt)===at))return;
     return {anchor,rendered:poll.text};
+  }
+  private pollOptions(text:string):string[]|undefined{
+    const match=/^\[Poll: .+ — (.+)\]$/u.exec(text.trim());
+    if(!match)return undefined;
+    const options=match[1].split(/, (?=\d+\. )/u).map((part,index)=>{
+      const option=new RegExp('^'+(index+1)+'\\. (.+)$','u').exec(part);
+      return option?.[1];
+    });
+    return options.length>=2&&options.every((option):option is string=>typeof option==='string')?options:undefined;
+  }
+  private genuineInbound(messages:Message[],owner:string,
+    matchesNotice?:(owner:string,anchor:string,text:string|null)=>boolean):Message[]{
+    const turns:Message[]=[];
+    for(const message of messages){
+      if(message.direction!=='inbound')continue;
+      const anchor=turns.at(-1);
+      if(anchor&&matchesNotice?.(owner,anchor.id,message.text))continue;
+      turns.push(message);
+    }
+    return turns;
   }
   private latestInbound(messages:Message[]){
     const last=messages.findLast(m=>m.direction==='inbound');

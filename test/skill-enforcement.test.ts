@@ -217,6 +217,9 @@ test('private handoff diagnoses a rejection without logging message text, IDs or
   assert.equal((await stat(path)).mode&0o777,0o600);
   const stages=JSON.parse(await readFile(path,'utf8'));
   assert.equal(stages.at(-1).reason,valid);
+  assert.equal(stages.at(-2).stage,'submitted');
+  assert.equal(typeof stages.at(-1).attempt,'number');
+  assert.equal(stages.at(-2).attempt,stages.at(-1).attempt);
   harness.submit=async(_caller,_input,text,report)=>{
     report(text);
     return {status:'unverified',instruction:'Please restate the request.'};

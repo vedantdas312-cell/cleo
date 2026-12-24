@@ -46,6 +46,7 @@ export type RecordOfWork = {
   sourceId?:string; draftId?:string; sourceDigest?:string;
   results: {key:string; revision:number; version:number; draftId?:string; outputHash?:string; answer?:string; summary?:string; citations?:{id:string;quote:string}[];
     publicSources?:Evidence[]; working:boolean; status:'private'|'ready'|'accepted'|'unknown'|'withheld'; skills:string[]}[];
+  recovery?:{revision:number;outcome:'needs_confirmation'|'confirmation_accepted'};
   unresolved?:RecordOfWork['results'];
   questionStatus?:'offered'|'accepted'|'unknown'; blocked?:string[]; waitingGroups?:string[];
   deferredQuestions?:NonNullable<Scope['question']>[];
