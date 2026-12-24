@@ -104,7 +104,7 @@ export function requiredSkills(type:string):string[] {
 
 // Require the entire authenticated message. A token selected by a writer
 // ('send' from 'do not send') cannot authorize a privileged transition.
-function grant(text:string,quote:string|null,kind:'working'|'release'){
+function grant(text:string,quote:string|null,kind:'working'|'release',type?:string){
   if(!quote||quote!==text.trim())return false;
   // Only ignore labels and chat-only restrictions when evaluating a working
   // copy. Never use these exceptions to release held work or change a target.
@@ -125,8 +125,14 @@ function grant(text:string,quote:string|null,kind:'working'|'release'){
   if(/["“”`]|\b(?:not|never|unless|if you|wait|stop|hold|private|instead|maybe|don't|don’t|cannot|can't|can’t|said|says|example|quoted|suppose|what if|no longer)\b|[?]/iu.test(text))return false;
   if(kind==='working')return /\b(?:now|immediately|asap|working draft|rough draft|draft anyway|even if|with open items)\b/iu.test(text)
     &&/\b(?:draft|write|prepare|make|send|produce|create|give)\b/iu.test(text);
-  return /^(?:(?:yes|please|okay|ok|go ahead and)[, ]+)*(?:send|release|resume|continue|restart|finish|deliver|unpause)\b/iu.test(text)
-    &&!/(?:@|https?:|\b(?:to them|third party|email|drive|lawyer|counsel|instead)\b)/iu.test(text);
+  if(/^(?:(?:yes|please|okay|ok|go ahead and)[, ]+)*(?:send|release|resume|continue|restart|finish|deliver|unpause|unhold)\b/iu.test(text)
+    &&!/(?:@|https?:|\b(?:to them|third party|email|drive|lawyer|counsel|instead)\b)/iu.test(text))return true;
+  // "Draft the NDA too." releases only the document it names, and only
+  // when that is the whole authenticated turn. The negation/hold checks
+  // above have already run on the full text.
+  const named=type?/^(?:(?:yes|please|okay|ok|actually|also)[, ]+)*(?:draft|write|prepare) (?:the )?(.+?)(?: too| now| as well)?[.!]?$/iu.exec(text):null;
+  const pattern=type?namedDocuments[type]:undefined;
+  return !!named&&!!pattern&&pattern.exec(named[1])?.[0]===named[1];
 }
 
 // A separate, explicit hold can apply to a different document in the
@@ -311,14 +317,14 @@ export function validateScope(next:Scope, state:RecordOfWork) {
   for(const t of next.tasks){
     const old=state.scope?.tasks.find(o=>o.key===t.key);
     if(old&&((['pause','cancel'].includes(old.action)&&old.action!==t.action&&t.action!=='cancel')||
-      (old.delivery==='hold'&&t.delivery==='here'&&t.action!=='cancel'))&&!grant(latest,t.authority,'release'))
+      (old.delivery==='hold'&&t.delivery==='here'&&t.action!=='cancel'))&&!grant(latest,t.authority,'release',t.type))
       throw Error('A hold or cancellation must survive intermediate turns.');
     const previous=state.results.find(r=>r.key===t.key);
     if(t.action==='done'&&(!previous||previous.working||previous.status!=='accepted'))throw Error('No finished result.');
     if(t.action==='wait'&&!t.gaps.length)throw Error('Missing open item.');
     if(t.action==='release'){
       if(previous?.status!=='private'||previous.working||t.delivery!=='here'||t.gaps.length||
-        !grant(latest,t.authority,'release'))throw Error('Release requires a completed held copy and current permission.');
+        !grant(latest,t.authority,'release',t.type))throw Error('Release requires a completed held copy and current permission.');
     }else if(t.action!=='prepare')continue;
     requiredSkills(t.type);
     const authorizedSkip=skipped(state,t.key)&&t.immediate===latest.trim();
@@ -429,7 +435,7 @@ export async function intake(run:Run,library:LegalSkillLibrary,state:RecordOfWor
     }
     const skip=skipped(state,t.key);
     const immediate=(skip||(t.immediate&&workingGrant(latest,latest,t.type,permissions)))?latest:null;
-    const authority=t.authority&&grant(latest,latest,'release')?latest:null;
+    const authority=t.authority&&grant(latest,latest,'release',t.type)?latest:null;
     // A proposed incomplete draft without permission stays in intake. This
     // preserves the question instead of retrying the same unauthorized draft.
     const action=skip&&t.action==='wait'?'prepare':
