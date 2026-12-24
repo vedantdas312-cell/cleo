@@ -49,6 +49,7 @@
     "animejs": "4.5.0",
     "d3-shape": "3.2.1",
     "esbuild": "0.28.2",
+    "fast-check": "4.3.0",
     "typescript": "^7.0.2"
   },
   "workspaces": [

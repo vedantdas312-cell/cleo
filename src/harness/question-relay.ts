@@ -50,8 +50,13 @@ export function unchangedAfter(messages:Message[],anchor:Pick<Message,'id'|'crea
 }
 
 export function clarification(work_id:string,question_id:string,q:Question){
-  return {status:'clarify',work_id,question_id,question:q.text,choices:q.choices,
-    instruction:'Stop here. Return this exact result to Maru. No more calls for this message. Do not promise progress or delivery. Ask once here, verbatim, only if not already shown. With choices use native ask_question with the exact question and options in order, or number them if unavailable. With no choices send the entire text once. Accept typed answers and explicit skip. Pass the next reply with work_id and reply_to set to question_id.'};
+  const relay_mode=q.choices.length?'exact_options':'text';
+  const relay=relay_mode==='exact_options'
+    ? 'Use native ask_question with the exact question and options in order, or number the same options in order if unavailable and append "Reply with a number or in your own words."'
+    : 'With no choices send the entire text once. Do not use polls, invent options or call ask_question.';
+  return {status:'clarify',work_id,question_id,question:q.text,choices:q.choices,relay_mode,
+    instruction:'Stop here. Return this exact result to Maru. No more calls for this message. Do not promise progress or delivery. Do not send progress. Ask once here, verbatim, only if not already shown. '+relay+
+      ' Accept typed answers and explicit skip. Pass the next reply privately with the original work_id and reply_to set to this question_id. Never substitute transport UUIDs.'};
 }
 
 export function questionText(q:Question){

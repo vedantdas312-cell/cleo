@@ -1,0 +1,4 @@
+deepeval==4.3.7
+openai==3.76.1
+# Newer Typer wheels bundle agent skill files; keep this test environment minimal.
+typer==0.21.1

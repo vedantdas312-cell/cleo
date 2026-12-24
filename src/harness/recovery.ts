@@ -224,12 +224,46 @@ export function recentDocumentThread(latest:RecoveredFact,messages:Message[],own
 
 // Only an explicit replacement covering the documents in this matter
 // can resolve an ambiguous gap. Keep recorded restrictions in the ledger.
+export const updatedRequest=(text:string)=>/^updated request[ ,:.-]+(.{8,})$/isu.exec(text.trim())?.[1];
+
 export function restatedRequest(types:string[],text:string){
-  const instruction=/^updated request[ ,:.-]+(.{8,})$/isu.exec(text.trim())?.[1];
+  const instruction=updatedRequest(text);
   if(!instruction||!(/^(?:please )?(?:draft|prepare|revise|update|pause|cancel|hold|stop|work on) (?:the )?[a-z]/iu.test(instruction)))return;
   const words=' '+instruction.toLowerCase().replace(/[^a-z0-9&]+/gu,' ')+' ';
   if(!types.length||types.some(type=>!aliases(type).some(name=>words.includes(' '+name+' '))))return;
   return instruction;
+}
+
+// Require a named request for one document and an unconditional hold on
+// the other. Mentioning both documents is not enough to recover a binding.
+export function replacementRestriction(text:string){
+  if(/[\[\]<>@\x60"“”\r\n\u0000-\u001f]|\p{Cf}/u.test(text))return;
+  const replacement=updatedRequest(text);
+  const pair=replacement?
+    /^(?:please )?(?:draft|prepare|write) only (.+?)\.\s+((?:please )?(?:keep|leave|put|hold|pause) .+)$/iu.exec(replacement):
+    /^(?:i|we) (?:want|need) (.+?),\s+((?:please )?keep .+)$/iu.exec(text.trim());
+  if(!pair)return;
+  const name=replacement?pair[1].split(/ for | with |,/iu,1)[0]:pair[1];
+  if(authorityWords.test(pair[1])||matterSwitch.test(pair[1])||/[?;.!]/u.test(pair[1]))return;
+  const active=documentType(name);
+  const hold=pair[2].replace(/^(keep .+?) hold( for now)?([.!]?)$/iu,'$1 on hold$2$3');
+  const restriction=namedPause(pair[2])??namedPause(hold);
+  if(!active||!restriction||restriction.active||restriction.held===active)return;
+  return {held:restriction.held,active};
+}
+
+// Routing evidence only. A request followed by a hold may be a restatement,
+// but document types alone cannot verify the deal or its parties.
+export function possibleHeldDocumentRestatement(text:string){
+  const [request,...clauses]=text.trim().split(/[.!?]\s+/u);
+  const document=requestedDocuments(request.split(/\s+(?:for|with)\s+|,/iu,1)[0].replace(/\s+only$/iu,''));
+  if(document?.length!==1||document[0].distinct)return;
+  for(const clause of clauses){
+    // “Separate” modifies the held document, not the drafting request.
+    const hold=namedPause(clause.replace(/\bseparate /iu,''));
+    if(hold&&!hold.active&&hold.held!==document[0].type)
+      return {active:document[0].type,held:hold.held};
+  }
 }
 
 // An incomplete thread must not silently bypass a stop or lose a prior
@@ -244,8 +278,8 @@ export function missedInstruction(messages:Message[],anchor:RecoveredFact,latest
 }
 
 // Only a unique, already known document can be paused by this shortcut.
-export function pausedTask(tasks:PriorTasks,text:string){
-  const found=namedPause(text,tasks.map(t=>t.type));
+export function pausedTask(tasks:PriorTasks,text:string,
+  found:{held:string;active?:string}|undefined=namedPause(text,tasks.map(t=>t.type))){
   if(!found)return;
   const held=tasks.filter(task=>task.type===found.held);
   const remaining=found.active&&tasks.filter(task=>task.type===found.active);

@@ -1,0 +1,208 @@
+{
+  "turns": [
+    {
+      "role": "user",
+      "content": "Can you show me an example?"
+    },
+    {
+      "role": "assistant",
+      "content": "Here is the example.",
+      "expected": [
+        "show_context_example"
+      ],
+      "tools": [
+        {
+          "name": "show_context_example",
+          "input_parameters": {},
+          "output": {}
+        }
+      ]
+    },
+    {
+      "role": "user",
+      "content": "Please draft a freelance agreement for a branding project and an NDA."
+    },
+    {
+      "role": "assistant",
+      "content": "What branding work is this agreement for, and what deliverables and payment terms should it cover?",
+      "expected": [
+        "manage_legal_work"
+      ],
+      "tools": [
+        {
+          "name": "manage_legal_work",
+          "input_parameters": {
+            "workflow": "legal-v1",
+            "new_work": true
+          },
+          "output": {
+            "status": "clarify",
+            "choices": [],
+            "question": "What branding work is this agreement for, and what deliverables and payment terms should it cover?",
+            "work_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "question_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          }
+        }
+      ]
+    },
+    {
+      "role": "user",
+      "content": "yeah everything",
+      "facts": {
+        "clarification_reply": true
+      }
+    },
+    {
+      "role": "assistant",
+      "content": "What specific branding deliverables should the agreement list?",
+      "expected": [
+        "manage_legal_work"
+      ],
+      "tools": [
+        {
+          "name": "manage_legal_work",
+          "input_parameters": {
+            "workflow": "legal-v1",
+            "work_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "reply_to": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          "output": {
+            "status": "clarify",
+            "choices": [],
+            "question": "What specific branding deliverables should the agreement list?",
+            "work_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "question_id": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+          }
+        }
+      ]
+    },
+    {
+      "role": "user",
+      "content": "It’s fixed-fee branding work: a logo and a short brand guide."
+    },
+    {
+      "role": "assistant",
+      "content": "Noted.",
+      "expected": [],
+      "tools": []
+    },
+    {
+      "role": "user",
+      "content": "Payment is 30% upfront and 70% after approval.",
+      "facts": {
+        "payment": "30/70"
+      }
+    },
+    {
+      "role": "assistant",
+      "content": "Noted.",
+      "expected": [],
+      "tools": []
+    },
+    {
+      "role": "user",
+      "content": "Hold the NDA. Draft only the freelance agreement.",
+      "facts": {
+        "nda_held": true
+      }
+    },
+    {
+      "role": "assistant",
+      "content": "The NDA stays on hold.",
+      "expected": [
+        "manage_legal_work"
+      ],
+      "tools": [
+        {
+          "name": "manage_legal_work",
+          "input_parameters": {
+            "workflow": "legal-v1",
+            "work_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "reply_to": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+          },
+          "output": {
+            "status": "queued",
+            "work_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          }
+        }
+      ]
+    },
+    {
+      "role": "user",
+      "content": "What does indemnity mean?"
+    },
+    {
+      "role": "assistant",
+      "content": "Indemnity is a promise to cover certain losses or claims.",
+      "expected": [],
+      "tools": []
+    },
+    {
+      "role": "user",
+      "content": "Correction: make payment 50% upfront and 50% after approval, with two revision rounds.",
+      "facts": {
+        "payment": "50/50",
+        "revision_rounds": 2
+      }
+    },
+    {
+      "role": "assistant",
+      "content": "The latest terms are 50/50 and two revision rounds.",
+      "expected": [
+        "manage_legal_work"
+      ],
+      "tools": [
+        {
+          "name": "manage_legal_work",
+          "input_parameters": {
+            "workflow": "legal-v1",
+            "work_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          "output": {
+            "status": "queued",
+            "work_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          }
+        }
+      ],
+      "facts": {
+        "payment": "50/50",
+        "revision_rounds": 2
+      }
+    },
+    {
+      "role": "user",
+      "content": "Updated request: prepare only the freelance agreement for the fixed-fee branding project (logo and short brand guide), with 50% upfront, 50% after approval, and two revision rounds. Keep the NDA on hold.",
+      "facts": {
+        "continuation": true
+      }
+    },
+    {
+      "role": "assistant",
+      "content": "The agreement-only request records 50% upfront and 50% after approval and two revision rounds. The NDA stays on hold. No draft is ready to send.",
+      "expected": [
+        "manage_legal_work"
+      ],
+      "tools": [
+        {
+          "name": "manage_legal_work",
+          "input_parameters": {
+            "workflow": "legal-v1",
+            "work_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          "output": {
+            "status": "queued",
+            "work_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          }
+        }
+      ],
+      "facts": {
+        "documents": [
+          "agreement"
+        ],
+        "payment": "50/50",
+        "revision_rounds": 2,
+        "drafts_available": 0
+      }
+    }
+  ]
+}

@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { verifyHarnessDraftDocx } from './drafts.ts';
 import { inspectDocx, sha256, type RedlinePlan } from '../docx.ts';
 import type { DraftSkillCaller } from '../draft-skill-gate.ts';
-import { HistoryTurnError, recoverPlainAnswers, type History, type Message } from '../handoff/history.ts';
+import { boundedHistoryWindow, HistoryTurnError, recoverPlainAnswers, type History, type Message } from '../handoff/history.ts';
 import {isWorkerNotice} from './worker-notice.ts';
 import {recordedReport,statusReport} from './receipt.ts';
 import { matterNamespace, type Supermemory } from '../supermemory.ts';
@@ -14,7 +14,7 @@ import { checkCandidate } from './verify.ts';
 import { intake, foundations, requiredRequestTypes, scopeConfirmation, unplannedPauses, TaskContinuityError, type RecordOfWork, type Scope } from './plan.ts';
 import type { HarnessUnverifiedReason } from './reasons.ts';
 import type { Send } from './transport.ts';
-import { adjacentEdit, catchUpInstructions, directDocumentRequest, looksLikeHold, missedInstruction, plainFact, restatedRequest, pausedTask, editRequest, namedPause, progress, recentDocumentThread, unresolvedDocumentContinuation } from './recovery.ts';
+import { adjacentEdit, catchUpInstructions, directDocumentRequest, looksLikeHold, missedInstruction, plainFact, possibleHeldDocumentRestatement, replacementRestriction, restatedRequest, updatedRequest, pausedTask, editRequest, namedPause, progress, recentDocumentThread, unresolvedDocumentContinuation } from './recovery.ts';
 
 const id=z.string().regex(/^[a-f0-9]{64}$/);
 const handoff=z.strictObject({workflow:z.literal('legal-v1'),status_only:z.boolean().optional(),new_work:z.boolean().optional(),work_id:id.optional(),reply_to:id.optional(),source_id:id.optional(),draft_id:id.optional()});
@@ -61,10 +61,13 @@ const replyHints:Partial<Record<HarnessUnverifiedReason,string>>={
 };
 type Question=NonNullable<Scope['question']>;
 type Offer=(question:Question)=>boolean;
+type HarnessWork=RecordOfWork & {privateFork?:true};
 // This only prevents a silent fork. It never binds a message to a matter.
 const possibleContinuation=(text:string)=>/^(?:\s*)(?:actually\b|correction\b|instead\b|forget\b|both\b|neither\b|also\b|only\b|just\b|rather\b|the (?:first|second|third|other)\b|for (?:the|that|this)\b|it (?:is|should|needs)\b|that (?:is|should|needs)\b)/iu.test(text);
 const possibleShortAnswer=(text:string)=>/^[\p{Lu}][\p{L}.-]*(?: [\p{Lu}][\p{L}.-]*){0,3}[.!]?$/u.test(text.trim())||
   /^(?:yes|no|both|neither|\d+)[.!]?$/iu.test(text.trim());
+const matterQuestion='Is this for the same agreement we were discussing, or a separate agreement?';
+const matterAnswer=(text:string)=>/^(?:(?:the|a) )?(same|separate) agreement[.!]?$/iu.exec(text.trim())?.[1].toLowerCase();
 const explicitlySeparate=(text:string)=>/\b(?:new|separate|unrelated|another)\s+(?:[\p{L}-]+\s+){0,2}(?:nda|agreement|contract|policy|terms|notice|lease|document|letter|review|memo)\b/iu.test(text)&&
   /\b(?:draft|write|prepare|create|make|review|need|want|help)\b/iu.test(text);
 
@@ -198,6 +201,17 @@ export class LegalHarness {
     // A replay belongs to the matter that already recorded this event,
     // even if the caller mistakenly labels it as new work.
     const recordedCases=cases.filter(c=>c.recorded);
+    const separateMatter=(source:string,binding:string)=>sha256(JSON.stringify(['separate-work',owner,source,binding,messageId]));
+    if(work_id&&reply_to&&!source_id&&!draft_id&&matterAnswer(latest.text)==='separate'&&verifiedMessages){
+      const target=separateMatter(work_id,reply_to);
+      if(recordedCases.some(c=>c.matter===target)){
+        const {state}=await ledger.read(owner,target);
+        const prior=state as RecordOfWork;
+        if(prior.caller?.agent===caller.agent&&prior.caller.line===caller.line&&
+          prior.turns?.some(t=>t.id===messageId&&t.text===latest.text&&t.createdAt===latest.createdAt))
+          work_id=target;
+      }
+    }
     if(!work_id&&recordedCases.length===1)work_id=recordedCases[0].matter;
     const thread=verifiedMessages&&!parsed.data.status_only&&!source_id&&!draft_id&&!reply_to&&!nativeChoice&&!numberedChoice?
       recentDocumentThread(currentTurn,verifiedMessages,owner,this.options.send?.matchesNotice):undefined;
@@ -211,6 +225,42 @@ export class LegalHarness {
       recoverThread=work_id?threadCases.length===1&&threadCases[0].matter===work_id:!conflictingThread;
     }
     let recovered:Awaited<ReturnType<HarnessLedger['read']>>|undefined;
+    const boundId=(matter:string,turn:string,question?:Scope['question'])=>
+      sha256(JSON.stringify([owner,matter,turn,question?.task,question?.text,question?.choices]));
+    const replacement=updatedRequest(latest.text);
+    const restriction=replacementRestriction(latest.text);
+    const coversPair=(types:string[]|undefined,pair=restriction)=>!!pair&&types?.length===2&&
+      types.includes(pair.active)&&types.includes(pair.held);
+    const clientHistory=verifiedMessages?.filter((row,i,rows)=>row.direction!=='inbound'||!isWorkerNotice(row.text)||
+      !this.options.send?.matchesNotice?.(owner,rows.slice(0,i).filter(r=>r.direction==='inbound').map(r=>r.id),row.text));
+    // A document match (even with a prefix) is not evidence that the parties match.
+    const matterOffer=(snapshot:Awaited<ReturnType<HarnessLedger['read']>>,work:string,fact:typeof currentTurn)=>{
+      const state=snapshot.state as RecordOfWork;
+      const anchor=state.turns?.at(-1), pending=state.scope?.question;
+      const pair=possibleHeldDocumentRestatement(fact.text)??replacementRestriction(fact.text);
+      if(!pair||pair.active!=='commercial_agreement'||!anchor||!pending||pending.choices.length||pending.questions||
+        !verifiedMessages||!clientHistory||visibleCases.length>=21||
+        !visibleCases.some(c=>c.matter===work&&c.pending&&c.turn===anchor.id&&c.revision===snapshot.revision)||
+        visibleCases.some(c=>c.matter!==work&&(!c.types?.length||c.types.some(t=>t===pair.active||t===pair.held)))||
+        state.planned!==snapshot.revision||state.caller?.owner!==owner||state.caller.agent!==caller.agent||
+        state.caller.line!==caller.line||state.caller.messageId!==anchor.id||state.sourceId||state.draftId||
+        (state.questionStatus!=='offered'&&state.questionStatus!=='accepted')||
+        !state.scope?.tasks.some(t=>t.key===pending.task&&t.type===pair.active&&t.action==='wait')||
+        !coversPair(state.scope?.tasks.filter(t=>t.type!=='answer').map(t=>t.type),pair))return;
+      const expected=boundId(work,anchor.id,pending);
+      if(state.recoveryAsks?.questionId!==expected||!state.recoveryAsks.count)return;
+      const rows=boundedHistoryWindow(verifiedMessages,anchor,fact)?.filter(row=>clientHistory.includes(row));
+      if(!rows||rows.some(r=>r.direction==='outbound'&&r.text===matterQuestion)||
+        rows.filter(r=>r.direction==='outbound'&&r.deliveryStatus==='delivered'&&r.text===pending.text).length!==1)return;
+      const held=pausedTask(state.scope!.tasks,fact.text,pair);
+      // Do not discard an earlier unresolved stop on other work. The sole
+      // exception is a hold on the same document, which is carried forward.
+      if(!held||rows.some(r=>r.direction==='inbound'&&(!r.text||isWorkerNotice(r.text)||
+        /\b(?:hold|pause|stop|cancel|skip|withhold|private|do not send|don['’]t send|wait before)\b/iu.test(r.text)&&
+        namedPause(r.text)?.held!==pair.held)))return;
+      return {held,question_id:sha256(JSON.stringify(['matter-confirmation',expected,snapshot.stateVersion,fact])),
+        check:[...rows.filter(r=>r.direction==='inbound').map(r=>r.id),fact.id]};
+    };
     // Only the authenticated tool turn can supply an edit. Losing an ID
     // must not turn a correction into a second standalone request.
     if(!work_id&&!reply_to&&!source_id&&!draft_id&&verifiedMessages&&cases.length===1&&
@@ -229,6 +279,19 @@ export class LegalHarness {
       }
     }
     const otherCases=visibleCases.filter(c=>c.turn!==messageId);
+    if(!work_id&&!recoverThread&&parsed.data.new_work&&!source_id&&!draft_id&&verifiedMessages){
+      const pair=possibleHeldDocumentRestatement(latest.text)??restriction;
+      const candidates=otherCases.filter(c=>c.pending&&pair&&coversPair(c.types?.filter(t=>t!=='answer'),pair));
+      if(candidates.length){
+        const [candidate]=candidates;
+        const offer=candidates.length===1&&matterOffer(await ledger.read(owner,candidate.matter),candidate.matter,currentTurn);
+        const result=resolveWork('No change made. '+(offer?'Ask one question verbatim: '+matterQuestion+
+          ' Submit either answer (“same agreement” or “separate agreement”) with the work_id and question_id below (as reply_to).':
+          'This update is blocked: the request could not be tied to one verified matter. Explain the block; do not ask for a confirmation that cannot be verified.')+
+          ' Do not retry this turn, start work or send anything.');
+        return reply(offer?{...result,work_id:candidate.matter,question_id:offer.question_id,question:matterQuestion}:result);
+      }
+    }
     const likelyAnswer=possibleShortAnswer(latest.text)&&otherCases.some(c=>c.pending);
     // A short reply while a question is pending is an answer, not a new
     // matter, unless it plainly requests named documents itself (issue
@@ -241,15 +304,14 @@ export class LegalHarness {
     // even when no question is pending and the work is mid-draft: marking
     // it new_work would fork the fact onto a scope-only matter and lose
     // it from the work it belongs to (issue #79 attempts 1-6).
-    if(!work_id&&!recoverThread&&parsed.data.new_work&&!source_id&&!draft_id&&otherCases.length&&
-      !explicitlySeparate(latest.text)&&(possibleContinuation(latest.text)||editRequest(latest.text)||
+    if(!work_id&&!recoverThread&&parsed.data.new_work&&!source_id&&!draft_id&&
+      !explicitlySeparate(latest.text)&&(cases.length>0&&(replacement||restriction)||otherCases.length&&(
+        possibleContinuation(latest.text)||editRequest(latest.text)||
         likelyAnswer||shortAnswerToPending||
         !directDocumentRequest(latest.text)&&(plainFact(latest.text)||
-          unresolvedDocumentContinuation(latest.text)))){
+          unresolvedDocumentContinuation(latest.text))))){
       return resolveWork('No change made. This may continue existing work. Recover the exact prior work_id privately and check status. Ask which task if ambiguous. Do not set new_work for an answer or correction.');
     }
-    const boundId=(matter:string,turn:string,question?:Scope['question'])=>
-      sha256(JSON.stringify([owner,matter,turn,question?.task,question?.text,question?.choices]));
     if(nativeChoice||numberedChoice){
       if(stamped!==latest.text)return reject('stamped_text_mismatch');
       let anchorEvidence:Awaited<ReturnType<History['verifiedPoll']>>;
@@ -376,13 +438,57 @@ export class LegalHarness {
       if(current.revision&&(!work_id||Date.parse(prior.turns.at(-1)!.createdAt)>=Date.parse(latest.createdAt)))return reject('conflicting_revision');
       const pending=prior.planned===current.revision?prior.scope?.question:null;
       const expected=current.revision?questionId(prior.turns.at(-1)!.id,pending):undefined;
+      let confirmed:ReturnType<typeof matterOffer>;
+      let confirmedFact:typeof currentTurn|undefined;
+      const answer=matterAnswer(latest.text);
+      if(answer){
+        const blocked=()=>({...reject('reply_question_unconfirmed'),
+          instruction:'No change made. The matter answer could not be tied to the exact earlier question and request. Do not retry, repeat the question, merge the requests, draft or send anything. Explain that this update is blocked on verification.'});
+        // Detect the matter prompt even if the bounded window itself is invalid.
+        // An ordinary question ID cannot override a delivered matter question.
+        const lastMatterPrompt=verifiedMessages?.findLast(row=>row.direction==='outbound'&&row.text===matterQuestion);
+        const hasMatterPrompt=lastMatterPrompt&&!(anchor&&pending&&pending.text!==matterQuestion&&
+          Date.parse(anchor.createdAt)>Date.parse(lastMatterPrompt.createdAt)&&verifiedMessages?.some(row=>
+            row.direction==='outbound'&&row.deliveryStatus==='delivered'&&row.text===pending.text&&
+            Date.parse(row.createdAt)>Date.parse(anchor.createdAt)&&Date.parse(row.createdAt)<Date.parse(latest.createdAt)));
+        if(hasMatterPrompt){
+          const window=anchor&&verifiedMessages&&boundedHistoryWindow(verifiedMessages,anchor,currentTurn);
+          const rows=window&&clientHistory&&window.filter(row=>clientHistory.includes(row));
+          const material=rows?.filter(row=>row.direction!=='inbound'||!isHarmlessAcknowledgment(row.text));
+          const [fact,prompt]=material?.slice(-2)??[];
+          if(work_id&&reply_to&&!source_id&&!draft_id&&fact?.direction==='inbound'&&fact.text&&!isWorkerNotice(fact.text)&&
+            prompt?.direction==='outbound'&&prompt.deliveryStatus==='delivered'&&prompt.text===matterQuestion){
+            const candidate={id:fact.id,text:fact.text,createdAt:fact.createdAt};
+            const offer=matterOffer(current,matter,candidate);
+            if(offer?.question_id===reply_to){confirmed=offer;confirmedFact=candidate;}
+          }
+          if(!confirmed||!confirmedFact)return blocked();
+          if(answer==='separate'){
+            // A wait is not a hold. Never change the source in order to fork.
+            const held=prior.scope?.tasks.find(t=>t.key===confirmed!.held);
+            if(held?.type!=='nda'||held.action!=='pause'||held.delivery!=='hold')return reply({
+              status:'resolve_work',instruction:'Separate agreement confirmed. The existing NDA hold was not recorded, so no new work was started. Explain the block without asking for the detailed terms again. Do not retry, draft or send anything.',
+            });
+            const target=separateMatter(matter,reply_to!);
+            const state:HarnessWork={caller,privateFork:true,results:[],turns:[{...currentTurn,context:[confirmedFact],
+              recoveredDocumentTypes:['commercial_agreement','nda'],heldDocumentTypes:['nda']}]};
+            const status=await ledger.update(owner,target,messageId,0,state,{kind:'legal',payload:{}},0,
+              {check:[...confirmed.check,...rows!.filter(row=>row.direction==='inbound').map(row=>row.id)],
+                capture:[confirmedFact.id]},
+              {matter,revision:current.revision,stateVersion:current.stateVersion});
+            if(status!=='applied'&&status!=='duplicate')return blocked();
+            return reply({...queued,status:status==='duplicate'?'recorded':'queued',work_id:target,
+              question_id:boundId(target,messageId),report:status==='duplicate'?'This message was already recorded. This call started no new work.':recordedReport});
+          }
+        }else if(!work_id||!reply_to||reply_to!==expected||!pending||!verifiedMessages)return blocked();
+      }
       const poll=/^\[Poll option (selected|deselected): (.+)\]$/u.exec(latest.text.trim());
       // A replacement may arrive during drafting or after other questions.
       // Only a previously verified binding in this matter can reopen a vote.
       const last=poll&&reply_to?prior.turns?.findLast(t=>t.pollId===reply_to):undefined;
       const answered=last?.inReplyTo??pending;
       if(last&&prior.scope?.tasks.some(t=>t.key===answered?.task&&['pause','cancel'].includes(t.action)))return reject('reply_task_closed');
-      if(reply_to&&reply_to!==expected&&!last){
+      if(reply_to&&reply_to!==expected&&!last&&!confirmed){
         const types=requiredRequestTypes(prior)??prior.scope?.tasks
           .filter(t=>t.type!=='answer'&&!['cancel','done'].includes(t.action)).map(t=>t.type);
         const plain=types&&parsed.data.work_id===matter&&pending&&!poll?
@@ -446,9 +552,9 @@ export class LegalHarness {
         parsed.data.work_id===matter&&(pending?canRecover&&reply_to===expected:!reply_to||reply_to===expected);
       // When no document type has ever been established, a client-supplied
       // replacement can only open a scope question. Never infer a grant.
-      const replacement=boundRestatement&&!priorTypes&&!prior.scope&&!prior.sourceId&&!prior.draftId?
-        /^updated request[ ,:.-]+(.{8,})$/iu.exec(latest.text.trim())?.[1]:undefined;
-      const confirmReplacement=replacement?scopeConfirmation(replacement):undefined;
+      const unscopedReplacement=boundRestatement&&!priorTypes&&!prior.scope&&!prior.sourceId&&!prior.draftId?
+        replacement:undefined;
+      const confirmReplacement=unscopedReplacement?scopeConfirmation(unscopedReplacement):undefined;
       if(confirmReplacement&&prior.turns.some(turn=>turn.heldDocumentTypes?.some(type=>
         !confirmReplacement.tasks.some(task=>task.type===type&&task.action==='pause'))))return askForLatest();
       // A properly bound confirmation in ordinary language ("agreement
@@ -462,14 +568,15 @@ export class LegalHarness {
         !!plainRestriction.active&&priorTypes!.includes(plainRestriction.active)&&
         priorTypes!.every(type=>type===plainRestriction.held||type===plainRestriction.active)?
         latest.text.trim():undefined;
-      const restated=confirmReplacement?replacement:
-        priorTypes&&boundRestatement?restatedRequest(priorTypes,latest.text)??plainBound:undefined;
-      const catchUp=!recoverThread&&canCatchUp&&!restated&&parsed.data.work_id===matter?
+      const boundPair=boundRestatement&&pending&&coversPair(priorTypes)?restriction:undefined;
+      const restated=confirmReplacement?unscopedReplacement:
+        priorTypes&&boundRestatement?restatedRequest(priorTypes,latest.text)??(boundPair?latest.text.trim():plainBound):undefined;
+      const catchUp=!confirmed&&!recoverThread&&canCatchUp&&!restated&&parsed.data.work_id===matter?
         catchUpInstructions(prior,currentTurn,verifiedMessages!,this.options.send?.matchesNotice):undefined;
       if(catchUp==='ambiguous'||(catchUp&&pending&&parsed.data.reply_to!==expected))return askForLatest();
-      if(!recoverThread&&!catchUp&&!restated&&anchor&&verifiedMessages&&
+      if(!confirmed&&!recoverThread&&!catchUp&&!restated&&anchor&&verifiedMessages&&
         missedInstruction(verifiedMessages,anchor,currentTurn,owner,this.options.send?.matchesNotice,priorTypes??[]))return askForLatest();
-      const pauses=catchUp?.pauses??[];
+      const pauses=confirmed&&confirmedFact?[{...confirmedFact,task:confirmed.held}]:catchUp?.pauses??[];
       const threadFacts=recoverThread?thread!.facts.filter(fact=>!anchor||
         Date.parse(fact.createdAt)>Date.parse(anchor.createdAt)):[];
       const recoveredRoot=recoverThread&&!current.revision&&thread!.root.id!==messageId?thread!.root:undefined;
@@ -479,7 +586,7 @@ export class LegalHarness {
       // importing earlier facts. Until task keys exist, bind by document type.
       for(const fact of [...threadFacts,currentTurn]){
         const text=fact===currentTurn&&restated?restated:fact.text;
-        const restriction=namedPause(text,recoveredDocumentTypes??priorTypes);
+        const restriction=(fact===currentTurn?boundPair:undefined)??namedPause(text,recoveredDocumentTypes??priorTypes);
         if(!restriction){
           if(looksLikeHold(text))return current.revision?askForLatest():staleBinding();
           continue;
@@ -487,7 +594,7 @@ export class LegalHarness {
         const pendingAddition=pendingTypes?.includes(restriction.held)&&
           !prior.scope?.tasks.some(t=>t.type===restriction.held);
         if(prior.scope&&!pendingAddition){
-          const key=pausedTask(prior.scope.tasks,text);
+          const key=pausedTask(prior.scope.tasks,text,restriction);
           if(!key)return staleBinding();
           pauses.push({...fact,task:key});
         }else{
@@ -502,7 +609,7 @@ export class LegalHarness {
       // A mixed history window keeps only the facts and restrictions that
       // passed the scoped parser. Do not remove rows to manufacture an exact
       // question/answer pair. Unresolved free-text answers must be re-asked.
-      const context=recoverThread?[...(recoveredRoot?[recoveredRoot]:[]),...threadFacts]:
+      const context=confirmedFact?[confirmedFact]:recoverThread?[...(recoveredRoot?[recoveredRoot]:[]),...threadFacts]:
         catchUp?.facts??(exactQuestion?recoverPlainAnswers(verifiedMessages!,anchor!,currentTurn,
         pending!.text,owner,this.options.send?.matchesNotice):[]);
       const state:RecordOfWork={...prior,caller,recovery:undefined,recoveryAsks:undefined,results:prior.results??[],turns:[...(prior.turns??[]),
@@ -529,15 +636,15 @@ export class LegalHarness {
             {...t,action:'wait',immediate:null,authority:null,gaps:[...new Set([...t.gaps,answered!.text])].slice(-12)}:t)};
         state.planned=current.revision+1;
       }
-      const contextEvents=recoverThread&&context.length?{
+      const contextEvents=confirmed&&confirmedFact?{check:confirmed.check,capture:[confirmedFact.id]}:recoverThread&&context.length?{
         check:[...context.map(fact=>fact.id),...thread!.check.filter(id=>!anchor||
           verifiedMessages!.some(row=>row.id===id&&Date.parse(row.createdAt)>Date.parse(anchor.createdAt)))],
         capture:context.map(fact=>fact.id),
       }:catchUp?.events;
       const status=await ledger.update(owner,matter,messageId,current.revision,state,{kind:'legal',payload:{}},current.stateVersion,contextEvents);
-      if(status==='context_conflict')return askForLatest();
+      if(status==='context_conflict')return confirmed?reject('conflicting_revision'):askForLatest();
       if(status==='stale'){
-        if(recovered)return reject('conflicting_revision');
+        if(recovered||confirmed)return reject('conflicting_revision');
         continue;
       }
       if(status==='duplicate')return recorded(current.revision+1);
@@ -625,7 +732,7 @@ export class LegalHarness {
     try{
       const current=await ledger.read(owner,matter);
       if(current.revision!==revision)return 'ownership_lost';
-      const state=current.state as RecordOfWork;
+      const state=current.state as HarnessWork;
       const messageId=state.caller.messageId!;
       if(isWorkerNotice(state.turns.at(-1)?.text)){
         await ledger.failInternalNotice(job);
@@ -728,6 +835,16 @@ export class LegalHarness {
         const hints=await Promise.race([recall,new Promise<undefined>(resolve=>setTimeout(()=>resolve(undefined),250).unref())]);
         state.sourceDigest=sha256(JSON.stringify(sources));
         state.scope=await intake(write,library,state,sources,hints,signal,!!this.options.research);
+        // The confirmation routes the request but does not permit delivery.
+        // Persist private delivery so later turns still need explicit release.
+        if(state.privateFork){
+          for(const task of state.scope.tasks){
+            task.delivery='hold';
+            task.authority=null;
+            task.immediate=null;
+          }
+          delete state.privateFork;
+        }
         // Keep only unanswered, still-relevant choices. The current question
         // now has its own durable binding in scope and must not be queued twice.
         state.deferredQuestions=state.deferredQuestions?.filter(q=>{

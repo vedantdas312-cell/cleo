@@ -9,7 +9,7 @@ import {DraftSkillGate} from '../src/draft-skill-gate.ts';
 import {HarnessLedger} from '../src/harness/ledger.ts';
 import {workerNotices} from '../src/harness/worker-notice.ts';
 import {LegalHarness} from '../src/harness/service.ts';
-import {foundations,requiredSkills,scope,validateScope,type RecordOfWork,type Run,type Scope,type Task} from '../src/harness/plan.ts';
+import {foundations,intake,requiredSkills,scope,validateScope,type RecordOfWork,type Run,type Scope,type Task} from '../src/harness/plan.ts';
 import {privateMessenger,type Outgoing,type Send} from '../src/harness/transport.ts';
 import {inspectDocx} from '../src/docx.ts';
 
@@ -840,6 +840,40 @@ test('a legacy worker-notice turn fails without a planning diagnosis or a notice
     [{status:'failed',failure:'internal_notice'}]);
   assert.equal(await options.ledger.claim(),null);
   assert.equal(sent.length,0);
+});
+
+test('private fork execution clears intake grants and keeps the generated file private',{skip:!database},async t=>{
+  const {options,sent,pool}=await fixture(t);
+  const {ledger}=options;
+  const matter='d'.repeat(64);
+  const text='Send the privacy policy here now.';
+  options.history.latest=async()=>({id:caller.messageId,text,direction:'inbound',createdAt:'2026-01-01T10:00:00Z'});
+  const turn=await options.history.latest();
+  const state={caller,turns:[turn],results:[],privateFork:true};
+  options.write=async({prompt})=>JSON.stringify(JSON.parse(prompt).catalog?
+    {...initial,tasks:[{...modelTask,authority:true,gaps:[]}],question:null}:{items:[product(false)]});
+
+  // Verify that intake itself grants delivery and both permissions for this input.
+  const planned=await intake(options.write,options.library,state,[],undefined,AbortSignal.timeout(3000));
+  assert.equal(planned.tasks[0].delivery,'here');
+  assert.equal(planned.tasks[0].authority,text);
+  assert.equal(planned.tasks[0].immediate,text);
+
+  assert.equal(await ledger.update(caller.owner,matter,turn.id,0,state,{kind:'legal',payload:{}}),'applied');
+  await new LegalHarness(options).poll();
+
+  const saved=(await ledger.read(caller.owner,matter)).state as RecordOfWork;
+  assert.equal(saved.planned,1);
+  assert.equal('privateFork' in saved,false);
+  const held=saved.scope!.tasks[0];
+  assert.equal(held.delivery,'hold');
+  assert.equal(held.authority,null);
+  assert.equal(held.immediate,null);
+  assert.equal(saved.results[0]?.status,'private');
+  assert.ok(saved.results[0]?.draftId);
+  assert.equal((await ledger.jobOutcome(caller.owner,matter,1)).status,'done');
+  assert.deepEqual(sent,[]);
+  assert.equal((await pool.query('SELECT 1 FROM teya_harness_deliveries')).rowCount,0);
 });
 
 test('a continuity rejection on an expired lease cannot report a foreground failure or continued queueing',{skip:!database},async t=>{
