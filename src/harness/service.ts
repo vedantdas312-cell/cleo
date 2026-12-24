@@ -173,8 +173,11 @@ export class LegalHarness {
     const messageId=latest.id;
     caller={...caller,messageId};
     const reply=<T extends object>(value:T)=>this.options.send?.stampNotice?.(owner,messageId,providerId,value)??value;
-    if(!parsed.data.status_only&&!source_id&&!draft_id&&isHarmlessAcknowledgment(latest.text))
+    if(!parsed.data.status_only&&!source_id&&!draft_id&&isHarmlessAcknowledgment(latest.text)){
+      if(reply_to)return reply({...reject('reply_option_mismatch'),
+        instruction:'No answer recorded. A bare acknowledgment cannot authorize a choice. Ask once which answer they meant and wait. Do not retry, start work or send a draft.'});
       return reply({status:'acknowledgment',instruction:'No change. This acknowledgment starts no work and answers no question. Do not retry, promise progress or send a reply.'});
+    }
     if(source_id&&!await store.getSource(source_id,owner))return reject('unknown_source');
     if(draft_id&&!await store.getDraft(draft_id,owner))return reject('unknown_draft');
     // Prioritize visible anchors before the lookup limit so old conversations
@@ -415,7 +418,7 @@ export class LegalHarness {
       // importing earlier facts. Until task keys exist, bind by document type.
       for(const fact of [...threadFacts,currentTurn]){
         const text=fact===currentTurn&&restated?restated:fact.text;
-        const restriction=namedPause(text);
+        const restriction=namedPause(text,recoveredDocumentTypes??priorTypes);
         if(!restriction){
           if(looksLikeHold(text))return current.revision?askForLatest():staleBinding();
           continue;

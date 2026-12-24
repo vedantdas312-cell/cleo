@@ -69,13 +69,18 @@ export function directDocumentRequest(text:string):string[]|undefined{
   return types as string[];
 }
 
-export function namedPause(text:string){
+export function namedPause(text:string,known:string[]=[]){
   if(text.length>260)return;
   const match=pause.exec(text.trim().replace(/\s+[-–—]$/u,'').replace(/,?\s+(?:please|pls|plz)[.!]*$/iu,''));
   if(!match)return;
   const held=documentType(match[1]??match[2]);
   const activeName=match[4]?.replace(/^only | only$/giu,'');
-  const active=activeName?documentType(activeName):undefined;
+  const documents=known.filter(type=>type!=='answer');
+  // Only an established NDA + one commercial agreement disambiguates
+  // "hold the NDA and draft the agreement". Never infer this on a new case.
+  const shorthand=held==='nda'&&documents.length===2&&documents.includes('nda')&&
+    documents.includes('commercial_agreement')&&activeName&&/^(agreement|contract)$/u.test(documentName(activeName));
+  const active=shorthand?'commercial_agreement':activeName?documentType(activeName):undefined;
   if(!held||match[4]&&!active||held===active)return;
   return {held,active,request:match[3],label:activeName&&documentName(activeName)};
 }
@@ -95,7 +100,7 @@ function namedDocumentFact(types:string[],text:string){
 }
 
 function matchesDocumentRequest(types:string[],text:string){
-  const restriction=namedPause(text);
+  const restriction=namedPause(text,types);
   return restriction?types.includes(restriction.held)&&(!restriction.active||
     types.every(type=>type===restriction.active||type===restriction.held)&&types.includes(restriction.active)):
     namedDocumentFact(types,text);
@@ -174,7 +179,7 @@ export function missedInstruction(messages:Message[],anchor:RecoveredFact,latest
 
 // Only a unique, already known document can be paused by this shortcut.
 export function pausedTask(tasks:PriorTasks,text:string){
-  const found=namedPause(text);
+  const found=namedPause(text,tasks.map(t=>t.type));
   if(!found)return;
   const held=tasks.filter(task=>task.type===found.held);
   const remaining=found.active&&tasks.filter(task=>task.type===found.active);

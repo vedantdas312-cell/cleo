@@ -6,6 +6,7 @@ import {History,type Message} from '../src/handoff/history.ts';
 import {HarnessLedger} from '../src/harness/ledger.ts';
 import {intake,type RecordOfWork,type Task} from '../src/harness/plan.ts';
 import {LegalHarness} from '../src/harness/service.ts';
+import {namedPause} from '../src/harness/recovery.ts';
 import {LegalSkillLibrary} from '../src/legal-skills.ts';
 
 const database=process.env.INTAKE_TEST_DATABASE_URL;
@@ -214,8 +215,16 @@ test('an unclear hold on an existing matter asks for scope before writing',{skip
   assert.equal((await ledger.read(caller.owner,first.work_id)).revision,1);
 });
 
+test('a generic agreement reference cannot choose between contracts or infer a new one',()=>{
+  const text='Hold the NDA and draft the agreement.';
+  assert.equal(namedPause(text),undefined);
+  assert.equal(namedPause(text,['nda','commercial_agreement','commercial_agreement']),undefined);
+  assert.equal(namedPause(text,['nda','privacy_policy']),undefined);
+});
+
 test('a current hold survives an unsigned interruption before the first plan saves',{skip:!database},async t=>{
   for(const restriction of [hold,'Hold the NDA, draft the contractor agreement.',
+    'Hold the NDA and prepare the agreement.', 'Hold the NDA, draft only the contract.',
     'Hold the NDA for now, please.', 'Hold the NDA for now please.', 'Put the NDA on hold, pls!',
     'Hold the NDA and draft only the contractor agreement.', 'Hold the NDA, prepare the freelance agreement only.',
     'Hold the NDA, and draft the contractor agreement.','Put the NDA on hold and draft the contractor agreement.']){

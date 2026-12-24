@@ -218,8 +218,8 @@ export function requiredRequestTypes(state:RecordOfWork){
     for(const type of types)required.add(type);
   }
   if(!required.size)return;
-  for(const task of state.scope?.tasks??[])if(task.type!=='answer')required.add(task.type);
-  return [...required];
+  const prior:string[]=(state.scope?.tasks??[]).filter(t=>t.type!=='answer').map(t=>t.type);
+  return [...prior,...[...required].filter(type=>!prior.includes(type))];
 }
 
 function restrictDocumentKeys(state:RecordOfWork,tasks:PlannedTasks['tasks']){
@@ -242,7 +242,8 @@ function checkTaskContinuity(next:PlannedTasks,state:RecordOfWork){
   const requested=requiredRequestTypes(state);
   if(requested){
     const tasks=next.tasks.filter(t=>t.type!=='answer');
-    if(tasks.length!==requested.length||requested.some(type=>tasks.filter(t=>t.type===type).length!==1))
+    if(tasks.length!==requested.length||requested.some(type=>
+      tasks.filter(t=>t.type===type).length!==requested.filter(t=>t===type).length))
       throw new TaskContinuityError('requested_documents',requested);
   }
   // A new task key cannot bypass a current or previously saved hold.
@@ -376,7 +377,7 @@ export async function intake(run:Run,library:LegalSkillLibrary,state:RecordOfWor
     requiredDocumentTypes:requiredRequestTypes(state)};
   const plan=async(correction?:{reason:TaskContinuityError['reason'];taskKeys:string[]})=>{
     const instructions=correction?intakeInstructions+
-      ' The preceding plan failed its task continuity check. Correct the listed keys or, for requested_documents, document types. Return the complete plan, with each required prior key and requested document type exactly once. For held_replacement keep the named task paused without an active replacement of its type. Use the authenticated turns to decide what to prepare and what to pause.':
+      ' The preceding plan failed its task continuity check. Correct the listed keys or, for requested_documents, document types. Return the complete plan, with each prior key exactly once and one document for each requiredDocumentTypes entry, preserving repeated entries. For held_replacement keep the named task paused without an active replacement of its type. Use the authenticated turns to decide what to prepare and what to pause.':
       intakeInstructions;
     const proposed=await structured(run,compatible,instructions,{...input,correction},signal,skills,inputScope);
     const {tasks,aliases}=restoreIntakeKeys(proposed.tasks,state);

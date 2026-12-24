@@ -55,6 +55,8 @@ test('a later bare acknowledgement never masks a change, answer or ambiguous tur
   }
   between=[{...followUp('Hold the file.','2026-01-01T10:00:15Z'),id:'edit'}];
   await assert.rejects(attempt(),SupersededBeforeSend);
+  between.push({...request,id:'reply',direction:'outbound',text:'I will hold the file.',createdAt:'2026-01-01T10:00:20Z'});
+  await assert.rejects(attempt(),SupersededBeforeSend);
   between=[];
   for (const text of ['Alright, wait', 'Alright?', 'Yes', 'Thanks, hold the draft.', 'Thank you. Stop.', 'Thanks?', 'Actually, use 15 days.', 'Stop.', 'Hold.']) {
     latest = followUp(text);

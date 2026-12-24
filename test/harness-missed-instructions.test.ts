@@ -71,6 +71,14 @@ test('missed instructions do not travel without the exact continuation binding',
   assert.ok(!JSON.stringify(writes).includes('hold off on the terms'));
 });
 
+test('a bare acknowledgement attached to a question asks for an answer without granting consent',async()=>{
+  const {submit,writes}=fixture([messages[0],row(11,'Okay.')]);
+  const result=await submit();
+  assert.equal(result.status,'unverified');
+  assert.match(String(result.instruction),/Ask once which answer/);
+  assert.equal(writes.length,0);
+});
+
 test('a current named pause is also enforced without a model interpretation',async()=>{
   const {submit,writes}=fixture([messages[0],row(11,'Please pause the terms.')]);
   assert.equal((await submit({workflow:'legal-v1',work_id:matter})).status,'queued');

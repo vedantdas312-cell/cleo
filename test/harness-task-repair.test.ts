@@ -30,6 +30,19 @@ const model=(s:Scope)=>JSON.stringify({...s,tasks:s.tasks.map(t=>({...t,authorit
 const library=new LegalSkillLibrary();
 const planWith=(run:Run,prior:RecordOfWork)=>intake(run,library,prior,[],undefined,new AbortController().signal);
 
+test('adding a policy preserves two distinct NDAs and their separate permissions',async()=>{
+  const a=prepare(task('nda_a','nda','Agreement for Vendor A.'));
+  const b=pause(task('nda_b','nda','Agreement for Vendor B.'));
+  const prior=state(plan([a,b]));
+  prior.planned=1;
+  prior.turns[1].text='Please also draft a privacy policy.';
+  const result=await planWith(async({prompt})=>{
+    assert.deepEqual(JSON.parse(prompt).requiredDocumentTypes,['nda','nda','privacy_policy']);
+    return model(plan([a,b,prepare(privacy)]));
+  },prior);
+  assert.deepEqual(result.tasks.map(t=>[t.key,t.action]),[['nda_a','prepare'],['nda_b','pause'],['privacy','prepare']]);
+});
+
 test('a Terms-only follow-up restores the unique pending key and corrects omissions of the other website documents',async()=>{
   const prior=state(plan([terms,privacy,cookies],ask(terms)));
   const proposed={...prepare(terms),key:'terms_of_service'};
