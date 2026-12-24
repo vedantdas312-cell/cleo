@@ -180,6 +180,30 @@ test('naming a held document releases only that document',()=>{
   assert.doesNotThrow(()=>validateScope(cancelled,state));
 });
 
+test('a named release must identify one document and cannot release another hold',()=>{
+  const check=(text:string,types:string[],release:number[])=>{
+    const held=types.map((type,i)=>task('doc'+i,type,'pause','hold'));
+    const state:RecordOfWork={caller,turns:[{id:'a',text,createdAt:'2026-01-01'}],
+      results:[],scope:{...draftingScope,tasks:held}};
+    validateScope({...draftingScope,tasks:held.map((t,i)=>release.includes(i)?
+      {...task(t.key,t.type,'prepare'),authority:text}:t)},state);
+  };
+  const pair=['nda','terms_of_use'];
+  assert.doesNotThrow(()=>check('Unhold the NDA.',pair,[0]));
+  assert.doesNotThrow(()=>check('Send the terms now.',pair,[1]));
+  assert.throws(()=>check('Release the NDA.',pair,[1]),/hold/);
+  assert.throws(()=>check('Send it now.',pair,[0]),/hold/);
+  assert.throws(()=>check('Unhold the NDA.',pair,[1]),/hold/);
+  assert.throws(()=>check('Unhold the NDA.',pair,[0,1]),/hold/);
+  assert.throws(()=>check('Unhold the NDA after approval.',pair,[0]),/hold/);
+  assert.throws(()=>check('Unhold it.',pair,[0]),/hold/);
+  assert.doesNotThrow(()=>check('Unhold it.',['nda'],[0]));
+  assert.throws(()=>check('Draft the NDA too.',['nda','nda'],[0]),/hold/);
+  assert.throws(()=>check('Draft the NDA too.',['nda','nda'],[0,1]),/hold/);
+  assert.throws(()=>check('Draft the contractor agreement too.',
+    ['commercial_agreement','commercial_agreement'],[1]),/hold/);
+});
+
 const database=process.env.INTAKE_TEST_DATABASE_URL;
 test('changing the price mid-draft supersedes the running job and delivers once',
   {skip:!database},async(t:TestContext)=>{
