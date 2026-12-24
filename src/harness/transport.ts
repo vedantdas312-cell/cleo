@@ -52,6 +52,12 @@ export function privateMessenger(history:Pick<History,'destination'|'messages'>,
     const response=await http('https://onkeiki.com/api/v1/developer/messaging/'+(file?'files':'messages'),
       {headers,body,signal,redirect:'error',method:'POST'});
     const result=await response.json();
+    if(response.status===409&&result?.code==='recipient_reply_required'){
+      // The recipient must reply before another send. Preserve any earlier
+      // uncertain receipt and prevent automatic replays on this revision.
+      receipt.terminal=true;
+      throw Error('Recipient reply required.');
+    }
     if(response.status===409&&result?.code==='operation_in_progress'){
       const retry=response.headers.get('retry-after')??'';
       receipt.retryAfter=/^\d+$/.test(retry)?Date.now()+Number(retry)*1000:Date.parse(retry)||Date.now()+5000;

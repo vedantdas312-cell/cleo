@@ -299,7 +299,7 @@ export class LegalHarness {
         const q=prior.planned===current.revision&&prior.scope?.question;
         if(q&&duplicate===latestTurn&&prior.questionStatus==='offered'&&
           prior.scope?.tasks.some(t=>t.key===q.task&&t.action==='wait')&&
-          (!verifiedMessages||needsQuestion(verifiedMessages,latestTurn,q.text)))
+          verifiedMessages&&needsQuestion(verifiedMessages,latestTurn,q.text))
           return reply(clarification(matter,questionId(messageId,q),q));
         return recorded(duplicateIndex+1,prior.scope?.question,latestTurn.id);
       }
@@ -347,6 +347,9 @@ export class LegalHarness {
       if(hold)pauses.push({...currentTurn,task:hold});
       const exactQuestion=canRecover&&!restated&&!selection&&cases.length===1&&!pending!.choices.length&&!pending!.questions&&
         (reply_to===expected||possibleContinuation(latest.text));
+      // A mixed history window keeps only the facts and restrictions that
+      // passed the scoped parser. Do not remove rows to manufacture an exact
+      // question/answer pair. Unresolved free-text answers must be re-asked.
       const context=catchUp?.facts??(exactQuestion?recoverPlainAnswers(verifiedMessages!,anchor!,currentTurn,
         pending!.text,owner,this.options.send?.matchesNotice):[]);
       const state:RecordOfWork={...prior,caller,recovery:undefined,results:prior.results??[],turns:[...(prior.turns??[]),
@@ -479,13 +482,16 @@ export class LegalHarness {
           if(previous==='sent')state.questionStatus='accepted';
           else if(previous!=='withheld'&&needsQuestion(await history.messages(owner),anchor,q.text)){
             const output={text:questionText(q),fallback:{anchor,question:q.text}};
-            const result=await ledger.deliver(job,'question',(s,receipt)=>
-              send(owner,messageId,'question',output,AbortSignal.any([signal,s]),receipt),
+            let retryable=false;
+            const result=await ledger.deliver(job,'question',async(s,receipt)=>{
+              try{await send(owner,messageId,'question',output,AbortSignal.any([signal,s]),receipt);}
+              finally{retryable=!receipt.terminal;}
+            },
               fingerprint(messageId,'question',output));
             if(result==='sent')state.questionStatus='accepted';
             else if(result==='unknown'){
               state.questionStatus='unknown';
-              if(job.attempt<5){
+              if(retryable&&job.attempt<5){
                 await save();
                 await ledger.retry(job,job.attempt*5000);
                 return;

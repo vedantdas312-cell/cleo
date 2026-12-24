@@ -111,7 +111,7 @@ export class HarnessLedger {
 
   async jobOutcome(owner:string,matter:string,revision:number){
     const {rows}=await this.pool.query<{status:string;failure:string|null;acceptedFileKeys:string[]}>(`
-      SELECT CASE WHEN kind='question_check' AND status IN ('queued','leased') THEN 'done' ELSE status END AS status,failure,ARRAY(
+      SELECT CASE WHEN kind='question_check' AND status IN ('queued','leased','failed') THEN 'done' ELSE status END AS status,failure,ARRAY(
         SELECT substring(file_id FROM 8) FROM teya_harness_deliveries
         WHERE owner=$1 AND matter=$2 AND revision=$3 AND file_id LIKE 'result-%'
           AND receipt->'fileAccepted'='true'::jsonb

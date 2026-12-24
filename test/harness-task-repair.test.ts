@@ -185,3 +185,19 @@ test('intake asks for one decision and preserves the remaining gaps',async()=>{
   const result=await planWith(run,prior);
   assert.deepEqual(result.question?.choices,['Teams','Individuals']);
 });
+
+test('a same-type replacement for a held document gets one targeted correction',async()=>{
+  const prior=state(plan([terms,privacy],ask(privacy)));
+  const turn=prior.turns.at(-1)!;
+  turn.recoveredPauses=[{task:terms.key,id:'hold',createdAt:'2026-01-01T10:00Z',text:'Hold the terms.'}];
+  const duplicate=plan([pause(terms),prepare(privacy),{...prepare(terms),key:'other_terms'}]);
+  let attempts=0;
+  const result=await planWith(async({prompt})=>{
+    if(++attempts===1)return model(duplicate);
+    assert.deepEqual(JSON.parse(prompt).correction,{reason:'held_replacement',taskKeys:['terms']});
+    return model(plan([pause(terms),prepare(privacy)]));
+  },prior);
+  assert.equal(attempts,2);
+  assert.equal(result.tasks[0].action,'pause');
+  await assert.rejects(planWith(async()=>model(duplicate),prior),{name:'TaskContinuityError',reason:'held_replacement'});
+});

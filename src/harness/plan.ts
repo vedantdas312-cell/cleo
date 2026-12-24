@@ -54,7 +54,7 @@ export type RecordOfWork = {
 };
 
 export class TaskContinuityError extends Error {
-  readonly reason:'duplicate'|'missing'|'type_changed';
+  readonly reason:'duplicate'|'missing'|'type_changed'|'held_replacement';
   readonly taskKeys:string[];
 
   constructor(reason:TaskContinuityError['reason'],taskKeys:string[]) {
@@ -189,6 +189,11 @@ function checkTaskContinuity(next:PlannedTasks,state:RecordOfWork){
   if(missing?.length)throw new TaskContinuityError('missing',missing.map(t=>t.key));
   const changed=state.scope?.tasks.filter(old=>next.tasks.some(t=>t.key===old.key&&t.type!==old.type));
   if(changed?.length)throw new TaskContinuityError('type_changed',changed.map(t=>t.key));
+  for(const pause of state.turns.at(-1)?.recoveredPauses??[]){
+    const held=next.tasks.find(t=>t.key===pause.task);
+    if(held&&next.tasks.some(t=>t.type===held.type&&t.key!==held.key&&!['pause','cancel'].includes(t.action)))
+      throw new TaskContinuityError('held_replacement',[pause.task]);
+  }
 }
 
 // Restore a drifted key only for a unique, untouched intake task with the
@@ -223,8 +228,7 @@ export function validateScope(next:Scope, state:RecordOfWork) {
   const latest=state.turns.at(-1)!.text;
   for(const pause of state.turns.at(-1)?.recoveredPauses??[]){
     const held=next.tasks.find(t=>t.key===pause.task);
-    if(!held||!['pause','cancel'].includes(held.action)||held.delivery!=='hold'||
-      next.tasks.some(t=>t.type===held.type&&t.key!==held.key&&!['pause','cancel'].includes(t.action)))
+    if(!held||!['pause','cancel'].includes(held.action)||held.delivery!=='hold')
       throw Error('A recovered hold must survive intake.');
   }
   const needsQuestion=next.tasks.some(t=>t.action==='wait');
@@ -308,7 +312,7 @@ export async function intake(run:Run,library:LegalSkillLibrary,state:RecordOfWor
     latestClientText:latest,clarifyingAnswers,replaceableIntakeKey:genericIntakePlaceholder(state)?.key};
   const plan=async(correction?:{reason:TaskContinuityError['reason'];taskKeys:string[]})=>{
     const instructions=correction?intakeInstructions+
-      ' The preceding plan failed its task continuity check. Correct the listed keys. Return the complete plan, with each required prior key and type exactly once. Use the authenticated turns to decide what to prepare and what to pause.':
+      ' The preceding plan failed its task continuity check. Correct the listed keys. Return the complete plan, with each required prior key and type exactly once. For held_replacement keep the named task paused without an active replacement of its type. Use the authenticated turns to decide what to prepare and what to pause.':
       intakeInstructions;
     const proposed=await structured(run,compatible,instructions,{...input,correction},signal,skills,inputScope);
     const {tasks,aliases}=restoreIntakeKeys(proposed.tasks,state);

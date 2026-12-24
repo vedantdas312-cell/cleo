@@ -1174,14 +1174,17 @@ test('no automatic correction across a hold, another line, a different field or 
   }
 });
 
-for(const outcome of ['missed','poll','answered','voice','text','late poll','restart','uncertain']){
+for(const outcome of ['missed','poll','answered','voice','text','late poll','restart','uncertain','cap','history outage']){
   test('an offered question survives a duplicate worker call and a restart: '+outcome,{skip:!database},async t=>{
     const {options,pool}=await fixture(t);
     const anchor={...await options.history.latest(),createdAt:new Date(Date.now()-10000).toISOString()};
     const rows:import('../src/handoff/history.ts').Message[]=[anchor];
     const append=(direction:'inbound'|'outbound',text:string|null)=>rows.push({
       id:String(rows.length+1),direction,text,createdAt:new Date().toISOString()});
-    const history={latest:async()=>anchor,messages:async()=>rows};
+    const history={latest:async()=>anchor,verifiedForTool:async()=>({latest:anchor,messages:rows}),messages:async()=>{
+      if(outcome==='history outage')throw Error('History unavailable.');
+      return rows;
+    }};
     const keys:string[]=[];
     const send=privateMessenger({destination:async()=>'chat',messages:async()=>{
       if(outcome==='late poll')append('outbound','[Poll: '+gap+' — 1. Yes, 2. No]');
@@ -1190,6 +1193,7 @@ for(const outcome of ['missed','poll','answered','voice','text','late poll','res
       assert.match(String(url),/\/messages$/u);
       assert.match(JSON.parse(String(init?.body)).text,/Can your provider train.+\n1\. Yes\n2\. No/u);
       keys.push(new Headers(init?.headers).get('Idempotency-Key')!);
+      if(outcome==='cap')return Response.json({code:'recipient_reply_required'},{status:409});
       if(outcome==='uncertain'&&keys.length===1)throw Error('response lost');
       return Response.json({status:'accepted',operationId:'op',conversationId:'chat'},{status:201});
     });
@@ -1218,13 +1222,16 @@ for(const outcome of ['missed','poll','answered','voice','text','late poll','res
     if(outcome==='missed')append('outbound','I’m finishing the document.');
     const restarted=new LegalHarness({...options,history,write,send});
     t.after(()=>restarted.stop());
-    for(let i=0;i<2;i++){
+    for(let i=0;i<5;i++){
       await pool.query("UPDATE teya_harness_jobs SET due_at=now() WHERE status='queued'");
       await restarted.poll();
     }
     assert.equal(planned,1);
-    assert.equal((await pending()).status,'done');
-    assert.equal(keys.length,outcome==='uncertain'?2:['missed','restart'].includes(outcome)?1:0);
+    assert.equal((await pending()).status,outcome==='history outage'?'failed':'done');
+    const after=await restarted.submit(caller,{...body,work_id,status_only:true});
+    if(outcome==='history outage')assert.equal(after.status,'awaiting_answer');
+    if(outcome==='cap')assert.equal(after.status,'delivery_unconfirmed');
+    assert.equal(keys.length,outcome==='uncertain'?2:['missed','restart','cap'].includes(outcome)?1:0);
     assert.ok(new Set(keys).size<=1);
   });
 }
