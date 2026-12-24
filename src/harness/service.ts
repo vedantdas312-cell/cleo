@@ -231,10 +231,11 @@ export class LegalHarness {
     const otherCases=visibleCases.filter(c=>c.turn!==messageId);
     const likelyAnswer=possibleShortAnswer(latest.text)&&otherCases.some(c=>c.pending);
     // A short reply while a question is pending is an answer, not a new
-    // matter, unless it plainly requests named documents itself. Maru
-    // marked "English law, London courts" new_work and forked the work
-    // in the #79 trace.
+    // matter, unless it plainly requests named documents itself (issue
+    // #79: a short scope answer marked new_work forked a second matter).
+    // Native poll votes keep their own recovery rules below.
     const shortAnswerToPending=otherCases.some(c=>c.pending)&&latest.text.trim().length<=160&&
+      !nativeChoice&&!/^\[Poll option selected: .+\]$/u.test(latest.text.trim())&&
       !directDocumentRequest(latest.text);
     if(!work_id&&!recoverThread&&parsed.data.new_work&&!source_id&&!draft_id&&otherCases.length&&
       !explicitlySeparate(latest.text)&&(possibleContinuation(latest.text)||editRequest(latest.text)||
