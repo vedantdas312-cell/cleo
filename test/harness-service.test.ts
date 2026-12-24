@@ -896,7 +896,7 @@ test('a format retry leaves room for independent review and revision of the actu
 });
 
 for(const mode of ['vote','skip','provide'] as const){
-  test('Mike intake through the durable queue, reviewed Word delivery or detail request: '+mode,{skip:!database},async t=>{
+  test('Structured intake through the durable queue, reviewed Word delivery or detail request: '+mode,{skip:!database},async t=>{
     const {options,done,sent,pool}=await fixture(t);
     const question={task:'policy',questions:[{header:'Training',question:gap,options:[
       {label:'No training',description:'Exclude provider training.'},
@@ -951,3 +951,126 @@ for(const mode of ['vote','skip','provide'] as const){
     }
   });
 }
+
+test('a drafting question holds the document and resumes with the exact answer after restart',{skip:!database},async t=>{
+  const {options,done,sent}=await fixture(t);
+  options.history.latest=async()=>({direction:'inbound',id:'a',text:'Write our privacy policy.',createdAt:'2026-01-01T10:00:00Z'});
+  let reviews=0;
+  options.review=async input=>{reviews++;return approve(input);};
+  options.write=async input=>{
+    const data=JSON.parse(input.prompt);
+    if(data.catalog)return JSON.stringify({...initial,tasks:[{...modelTask,immediate:false,gaps:[]}],question:null});
+    assert.equal(input.drafting,true);
+    if(data.turns.length===1)return JSON.stringify({ask_client:{task:'policy',questions:[
+      {header:'Training',question:gap,options:[{label:'Allowed'},{label:'Prohibited'}]},
+    ]}});
+    assert.equal(data.turns[1].inReplyTo.questions[0].question,gap);
+    assert.equal(data.turns[1].text,'2');
+    return JSON.stringify({items:[product(false)]});
+  };
+  const question=await new LegalHarness(options).submit(caller,body);
+  await done();
+  assert.equal(question.status,'clarify');
+  assert.deepEqual('choices' in question&&question.choices,['Allowed','Prohibited']);
+  assert.equal(sent.length,0);
+  assert.equal(reviews,0);
+  const work_id='work_id' in question&&question.work_id;
+  const reply_to='question_id' in question&&question.question_id;
+  options.history.latest=async()=>({direction:'inbound',id:'b',text:'2',createdAt:'2026-01-02T10:00:00Z'});
+  const restart=new LegalHarness(options);
+  await restart.submit({...caller,messageId:'b'},{...body,work_id,reply_to});
+  await done();
+  assert.equal(reviews,2);
+  assert.equal(sent.length,1);
+  assert.ok(sent[0].bytes);
+});
+
+test('selected Parallel excerpts reach drafting and both independent review passes',{skip:!database},async t=>{
+  const {options,done,sent}=await fixture(t);
+  const excerpt={id:'parallel-example',text:'Public search excerpts from https://ico.org.uk/notice\nThe right to be informed.'};
+  const observed:string[]=[];
+  options.write=async input=>{
+    const packet=JSON.parse(input.prompt);
+    if(packet.catalog){
+      assert.equal(packet.researchEnabled,true);
+      return JSON.stringify({...initial,tasks:[{...modelTask,research:'uk_privacy'}]});
+    }
+    assert.deepEqual(packet.sources,[excerpt]);
+    observed.push('draft');
+    return JSON.stringify({items:[product(true)]});
+  };
+  options.review=async input=>{
+    const packet=JSON.parse(input.prompt);
+    assert.deepEqual(packet.sources,[excerpt]);
+    observed.push(packet.candidate?'verify':'read');
+    return approve(input);
+  };
+  await new LegalHarness({...options,research:async topic=>{
+    assert.equal(topic,'uk_privacy');
+    observed.push('research');
+    return [excerpt];
+  }}).submit(caller,body);
+  await done();
+  assert.deepEqual(observed,['research','draft','read','verify']);
+  assert.ok(sent[0].bytes);
+});
+
+for(const mode of ['vote','free text','explicit correction'] as const)
+test('concurrent drafting questions keep distinct bindings across restarts for '+mode,{skip:!database},async t=>{
+  const {options,done,sent}=await fixture(t);
+  const started=Promise.withResolvers<void>();
+  const keys=['licence','fees'];
+  let id='a',text='Explain the licence and the fee separately.';
+  options.history.latest=async()=>({direction:'inbound',id,text,createdAt:'2026-01-0'+('abc'.indexOf(id)+1)+'T10:00:00Z'});
+  const choices=(key:string)=>key==='licence'?['Exclusive','Nonexclusive']:['Fixed','Hourly'];
+  let count=0;
+  options.write=async input=>{
+    const packet=JSON.parse(input.prompt);
+    if(packet.catalog){
+      assert.doesNotMatch(JSON.stringify(input.responseSchema),/"research"/);
+      // A mistaken planner tries to resolve both tasks even with a quote
+      // that only answers the first. Only the explicit correction covers both.
+      const resolvedChoices=(packet.deferredQuestions??[]).map((q:{task:string})=>({task:q.task,quote:text}));
+      return JSON.stringify({...initial,question:null,resolvedChoices,tasks:keys.map(key=>({...modelTask,key,group:key,
+        objective:'Explain '+key,type:'answer',gaps:[],immediate:false,
+        action:packet.results.some((item:Task)=>item.key===key)?'done':'prepare'}))});
+    }
+    const key=packet.tasks[0].key;
+    if(packet.turns.length===1){
+      if(++count===2)started.resolve();
+      await started.promise;
+      return JSON.stringify({ask_client:{task:key,questions:[{header:key,question:'Which '+key+'?',
+        options:choices(key).map(label=>({label}))}]}});
+    }
+    if(mode!=='explicit correction')assert.ok(packet.turns.some((turn:{inReplyTo?:{task:string}})=>turn.inReplyTo?.task===key));
+    return JSON.stringify({items:[{key,answer:'Explained '+key,summary:null,draft:null,openSections:[],citations:[]}]});
+  };
+  const first=await new LegalHarness(options).submit(caller,body);
+  await done();
+  assert.equal(first.status,'clarify');
+  assert.equal(count,2);
+  assert.equal(sent.length,0);
+  const work_id='work_id' in first&&first.work_id;
+  const firstId='question_id' in first&&first.question_id;
+  const other=String('question' in first&&first.question).includes('licence')?'fees':'licence';
+  id='b';
+  text=mode==='vote'?'2':mode==='explicit correction'?'Make the licence nonexclusive and fees hourly.':
+    other==='fees'?'Nonexclusive please':'Hourly please';
+  const second=await new LegalHarness(options).submit({...caller,messageId:id},{...body,work_id,reply_to:firstId});
+  await done();
+  if(mode==='explicit correction'){
+    assert.equal(second.status,'queued');
+    assert.equal(sent.length,2);
+    return;
+  }
+  assert.equal(second.status,'clarify');
+  assert.deepEqual('choices' in second&&second.choices,choices(other));
+  const secondId='question_id' in second&&second.question_id;
+  assert.notEqual(firstId,secondId);
+  assert.equal(sent.length,1);
+  id='c';text='1';
+  await new LegalHarness(options).submit({...caller,messageId:id},{...body,work_id,reply_to:secondId});
+  await done();
+  assert.equal(sent.length,2);
+  assert.match(sent[1].text,new RegExp(other));
+});

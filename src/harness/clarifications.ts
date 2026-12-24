@@ -1,7 +1,7 @@
 // Adapted from Mike-Aur-Donnaoss (AGPL-3.0), src/llm/builtin_tools.rs
 // https://github.com/vdfrz/Mike-Aur-Donnaoss/blob/8a1d152815045d51e1cf1249e71869d5b1f9c090/src/llm/builtin_tools.rs#L329
 import {z} from 'zod';
-import {formatClarifyingAnswers,offersSpecificDetails} from './mike-clarification.ts';
+import {formatClarifyingAnswers,offersSpecificDetails} from './clarification-guidance.ts';
 
 const line=z.string().trim().min(1).regex(/^[^\r\n]+$/u);
 const option=z.strictObject({label:line.max(60),description:line.max(120).optional()});
