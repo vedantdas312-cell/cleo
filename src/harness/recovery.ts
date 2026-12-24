@@ -74,10 +74,33 @@ export function directDocumentRequest(text:string){
   return requestedDocuments(text)?.map(document=>document.type);
 }
 
+// Ordinary confirmations of the same restriction: "agreement only, NDA on
+// hold", "NDA on hold, just draft the agreement", "hold the NDA, agreement
+// only". Anchored like the main grammar; both documents must be named.
+const plainPause=/^(?:(?:actually|please|okay|ok|yes)[, ]+)*(?:(?:only|just) (?:draft|do|prepare|work on) (.+?)|(.+?) only)[,.;]? (?:and )?(?:hold|pause) (.+?)[.!]?$/iu;
+const plainHoldFirst=/^(?:(?:actually|please|okay|ok|yes)[, ]+)*(.+?) on hold[,.;]? (?:and )?(?:(?:only|just) (?:draft|do|prepare|work on) (.+?)|(.+?) only)[.!]?$/iu;
+const plainActiveFirst=/^(?:(?:actually|please|okay|ok|yes)[, ]+)*(?:(?:only|just) (?:draft|do|prepare|work on) (.+?)|(.+?) only)[,.;]? (?:and )?(.+?) on hold[.!]?$/iu;
+
 export function namedPause(text:string,known:string[]=[]){
   if(text.length>260)return;
-  const match=pause.exec(text.trim().replace(/\s+[-–—]$/u,'').replace(/,?\s+(?:please|pls|plz)[.!]*$/iu,''));
-  if(!match)return;
+  const cleaned=text.trim().replace(/\s+[-–—]$/u,'').replace(/,?\s+(?:please|pls|plz)[.!]*$/iu,'');
+  const match=pause.exec(cleaned);
+  if(!match){
+    const plain=plainPause.exec(cleaned);
+    const heldFirst=plain?undefined:plainHoldFirst.exec(cleaned);
+    const activeFirst=plain||heldFirst?undefined:plainActiveFirst.exec(cleaned);
+    const heldName=plain?.[3]??heldFirst?.[1]??activeFirst?.[3];
+    const activeName=(plain?.[1]??plain?.[2]??heldFirst?.[2]??heldFirst?.[3]??
+      activeFirst?.[1]??activeFirst?.[2])?.replace(/^only | only$/giu,'');
+    if(!heldName||!activeName)return;
+    const held=documentType(heldName);
+    const documents=known.filter(type=>type!=='answer');
+    const shorthand=held==='nda'&&documents.length===2&&documents.includes('nda')&&
+      documents.includes('commercial_agreement')&&/^(agreement|contract)$/u.test(documentName(activeName));
+    const active=shorthand?'commercial_agreement':documentType(activeName);
+    if(!held||!active||held===active)return;
+    return {held,active,request:undefined,label:documentName(activeName)};
+  }
   const held=documentType(match[1]??match[2]);
   const activeName=match[4]?.replace(/^only | only$/giu,'');
   const documents=known.filter(type=>type!=='answer');
@@ -142,8 +165,8 @@ export function recentDocumentThread(latest:RecoveredFact,messages:Message[],own
     const text=row.text?.trim();
     if(!text)return;
     if(isWorkerNotice(text)){
-      const previous=messages.slice(0,i).findLast(m=>m.direction==='inbound');
-      if(previous&&matchesNotice?.(owner,previous.id,row.text)){check.push(row.id);continue;}
+      const previous=messages.slice(0,i).filter(m=>m.direction==='inbound').map(m=>m.id);
+      if(previous.length&&matchesNotice?.(owner,previous,row.text)){check.push(row.id);continue;}
       return;
     }
     const types=directDocumentRequest(text);
@@ -176,8 +199,9 @@ export function restatedRequest(types:string[],text:string){
 // scope fact. This check can only block a write, never grant permission.
 export function missedInstruction(messages:Message[],anchor:RecoveredFact,latest:RecoveredFact,
   owner:string,matchesNotice:Send['matchesNotice'],types:string[]){
-  return messages.some(row=>row.direction==='inbound'&&row.id!==anchor.id&&row.id!==latest.id&&
-    Date.parse(row.createdAt)>=Date.parse(anchor.createdAt)&&!matchesNotice?.(owner,anchor.id,row.text)&&
+  return messages.some((row,index)=>row.direction==='inbound'&&row.id!==anchor.id&&row.id!==latest.id&&
+    Date.parse(row.createdAt)>=Date.parse(anchor.createdAt)&&
+    !matchesNotice?.(owner,messages.slice(0,index).filter(m=>m.direction==='inbound').map(m=>m.id),row.text)&&
     (/\b(?:hold|pause|stop|cancel|skip|withhold|private|do not send|don['’]t send|wait before)\b/iu.test(row.text??'')||
       namedDocumentFact(types,row.text?.trim()??'')));
 }
@@ -205,15 +229,19 @@ export function catchUpInstructions(state:RecordOfWork,latest:RecoveredFact,mess
   const tasks=state.scope.tasks;
   let unknownTopic=false;
   const facts:RecoveredFact[]=[],pauses:RecoveredPause[]=[],check:string[]=[],capture:string[]=[];
-  for(const row of rows){
+  for(const [index,row] of rows.entries()){
     if(row.direction!=='inbound')continue;
     check.push(row.id);
     const text=row.text?.trim();
     if(!text)return 'ambiguous';
     // Authenticate the full wrapper. A copied marker might be followed
     // by a real hold, so the prefix alone cannot justify skipping a row.
+    // A batched notice may answer the recorded turn or a turn in this
+    // window, so every earlier genuine turn is a candidate anchor.
     if(isWorkerNotice(text)){
-      if(matchesNotice?.(state.caller.owner,anchor.id,row.text))continue;
+      const anchors=[...state.turns.map(turn=>turn.id),
+        ...rows.slice(0,index).filter(m=>m.direction==='inbound').map(m=>m.id)];
+      if(matchesNotice?.(state.caller.owner,anchors,row.text))continue;
       return 'ambiguous';
     }
     if(/^\[(?:Poll|Attachment|File)\b|^(?:\d+|yes|no|both|neither)[.!]?$/iu.test(text))return 'ambiguous';

@@ -14,7 +14,7 @@ import { checkCandidate } from './verify.ts';
 import { intake, foundations, requiredRequestTypes, scopeConfirmation, unplannedPauses, TaskContinuityError, type RecordOfWork, type Scope } from './plan.ts';
 import type { HarnessUnverifiedReason } from './reasons.ts';
 import type { Send } from './transport.ts';
-import { adjacentEdit, catchUpInstructions, looksLikeHold, missedInstruction, restatedRequest, pausedTask, editRequest, namedPause, progress, recentDocumentThread, unresolvedDocumentContinuation } from './recovery.ts';
+import { adjacentEdit, catchUpInstructions, directDocumentRequest, looksLikeHold, missedInstruction, restatedRequest, pausedTask, editRequest, namedPause, progress, recentDocumentThread, unresolvedDocumentContinuation } from './recovery.ts';
 
 const id=z.string().regex(/^[a-f0-9]{64}$/);
 const handoff=z.strictObject({workflow:z.literal('legal-v1'),status_only:z.boolean().optional(),new_work:z.boolean().optional(),work_id:id.optional(),reply_to:id.optional(),source_id:id.optional(),draft_id:id.optional()});
@@ -165,8 +165,8 @@ export class LegalHarness {
     if(typeof latest.text!=='string'||!latest.text.trim()||latest.text.length>12000)return reject('invalid_turn_text');
     if(stamped!==undefined&&stamped!==latest.text&&!history.latestForTool)return reject('stamped_text_mismatch');
     if(isWorkerNotice(latest.text)||isWorkerNotice(stamped)){
-      const previous=verifiedMessages?.filter(m=>m.direction==='inbound'&&m.id!==latest.id).at(-1);
-      if(previous&&this.options.send?.matchesNotice?.(owner,previous.id,latest.text))
+      const previous=verifiedMessages?.filter(m=>m.direction==='inbound'&&m.id!==latest.id).map(m=>m.id)??[];
+      if(previous.length&&this.options.send?.matchesNotice?.(owner,previous,latest.text))
         return reject('internal_notice');
       return reject('ambiguous_notice');
     }
@@ -230,8 +230,16 @@ export class LegalHarness {
     }
     const otherCases=visibleCases.filter(c=>c.turn!==messageId);
     const likelyAnswer=possibleShortAnswer(latest.text)&&otherCases.some(c=>c.pending);
+    // A short reply while a question is pending is an answer, not a new
+    // matter, unless it plainly requests named documents itself (issue
+    // #79: a short scope answer marked new_work forked a second matter).
+    // Native poll votes keep their own recovery rules below.
+    const shortAnswerToPending=otherCases.some(c=>c.pending)&&latest.text.trim().length<=160&&
+      !nativeChoice&&!/^\[Poll option selected: .+\]$/u.test(latest.text.trim())&&
+      !directDocumentRequest(latest.text);
     if(!work_id&&!recoverThread&&parsed.data.new_work&&!source_id&&!draft_id&&otherCases.length&&
-      !explicitlySeparate(latest.text)&&(possibleContinuation(latest.text)||editRequest(latest.text)||likelyAnswer)){
+      !explicitlySeparate(latest.text)&&(possibleContinuation(latest.text)||editRequest(latest.text)||
+        likelyAnswer||shortAnswerToPending)){
       return resolveWork('No change made. This may continue existing work. Recover the exact prior work_id privately and check status. Ask which task if ambiguous. Do not set new_work for an answer or correction.');
     }
     const boundId=(matter:string,turn:string,question?:Scope['question'])=>
@@ -368,7 +376,15 @@ export class LegalHarness {
       const last=poll&&reply_to?prior.turns?.findLast(t=>t.pollId===reply_to):undefined;
       const answered=last?.inReplyTo??pending;
       if(last&&prior.scope?.tasks.some(t=>t.key===answered?.task&&['pause','cancel'].includes(t.action)))return reject('reply_task_closed');
-      if(reply_to&&reply_to!==expected&&!last)return reject('reply_question_mismatch');
+      if(reply_to&&reply_to!==expected&&!last){
+        const types=requiredRequestTypes(prior)??prior.scope?.tasks
+          .filter(t=>t.type!=='answer'&&!['cancel','done'].includes(t.action)).map(t=>t.type);
+        const plain=types&&parsed.data.work_id===matter&&pending&&!poll?
+          namedPause(latest.text,types):undefined;
+        if(plain?.active&&types!.includes(plain.held)&&types!.includes(plain.active)&&
+          types!.every(type=>type===plain.held||type===plain.active))reply_to=expected;
+        else return reject('reply_question_mismatch');
+      }
       if(poll&&answered&&!answered.choices.includes(poll[2]))return reject('reply_option_mismatch');
       if(poll&&(source_id||draft_id))return reject('reply_has_attachment_binding');
       const selection=!!poll||(!!pending?.questions&&explicitSkip(latest.text))||/^\s*(?:[0-9]+|yes|no|y|n|the (?:first|second|third) one)[.!?\s]*$/iu.test(latest.text);
@@ -388,8 +404,21 @@ export class LegalHarness {
         prior.caller.messageId===anchor?.id&&!!anchor&&!!pending&&
         (prior.questionStatus==='offered'||prior.questionStatus==='accepted')&&
         !last&&!source_id&&!draft_id&&!parsed.data.new_work;
-      const askForLatest=()=>reply({...reject('ambiguous_turn'),work_id:matter,question_id:expected,
-        instruction:'No request recorded. Ask once for their complete latest instructions in one message starting with “Updated request”, naming each document and what stays on hold. Stop and wait for a new client message. Never write the restatement yourself. Use this same work_id and pending question_id as reply_to for that answer. Do not retry this turn, start new work or send a draft.'});
+      // Loop-breaker: the same recovery ask may go out twice for one
+      // pending question. A third failure switches strategy — an honest
+      // blocked report with a specific choice — instead of asking the
+      // client to restate again (issue #79 looped four times).
+      const askForLatest=async()=>{
+        const priorAsks=prior.recoveryAsks?.questionId===expected?prior.recoveryAsks?.count??0:0;
+        let asks=priorAsks+1;
+        try{
+          asks=await ledger.noteRecoveryAsk?.(owner,matter,current.revision,current.stateVersion,expected)??asks;
+        }catch{/* Counting must never change the client-visible result. */}
+        if(asks>2)return reply({...reject('ambiguous_turn'),work_id:matter,question_id:expected,recovery_asks:asks,
+          instruction:'No request recorded, and this handoff is blocked: the earlier messages could not be verified against this work, so nothing has been drafted or sent. Do not ask for an “Updated request” restatement again and do not promise progress. Tell the client plainly that this request is stuck on verification, then ask one specific choice: start a fresh request naming each document they want and what stays on hold, or leave this work paused. Use this same work_id and pending question_id as reply_to only if they answer that choice. Never write their answer yourself.'});
+        return reply({...reject('ambiguous_turn'),work_id:matter,question_id:expected,recovery_asks:asks,
+          instruction:'No request recorded. Ask once for their complete latest instructions in one message — plain words are fine, for example naming the document to draft and the document on hold. Stop and wait for a new client message. Never write the restatement yourself. Use this same work_id and pending question_id as reply_to for that answer. Do not retry this turn, start new work or send a draft.'});
+      };
       // A fresh, explicit restatement replaces unrecorded context only. It
       // cannot release stored restrictions or turn a vote into a new request.
       const pendingTypes=prior.turns&&requiredRequestTypes(prior);
@@ -403,8 +432,19 @@ export class LegalHarness {
       const confirmReplacement=replacement?scopeConfirmation(replacement):undefined;
       if(confirmReplacement&&prior.turns.some(turn=>turn.heldDocumentTypes?.some(type=>
         !confirmReplacement.tasks.some(task=>task.type===type&&task.action==='pause'))))return askForLatest();
+      // A properly bound confirmation in ordinary language ("agreement
+      // only, NDA on hold") replaces unrecorded context exactly like the
+      // prefixed restatement, provided it names the held and active
+      // documents and covers every document in this matter. The current
+      // turn is authoritative; no earlier fact is imported through it.
+      const plainRestriction=priorTypes&&boundRestatement&&pending&&reply_to===expected&&
+        !selection?namedPause(latest.text,priorTypes):undefined;
+      const plainBound=plainRestriction&&priorTypes!.includes(plainRestriction.held)&&
+        !!plainRestriction.active&&priorTypes!.includes(plainRestriction.active)&&
+        priorTypes!.every(type=>type===plainRestriction.held||type===plainRestriction.active)?
+        latest.text.trim():undefined;
       const restated=confirmReplacement?replacement:
-        priorTypes&&boundRestatement?restatedRequest(priorTypes,latest.text):undefined;
+        priorTypes&&boundRestatement?restatedRequest(priorTypes,latest.text)??plainBound:undefined;
       const catchUp=!recoverThread&&canRecover&&!restated&&parsed.data.work_id===matter?
         catchUpInstructions(prior,currentTurn,verifiedMessages!,this.options.send?.matchesNotice):undefined;
       if(catchUp==='ambiguous'||(catchUp&&parsed.data.reply_to!==expected))return askForLatest();
@@ -446,7 +486,7 @@ export class LegalHarness {
       const context=recoverThread?[...(recoveredRoot?[recoveredRoot]:[]),...threadFacts]:
         catchUp?.facts??(exactQuestion?recoverPlainAnswers(verifiedMessages!,anchor!,currentTurn,
         pending!.text,owner,this.options.send?.matchesNotice):[]);
-      const state:RecordOfWork={...prior,caller,recovery:undefined,results:prior.results??[],turns:[...(prior.turns??[]),
+      const state:RecordOfWork={...prior,caller,recovery:undefined,recoveryAsks:undefined,results:prior.results??[],turns:[...(prior.turns??[]),
         {...currentTurn,inReplyTo:answered,
           ...(context.length?{context}:{}),
           ...(recoveredDocumentTypes?{recoveredDocumentTypes}:{}),
@@ -530,7 +570,7 @@ export class LegalHarness {
       const anchor=state.turns.at(-1)!;
       const start=messages.findIndex(m=>m.id===anchor.id&&m.direction==='inbound'&&m.createdAt===anchor.createdAt&&m.text===anchor.text);
       if(start<0)return;
-      const later=messages.slice(start+1).filter(m=>!send.matchesNotice?.(owner,anchor.id,m.text));
+      const later=messages.slice(start+1).filter(m=>!send.matchesNotice?.(owner,state.turns.map(turn=>turn.id),m.text));
       // Do not speak over Maru, follow a stop with a reminder, or prompt for
       // an outdated edit. Only a sole, fresh, unanswered client turn qualifies.
       const [latest]=later;

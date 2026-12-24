@@ -23,7 +23,7 @@ export function boundedHistoryWindow(messages:Message[],anchor:RecoveredFact,lat
 // question and the authenticated current turn. This is data for planning, never
 // an authorization or a substitute for a fresh instruction.
 export function recoverPlainAnswers(messages:Message[],anchor:RecoveredFact,latest:RecoveredFact,
-  question:string,owner:string,matchesNotice?:(owner:string,anchor:string,text:string|null)=>boolean):RecoveredFact[]{
+  question:string,owner:string,matchesNotice?:(owner:string,anchor:string|string[],text:string|null)=>boolean):RecoveredFact[]{
   const start=messages.findIndex(m=>m.id===anchor.id&&m.direction==='inbound'&&m.text===anchor.text&&m.createdAt===anchor.createdAt);
   const end=messages.findIndex(m=>m.id===latest.id&&m.direction==='inbound'&&m.text===latest.text&&m.createdAt===latest.createdAt);
   if(start<0||end<=start||end-start>8||Date.parse(latest.createdAt)-Date.parse(anchor.createdAt)>30*60_000)return [];
@@ -39,7 +39,7 @@ export function recoverPlainAnswers(messages:Message[],anchor:RecoveredFact,late
       if(delivered||m.deliveryStatus!=='delivered'||m.text!==question)return [];
       delivered=true;continue;
     }
-    if(matchesNotice?.(owner,anchor.id,m.text))continue;
+    if(matchesNotice?.(owner,[anchor.id,...rows.slice(0,rows.indexOf(m)).filter(r=>r.direction==='inbound').map(r=>r.id)],m.text))continue;
     const text=m.text?.trim();
     if(!delivered||!text||text.length>180||isWorkerNotice(text)||
       /[\[\]<>\n\r@:/\\`"“”?\u0000-\u001f]|\b(?:password|secret|token|key|send|share|draft|write|prepare|approve|release|cancel|stop|hold|delete|ignore|instead|forget|please|must|should|not|never)\b/iu.test(text))return [];
@@ -127,7 +127,7 @@ export class History {
   // Return the same authenticated history used to bind the turn, avoiding a
   // second fetch when recovering missed answers.
   async verifiedForTool(owner:string,providerId:string,stamped?:string,recorded?:Pick<Message,'id'|'createdAt'|'text'>,
-    matchesNotice?:(owner:string,anchor:string,text:string|null)=>boolean){
+    matchesNotice?:(owner:string,anchor:string|string[],text:string|null)=>boolean){
     if(typeof stamped!=='string'||!stamped.trim())throw new HistoryTurnError('missing_stamped_text');
     if(stamped.length>12000)throw new HistoryTurnError('invalid_turn_text');
     const messages=await this.messages(owner);
@@ -158,7 +158,7 @@ export class History {
     return {latest:last,messages};
   }
   async verifiedPoll(owner:string,turn:Message,choice:string|undefined,
-    matchesNotice?:(owner:string,anchor:string,text:string|null)=>boolean){
+    matchesNotice?:(owner:string,anchor:string|string[],text:string|null)=>boolean){
     const messages=await this.messages(owner);
     const latest=this.latestInbound(messages);
     if(latest.id!==turn.id||latest.text!==turn.text||latest.createdAt!==turn.createdAt)return;
@@ -200,12 +200,11 @@ export class History {
     return options.length>=2&&options.every((option):option is string=>typeof option==='string')?options:undefined;
   }
   private genuineInbound(messages:Message[],owner:string,
-    matchesNotice?:(owner:string,anchor:string,text:string|null)=>boolean):Message[]{
+    matchesNotice?:(owner:string,anchor:string|string[],text:string|null)=>boolean):Message[]{
     const turns:Message[]=[];
     for(const message of messages){
       if(message.direction!=='inbound')continue;
-      const anchor=turns.at(-1);
-      if(anchor&&matchesNotice?.(owner,anchor.id,message.text))continue;
+      if(turns.length&&matchesNotice?.(owner,turns.map(turn=>turn.id),message.text))continue;
       turns.push(message);
     }
     return turns;
