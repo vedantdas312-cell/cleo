@@ -9,7 +9,7 @@ export const pageStamp=(p:Evidence)=>createHash('sha256')
   .update(JSON.stringify([p.id,p.digest,p.path,p.page,p.kind,p.content])).digest('hex');
 type CheckedFinding=Finding & {visualEvidence?:{id:string;stamp:string}[]};
 export type Citation = Omit<Evidence,'content'> & {quote:string; focus:string};
-type Topic = 'payments'|'ownership'|'timing'|'obligations'|'comparison';
+type Topic = 'payments'|'ownership'|'timing'|'obligations'|'comparison'|'vesting'|'liability';
 export type Scene =
   | {kind:'passages'; sources:Citation[]}
   | {kind:'dates'; dates:{date:string; source:Citation}[]}
