@@ -49,7 +49,8 @@ test('a later bare acknowledgement never masks a change, answer or ambiguous tur
   await attempt();
   latest=followUp('Okay!');
   await attempt();
-  for(const text of ['Should I hold this?', '[Poll: Proceed]', null]){
+  for(const text of ['Should I hold this?', 'Should I hold this', 'Want me to pause it', 'Do you want me to wait',
+    '[Poll: Proceed]', null]){
     between=[{...request,id:'prompt',direction:'outbound',text,createdAt:'2026-01-01T10:00:15Z'}];
     await assert.rejects(attempt(),SupersededBeforeSend);
   }

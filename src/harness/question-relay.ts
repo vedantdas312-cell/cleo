@@ -9,8 +9,11 @@ type Question=NonNullable<Scope['question']>;
 export const isHarmlessAcknowledgment=(text:string|null)=>!!text&&
   /^(?:ok|okay|thanks|thank you|alright|all right|got it)[,.!]*$/iu.test(text.trim());
 
+// Chat questions frequently omit punctuation. An "OK" to a proposed
+// change cannot count as incidental chatter, even without a question mark.
 const possiblePrompt=(m:Message)=>!m.text?.trim()||
-  /[?？]|\[(?:poll|voice|audio|attachment)\b|\b(?:confirm|choose|reply|select|let me know|tell me)\b/iu.test(m.text);
+  /[?？]|\[(?:poll|voice|audio|attachment)\b|\b(?:confirm|choose|reply|select|let me know|tell me)\b/iu.test(m.text)||
+  /\b(?:(?:should|shall|could|can|may|would|do|did|will)\s+(?:i|we|you)|want me to|which (?:one|option)|is (?:that|this) (?:ok|okay|right))\b/iu.test(m.text);
 
 // History is chronological. Keiki can append a worker receipt for the
 // original request or for a later no-op. Verify each once against its own
