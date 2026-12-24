@@ -14,7 +14,7 @@ import { checkCandidate } from './verify.ts';
 import { intake, foundations, scopeConfirmation, unplannedPauses, TaskContinuityError, type RecordOfWork, type Scope } from './plan.ts';
 import type { HarnessUnverifiedReason } from './reasons.ts';
 import type { Send } from './transport.ts';
-import { adjacentEdit, catchUpInstructions, restatedRequest, pausedTask, editRequest, namedPause, progress, recentDocumentThread, unresolvedDocumentContinuation } from './recovery.ts';
+import { adjacentEdit, catchUpInstructions, missedInstruction, restatedRequest, pausedTask, editRequest, namedPause, progress, recentDocumentThread, unresolvedDocumentContinuation } from './recovery.ts';
 
 const id=z.string().regex(/^[a-f0-9]{64}$/);
 const handoff=z.strictObject({workflow:z.literal('legal-v1'),status_only:z.boolean().optional(),new_work:z.boolean().optional(),work_id:id.optional(),reply_to:id.optional(),source_id:id.optional(),draft_id:id.optional()});
@@ -177,12 +177,14 @@ export class LegalHarness {
       return reply({status:'acknowledgment',instruction:'No change. This acknowledgment starts no work and answers no question. Do not retry, promise progress or send a reply.'});
     if(source_id&&!await store.getSource(source_id,owner))return reject('unknown_source');
     if(draft_id&&!await store.getDraft(draft_id,owner))return reject('unknown_draft');
-    const cases=await ledger.workForOwner(owner,{agent:caller.agent,line:caller.line,eventId:messageId});
+    // Prioritize visible anchors before the lookup limit so old conversations
+    // cannot crowd out every active matter. Recorded events always come first.
+    const visibleTurns=verifiedMessages?.filter(m=>m.direction==='inbound').map(m=>m.id);
+    const cases=await ledger.workForOwner(owner,{agent:caller.agent,line:caller.line,eventId:messageId,visibleTurns});
     const currentTurn={id:latest.id,text:latest.text,createdAt:latest.createdAt};
     const hasAnchor=(turn:Pick<Message,'id'|'text'|'createdAt'>|undefined)=>!!turn&&verifiedMessages?.some(
       row=>row.direction==='inbound'&&row.id===turn.id&&row.text===turn.text&&row.createdAt===turn.createdAt);
-    const visibleCases=verifiedMessages?cases.filter(c=>verifiedMessages.some(
-      row=>row.direction==='inbound'&&row.id===c.turn)):cases;
+    const visibleCases=visibleTurns?cases.filter(c=>visibleTurns.includes(c.turn)):cases;
     const resolveWork=(instruction:string)=>({status:'resolve_work',matches:visibleCases.slice(0,20)
       .map(c=>({work_id:c.matter,types:c.types})),instruction});
     const staleBinding=()=>({...reject('ambiguous_turn'),instruction:'No request recorded. The selected work is not linked to this conversation turn. '+
@@ -199,7 +201,7 @@ export class LegalHarness {
     const conflictingThread=!!thread&&!explicitlySeparate(thread.root.text)&&visibleCases.some(c=>!threadCases.includes(c)&&c.types?.some(
       type=>thread.types.includes(type)));
     let recoverThread=false;
-    if(thread&&cases.length<21&&threadCases.length<=1&&!recordedCases.length){
+    if(thread&&visibleCases.length<21&&threadCases.length<=1&&!recordedCases.length){
       if(!work_id&&!conflictingThread&&threadCases.length===1)work_id=threadCases[0].matter;
       recoverThread=work_id?threadCases.length===1&&threadCases[0].matter===work_id:!conflictingThread;
     }
@@ -221,9 +223,9 @@ export class LegalHarness {
         }
       }
     }
-    const otherCases=cases.filter(c=>c.turn!==messageId);
+    const otherCases=visibleCases.filter(c=>c.turn!==messageId);
     const likelyAnswer=possibleShortAnswer(latest.text)&&otherCases.some(c=>c.pending);
-    if(!work_id&&parsed.data.new_work&&!source_id&&!draft_id&&otherCases.length&&
+    if(!work_id&&!recoverThread&&parsed.data.new_work&&!source_id&&!draft_id&&otherCases.length&&
       !explicitlySeparate(latest.text)&&(possibleContinuation(latest.text)||editRequest(latest.text)||likelyAnswer)){
       return resolveWork('No change made. This may continue existing work. Recover the exact prior work_id privately and check status. Ask which task if ambiguous. Do not set new_work for an answer or correction.');
     }
@@ -238,8 +240,10 @@ export class LegalHarness {
         if(error instanceof HistoryTurnError&&error.reason==='ambiguous_turn')return confirmAmbiguousVote();
         return reject(error instanceof HistoryTurnError?error.reason:'history_unavailable');
       }
-      if(!anchorEvidence||cases.length>=21)return confirmAmbiguousVote();
-      const matches=cases.filter(c=>c.turn===anchorEvidence.anchor.id);
+      // Only a binding visible in both history reads can answer this poll.
+      // The ledger sorts recorded and visible turns ahead of hidden cases.
+      if(!anchorEvidence||cases.length>=21&&cases.every(c=>c.recorded||visibleCases.includes(c)))return confirmAmbiguousVote();
+      const matches=visibleCases.filter(c=>c.turn===anchorEvidence.anchor.id);
       if(matches.length!==1)return confirmAmbiguousVote();
       const [match]=matches;
       if(work_id&&work_id!==match.matter)return reject('reply_question_mismatch');
@@ -282,9 +286,8 @@ export class LegalHarness {
     const questionId=(turn:string,question?:Scope['question'])=>boundId(matter,turn,question);
     // Never auto-bind through a gap. A fully named fresh instruction can
     // still ask one question when it cannot conflict with an existing case.
-    const confirmation=verifiedMessages&&!work_id&&!source_id&&!draft_id&&!reply_to&&!thread&&
-      !visibleCases.length&&cases.length<21?scopeConfirmation(latest.text):undefined;
-    const askOnly=confirmation&&!cases.some(c=>c.types.some(type=>confirmation.tasks.some(t=>t.type===type)));
+    const askOnly=verifiedMessages&&!work_id&&!source_id&&!draft_id&&!reply_to&&!thread&&
+      !visibleCases.length?scopeConfirmation(latest.text):undefined;
     const unresolved=verifiedMessages&&unresolvedDocumentContinuation(latest.text);
     if(!work_id&&!recoverThread&&!askOnly&&!source_id&&!draft_id&&
       (!parsed.data.new_work&&cases.some(c=>c.matter!==matter)||unresolved||
@@ -384,28 +387,38 @@ export class LegalHarness {
         instruction:'No request recorded. Ask once for their complete latest instructions in one message starting with “Updated request”, naming each document and what stays on hold. Stop and wait for a new client message. Never write the restatement yourself. Use this same work_id and pending question_id as reply_to for that answer. Do not retry this turn, start new work or send a draft.'});
       // A fresh, explicit restatement replaces unrecorded context only. It
       // cannot release stored restrictions or turn a vote into a new request.
-      const restated=canRecover&&!selection&&parsed.data.work_id===matter&&parsed.data.reply_to===expected?
-        restatedRequest(prior.scope!.tasks,latest.text):undefined;
-      const hold=prior.scope&&!poll&&pausedTask(prior.scope.tasks,restated??latest.text);
+      const priorTypes=prior.scope?.tasks?.filter(t=>t.type!=='answer'&&!['cancel','done'].includes(t.action)).map(t=>t.type)??
+        prior.turns?.find(turn=>turn.recoveredDocumentTypes)?.recoveredDocumentTypes;
+      const restated=priorTypes&&verifiedMessages&&matchingCase&&!selection&&!source_id&&!draft_id&&
+        parsed.data.work_id===matter&&(pending?canRecover&&reply_to===expected:!reply_to||reply_to===expected)?
+        restatedRequest(priorTypes,latest.text):undefined;
       const catchUp=!recoverThread&&canRecover&&!restated&&parsed.data.work_id===matter?
         catchUpInstructions(prior,currentTurn,verifiedMessages!,this.options.send?.matchesNotice):undefined;
       if(catchUp==='ambiguous'||(catchUp&&parsed.data.reply_to!==expected))return askForLatest();
+      if(!recoverThread&&!catchUp&&!restated&&anchor&&verifiedMessages&&
+        missedInstruction(verifiedMessages,anchor,currentTurn,owner,this.options.send?.matchesNotice,priorTypes??[]))return askForLatest();
       const pauses=catchUp?.pauses??[];
-      if(hold)pauses.push({...currentTurn,task:hold});
       const threadFacts=recoverThread?thread!.facts.filter(fact=>!anchor||
         Date.parse(fact.createdAt)>Date.parse(anchor.createdAt)):[];
       const recoveredRoot=recoverThread&&!current.revision&&thread!.root.id!==messageId?thread!.root:undefined;
       const recoveredDocumentTypes=recoverThread&&!current.revision?thread!.types:undefined;
       const heldTypes:string[]=[];
+      // A current restriction is authoritative even when a gap prevents
+      // importing earlier facts. Until task keys exist, bind by document type.
       for(const fact of [...threadFacts,currentTurn]){
-        if(!recoverThread)continue;
-        const restriction=namedPause(fact.text);
+        const text=fact===currentTurn&&restated?restated:fact.text;
+        const restriction=namedPause(text);
         if(!restriction)continue;
-        const key=prior.scope&&pausedTask(prior.scope.tasks,fact.text);
-        if(key){
-          if(!pauses.some(pause=>pause.task===key&&pause.id===fact.id))pauses.push({...fact,task:key});
-        }else if(!prior.scope)heldTypes.push(restriction.held);
-        else return staleBinding();
+        if(prior.scope){
+          const key=pausedTask(prior.scope.tasks,text);
+          if(!key)return staleBinding();
+          pauses.push({...fact,task:key});
+        }else{
+          const types=recoveredDocumentTypes??priorTypes;
+          if(types&&(!types.includes(restriction.held)||restriction.active&&!types.includes(restriction.active)))
+            return staleBinding();
+          heldTypes.push(restriction.held);
+        }
       }
       const exactQuestion=canRecover&&!restated&&!selection&&cases.length===1&&!pending!.choices.length&&!pending!.questions&&
         (reply_to===expected||possibleContinuation(latest.text));
@@ -424,7 +437,7 @@ export class LegalHarness {
           pollId:poll?reply_to:undefined,selected:poll&&!withdrawn?poll[2]:undefined}],questionStatus:undefined,blocked:undefined,waitingGroups:undefined,
         ...(source_id||draft_id?{sourceId:source_id,draftId:draft_id}:{})};
       if(askOnly&&!current.revision){
-        state.scope=confirmation;
+        state.scope=askOnly;
         state.planned=1;
         state.sourceDigest=sha256(JSON.stringify([]));
       }

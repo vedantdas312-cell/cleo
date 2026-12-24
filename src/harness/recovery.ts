@@ -43,7 +43,7 @@ const data='(?:voice |audio |video |call |meeting )?(?:recordings?|transcripts?|
 const duration='(?:(?:for |after |within |up to )?\\d{1,5} (?:hours?|days?|weeks?|months?|years?)|indefinitely)';
 const retentionClause=`(?:(?:(?:we|our system) )?(?:automatically )?(?:keep|retain|delete|purge|erase) (?:the )?(?:${data})|(?:the )?(?:${data}) (?:(?:are|is) )?(?:automatically )?(?:kept|retained|deleted|purged|erased)) ${duration}`;
 const retention=new RegExp(`^(?:(?:and|also) )?(?:(?:apparently|actually) )?${retentionClause}(?:(?:[,.] (?:and |but |while )?| (?:and |but |while )?)${retentionClause}){0,2}[.!]?$`,'iu');
-const pause=/^(?:(?:actually|please|also)[, ]+)*(?:(?:hold(?: (?:off )?on)?|pause|put off|skip) (.+?)|(?:put|keep|leave) (.+?) on hold)(?: for now)?(?:[,.;]? (?:and )?((?:only|just|j) (?:do|draft|prepare|work on|give (?:me|us)|send (?:me|us)|write|make) (.+?)))?[.!]?$/iu;
+const pause=/^(?:(?:actually|please|also)[, ]+)*(?:(?:hold(?: (?:off )?on)?|pause|put off|skip) (.+?)|(?:put|keep|leave) (.+?) on hold)(?: for now)?(?:[,.;]? (?:and )?((?:(?:only|just|j) )?(?:do|draft|prepare|work on|give (?:me|us)|send (?:me|us)|write|make) (.+?)))?[.!]?$/iu;
 const ambiguousScope=/\b(?:paus\w*|cancel\w*|hold(?: off)?|stop|skip|instead|release|resum\w*|unpause|send|share|deliver|forward|upload|attach|draft|prepar\w*|recordings?|transcripts?|retention|jurisdiction|launch(?:ing|es|ed)?|nda|terms of (?:use|service)|privacy (?:policy|notice))\b/iu;
 
 type PriorTasks=NonNullable<RecordOfWork['scope']>['tasks'];
@@ -74,9 +74,10 @@ export function namedPause(text:string){
   const match=pause.exec(text.trim().replace(/\s+[-–—]$/u,''));
   if(!match)return;
   const held=documentType(match[1]??match[2]);
-  const active=match[4]?documentType(match[4]):undefined;
+  const activeName=match[4]?.replace(/^only | only$/giu,'');
+  const active=activeName?documentType(activeName):undefined;
   if(!held||match[4]&&!active||held===active)return;
-  return {held,active,request:match[3],label:match[4]&&documentName(match[4])};
+  return {held,active,request:match[3],label:activeName&&documentName(activeName)};
 }
 
 function namedDocumentFact(types:string[],text:string){
@@ -149,13 +150,22 @@ export function recentDocumentThread(latest:RecoveredFact,messages:Message[],own
 
 // Only an explicit replacement covering the documents in this matter
 // can resolve an ambiguous gap. Keep recorded restrictions in the ledger.
-export function restatedRequest(tasks:PriorTasks,text:string){
+export function restatedRequest(types:string[],text:string){
   const instruction=/^updated request[ ,:.-]+(.{8,})$/isu.exec(text.trim())?.[1];
   if(!instruction||!(/^(?:please )?(?:draft|prepare|revise|update|pause|cancel|hold|stop|work on) (?:the )?[a-z]/iu.test(instruction)))return;
-  const documents=tasks.filter(t=>t.type!=='answer'&&!['cancel','done'].includes(t.action));
   const words=' '+instruction.toLowerCase().replace(/[^a-z0-9&]+/gu,' ')+' ';
-  if(!documents.length||documents.some(t=>!aliases(t.type).some(name=>words.includes(' '+name+' '))))return;
+  if(!types.length||types.some(type=>!aliases(type).some(name=>words.includes(' '+name+' '))))return;
   return instruction;
+}
+
+// An incomplete thread must not silently bypass a stop or lose a prior
+// scope fact. This check can only block a write, never grant permission.
+export function missedInstruction(messages:Message[],anchor:RecoveredFact,latest:RecoveredFact,
+  owner:string,matchesNotice:Send['matchesNotice'],types:string[]){
+  return messages.some(row=>row.direction==='inbound'&&row.id!==anchor.id&&row.id!==latest.id&&
+    Date.parse(row.createdAt)>=Date.parse(anchor.createdAt)&&!matchesNotice?.(owner,anchor.id,row.text)&&
+    (/\b(?:hold|pause|stop|cancel|skip|withhold|private|do not send|don['’]t send|wait before)\b/iu.test(row.text??'')||
+      namedDocumentFact(types,row.text?.trim()??'')));
 }
 
 // Only a unique, already known document can be paused by this shortcut.

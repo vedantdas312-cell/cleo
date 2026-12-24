@@ -47,6 +47,8 @@ test('a later bare acknowledgement never masks a change, answer or ambiguous tur
   await attempt();
   latest=followUp('Alright,');
   await attempt();
+  latest=followUp('Okay!');
+  await attempt();
   for(const text of ['Should I hold this?', '[Poll: Proceed]', null]){
     between=[{...request,id:'prompt',direction:'outbound',text,createdAt:'2026-01-01T10:00:15Z'}];
     await assert.rejects(attempt(),SupersededBeforeSend);
@@ -60,7 +62,7 @@ test('a later bare acknowledgement never masks a change, answer or ambiguous tur
   }
   latest = followUp('Thanks!',request.createdAt);
   await assert.rejects(attempt(),SupersededBeforeSend);
-  assert.equal(posts,2);
+  assert.equal(posts,3);
 });
 
 test('a provider-accepted file stays accepted when a later stop prevents its separate caption', {skip:!database}, async t => {

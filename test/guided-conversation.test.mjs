@@ -87,14 +87,19 @@ test('deployed visual activation keeps legal relay first and uses only configure
 test('actual release bundle keeps interactive learning distinct from quick native image cards',async()=>{
   const {prompt,tools}=await deployedInstructions(true);
   assert.match(prompt,/walkthroughs, explicit visual learning and continuing confusion/);
-  assert.match(prompt,/quick native cards may supplement but never replace that engine/);
+  assert.match(prompt,/No render_cards on these turns, even on failure/);
   assert.match(prompt,/Discover show_context_example by exact name if hidden/);
   assert.match(prompt,/never substitute render_cards or a sandbox deck/);
   assert.match(prompt,/Native render_cards image decks may be useful for quick summaries/);
-  assert.match(prompt,/never.*send another deck to repeat a failed explanation/);
+  assert.match(prompt,/Never send another deck to repeat a failed explanation/);
   const example=tools.find(t=>t.name==='show_context_example');
   assert.match(example.description,/explicit visual learning, walkthroughs or continuing confusion/);
   assert.match(example.description,/never substitute render_cards or a native image deck/);
-  assert.match(example.description,/Quick native summaries may supplement it/);
+  assert.match(example.description,/Reserve native cards for separate quick summaries/);
+  assert.match(prompt,/Never call render_cards on a walkthrough or continued-confusion turn, even as a supplement or fallback/);
+  assert.match(prompt,/An explanation request alone never authorizes a draft/);
+  assert.match(prompt,/If they also request drafting, follow the mandatory legal relay first/);
+  assert.match(prompt,/keep examples conditional in speech, text and every visual/);
+  assert.match(prompt,/Never assume dislike cancels payment or decides who owns the work/);
   assert.deepEqual(example.input_schema.properties.delivery.enum,['web','vault']);
 });

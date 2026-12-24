@@ -90,7 +90,7 @@ export class HarnessLedger {
     return rows[0] ?? { revision: 0, stateVersion: 0, state: {} };
   }
 
-  async workForOwner(owner:string,binding?:{agent:string;line:string;eventId:string}){
+  async workForOwner(owner:string,binding?:{agent:string;line:string;eventId:string;visibleTurns?:string[]}){
     const {rows}=await this.pool.query<{matter:string;revision:number;turn:string;types:string[];pending:boolean;recorded:boolean}>(`
       SELECT matter,revision,state->'turns'->-1->>'id' AS turn,
         ARRAY(SELECT t->>'type' FROM jsonb_array_elements(state->'scope'->'tasks') t) AS types,
@@ -100,8 +100,10 @@ export class HarnessLedger {
         EXISTS(SELECT 1 FROM teya_harness_events e WHERE e.owner=m.owner
           AND e.matter=m.matter AND e.event_id=$4) AS recorded
       FROM teya_harness_matters m WHERE owner=$1 AND revision>0
-      ORDER BY recorded DESC,pending DESC,matter LIMIT 21
-    `,[owner,binding?.agent??null,binding?.line??null,binding?.eventId??null]);
+      ORDER BY recorded DESC,
+        COALESCE(state->'turns'->-1->>'id'=ANY($5::text[]),false) DESC,
+        pending DESC,matter LIMIT 21
+    `,[owner,binding?.agent??null,binding?.line??null,binding?.eventId??null,binding?.visibleTurns??null]);
     return rows;
   }
 

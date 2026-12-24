@@ -7,7 +7,7 @@ type Question=NonNullable<Scope['question']>;
 // A standalone acknowledgment can leave already authorized work alone.
 // Never use it to answer a question, release a hold or start a job.
 export const isHarmlessAcknowledgment=(text:string|null)=>!!text&&
-  /^(?:thanks|thank you|alright|all right|got it)[,.!]?$/iu.test(text.trim());
+  /^(?:ok|okay|thanks|thank you|alright|all right|got it)[,.!]*$/iu.test(text.trim());
 
 const possiblePrompt=(m:Message)=>!m.text?.trim()||
   /[?？]|\[(?:poll|voice|audio|attachment)\b|\b(?:confirm|choose|reply|select|let me know|tell me)\b/iu.test(m.text);

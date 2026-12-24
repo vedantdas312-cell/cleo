@@ -6,7 +6,7 @@ import { draftSkillRoute, type DraftSkillCaller } from '../draft-skill-gate.ts';
 import type { LegalSkillLibrary } from '../legal-skills.ts';
 import type { AgentInput } from './agents.ts';
 import {isWorkerNotice} from './worker-notice.ts';
-import {namedPause,type RecoveredPause} from './recovery.ts';
+import {directDocumentRequest,namedPause,type RecoveredPause} from './recovery.ts';
 
 export type Run = (input: AgentInput) => Promise<string>;
 export type Evidence = {id:string; text:string};
@@ -207,7 +207,19 @@ export function unplannedPauses(state:RecordOfWork){
 }
 
 function requiredRequestTypes(state:RecordOfWork){
-  return state.turns.slice(state.planned??0).find(turn=>turn.recoveredDocumentTypes)?.recoveredDocumentTypes;
+  const pending=state.turns.slice(state.planned??0);
+  const required=new Set<string>();
+  for(const turn of pending){
+    for(const type of turn.recoveredDocumentTypes??[])required.add(type);
+    const addition=/^(?:and |please )?also[, ]+(.+)$/iu.exec(turn.text.trim());
+    if(!addition)continue;
+    const types=directDocumentRequest(addition[1]);
+    if(!types)continue;
+    for(const type of types)required.add(type);
+  }
+  if(!required.size)return;
+  for(const task of state.scope?.tasks??[])if(task.type!=='answer')required.add(task.type);
+  return [...required];
 }
 
 function restrictDocumentKeys(state:RecordOfWork,tasks:PlannedTasks['tasks']){

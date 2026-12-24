@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { createHmac } from 'node:crypto';
-import { mkdtempSync,rmSync } from 'node:fs';
+import { mkdtempSync,readdirSync,readFileSync,rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { LocalStore } from '../src/local-store.ts';
@@ -14,8 +14,13 @@ import { serve } from '../pages/worker.mjs';
 // @ts-expect-error Deployment configuration is an untyped JavaScript module.
 import { target } from '../scripts/deploy-maritime.mjs';
 
-test('signed contextual example opens through Pages and survives replay',async()=>{
+test('signed contextual example opens through Pages and survives replay',async t=>{
   const dir=mkdtempSync(join(tmpdir(),'example-'));
+  const original=process.env.TMPDIR;
+  t.after(()=>{
+    if(original===undefined)delete process.env.TMPDIR;else process.env.TMPDIR=original;
+  });
+  process.env.TMPDIR=dir;
   const identity={agentId:'test-agent',line:'test-line',secret:'synthetic-identity-secret-long-enough-for-tests'};
   const store=new LocalStore(join(dir,'store.sqlite'));
   const workflow=new Workflow(store,{webhookKey:'synthetic-webhook-key-for-tests',downloadSecret:'synthetic-download-secret-for-tests-long',
@@ -142,6 +147,20 @@ test('signed contextual example opens through Pages and survives replay',async()
     assert.match(receipt.unlock_code,/^\d{8}$/);
     assert.equal(receipt.presentation,undefined);
     const {web_url,unlock_code}=receipt;
+    const routing=readdirSync(dir).filter(name=>name.startsWith('teya-routing-'));
+    assert.equal(routing.length,1);
+    const log=readFileSync(join(dir,routing[0],'recent.json'),'utf8');
+    const events=JSON.parse(log);
+    assert.deepEqual(events.slice(-8).map((e:{stage:string})=>e.stage),[
+      'example_submitted','example_accepted','example_submitted','example_invalid_or_unavailable',
+      'example_submitted','example_front','example_submitted','example_protected'
+    ]);
+    for(let i=0;i<events.length;i+=2){
+      assert.equal(typeof events[i].attempt,'number');
+      assert.equal(events[i].attempt,events[i+1].attempt);
+    }
+    for(const secret of [phone,'PRIVATE QUESTION',link,web_url,unlock_code,'verified-turn'])
+      assert.equal(log.includes(secret),false);
     const load=async(url:string,init:RequestInit)=>fetch(base+new URL(url).pathname,init);
     const initial=await serve(new Request(web_url),{},load);
     assert.match(await initial.text(),/Open your walkthrough/);
