@@ -35,3 +35,26 @@ test('legal routing keeps corrections on the original work and trusts verified s
   assert.match(instructions, /fast conversational path for greetings, thanks, basic definitions and simple questions/);
   assert.match(instructions, /Keep approved examples, voice, Drive reviews, redlines, sign-in and handoffs on their existing paths/);
 });
+
+test('routing recovers the right work without impersonating a client or releasing held documents', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const config = JSON.parse(await readFile(new URL('../config/cleo-skill-tools.json', import.meta.url), 'utf8'));
+  const { instructions, tool } = config.legal_harness;
+  assert.ok(instructions.length <= 8192, 'The managed-work instruction field must stay within its existing limit');
+  assert.ok(tool.description.length <= 2048, 'Tool discovery must retain a valid bounded description');
+  assert.match(instructions, /Discover manage_legal_work by exact name.*search_tools and execute_tools/);
+  assert.match(instructions, /exact current inbound.*not a paraphrase or fabricated transcript/);
+  assert.match(instructions, /Never send or submit your own “Updated request”, “Ready to draft”.*as client input/);
+  assert.match(instructions, /Only the client can supply a requested restatement; wait for it/);
+  assert.match(instructions, /match requested documents, delivered question, timing and latest corrections before selecting a candidate/);
+  assert.match(instructions, /never choose by list order, age or one matching type/);
+  assert.match(instructions, /freelancer agreement plus NDA with NDA later means only the agreement may proceed/);
+  assert.match(instructions, /jurisdiction-only correction does not release either hold/);
+  assert.match(instructions, /resolve_work, unverified and ambiguous confirm no change/);
+  assert.match(instructions, /Use returned report as a ceiling/);
+  assert.match(instructions, /fresh status proves it for this work\/revision and latest_recorded=true/);
+  assert.match(instructions, /A status check alone never applies an edit/);
+  assert.match(tool.description, /no request-text argument/);
+  assert.equal(tool.input_schema.properties.input, undefined);
+  assert.equal(tool.input_schema.properties.request, undefined);
+});

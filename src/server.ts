@@ -242,7 +242,7 @@ export function createApp(workflow: Workflow, skills = new LegalSkillLibrary(), 
         const result=await harness.submit(draftCaller(),body.input,typeof source==='object'?source?.inboundText:undefined,
           value=>{reason=value;}).catch(error=>{noteRoute('submission_failed',undefined,current);throw error;});
         const status=String(result.status);
-        noteRoute(['queued','recorded','clarify','unverified','resolve_work','failed'].includes(status)?status:'status_check',reason,current);
+        noteRoute(['queued','recorded','clarify','unverified','resolve_work','failed','acknowledgment'].includes(status)?status:'status_check',reason,current);
         return json(200,result);
       }
       if (url.pathname==='/tools/create_legal_draft') {

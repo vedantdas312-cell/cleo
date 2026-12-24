@@ -34,23 +34,33 @@ async function setup(t: TestContext) {
   return {ledger,pool,first};
 }
 
-test('only plain later thanks can pass the pre-send guard', async () => {
+test('a later bare acknowledgement never masks a change, answer or ambiguous turn', async () => {
   let latest = followUp('Thanks!');
+  let between:Message[]=[];
   let posts = 0;
-  const send = privateMessenger({destination:async()=>destination, messages:async()=>[request,latest]},
+  const send = privateMessenger({destination:async()=>destination, messages:async()=>[request,...between,latest]},
     'test-only', async () => {
       posts++;
       return Response.json({status:'accepted',conversationId:destination,operationId:'op'},{status:201});
     });
   const attempt = () => send(owner,request.id,resultKey,output,new AbortController().signal);
   await attempt();
-  for (const text of ['Thanks, hold the draft.', 'Thank you. Stop.', 'Thanks?', 'Actually, use 15 days.', 'Stop.', 'Hold.']) {
+  latest=followUp('Alright,');
+  await attempt();
+  for(const text of ['Should I hold this?', '[Poll: Proceed]', null]){
+    between=[{...request,id:'prompt',direction:'outbound',text,createdAt:'2026-01-01T10:00:15Z'}];
+    await assert.rejects(attempt(),SupersededBeforeSend);
+  }
+  between=[{...followUp('Hold the file.','2026-01-01T10:00:15Z'),id:'edit'}];
+  await assert.rejects(attempt(),SupersededBeforeSend);
+  between=[];
+  for (const text of ['Alright, wait', 'Alright?', 'Yes', 'Thanks, hold the draft.', 'Thank you. Stop.', 'Thanks?', 'Actually, use 15 days.', 'Stop.', 'Hold.']) {
     latest = followUp(text);
     await assert.rejects(attempt(),SupersededBeforeSend);
   }
   latest = followUp('Thanks!',request.createdAt);
   await assert.rejects(attempt(),SupersededBeforeSend);
-  assert.equal(posts,1);
+  assert.equal(posts,2);
 });
 
 test('a provider-accepted file stays accepted when a later stop prevents its separate caption', {skip:!database}, async t => {

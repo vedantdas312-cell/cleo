@@ -4,6 +4,42 @@ import type {Scope,Turn} from './plan.ts';
 
 type Question=NonNullable<Scope['question']>;
 
+// A standalone acknowledgment can leave already authorized work alone.
+// Never use it to answer a question, release a hold or start a job.
+export const isHarmlessAcknowledgment=(text:string|null)=>!!text&&
+  /^(?:thanks|thank you|alright|all right|got it)[,.!]?$/iu.test(text.trim());
+
+const possiblePrompt=(m:Message)=>!m.text?.trim()||
+  /[?？]|\[(?:poll|voice|audio|attachment)\b|\b(?:confirm|choose|reply|select|let me know|tell me)\b/iu.test(m.text);
+
+// History is chronological. Keiki can append a worker receipt for the
+// original request or for a later no-op. Verify each once against its own
+// anchor. A correction before an acknowledgment always stops delivery.
+export function unchangedAfter(messages:Message[],anchor:Pick<Message,'id'|'createdAt'>,
+  owner:string,matchesNotice:Send['matchesNotice'],question?:string){
+  const at=Date.parse(anchor.createdAt);
+  const receipts=new Map([[anchor.id,at]]);
+  let prompted=false;
+  for(const row of messages){
+    const time=Date.parse(row.createdAt);
+    if(row.id===anchor.id||time<at)continue;
+    if(row.direction==='outbound'){
+      prompted ||= possiblePrompt(row);
+      if(question!==undefined&&(prompted||row.text?.includes(question)))return false;
+      continue;
+    }
+    if(!(time>at))return false;
+    if(isHarmlessAcknowledgment(row.text)&&!prompted){
+      receipts.set(row.id,time);
+      continue;
+    }
+    const match=[...receipts].find(([id,start])=>time>start&&matchesNotice?.(owner,id,row.text));
+    if(!match)return false;
+    receipts.delete(match[0]);
+  }
+  return true;
+}
+
 export function clarification(work_id:string,question_id:string,q:Question){
   return {status:'clarify',work_id,question_id,question:q.text,choices:q.choices,
     instruction:'Stop here. Return this exact result to Maru. No more calls for this message. Do not promise progress or delivery. Ask once here, verbatim, only if not already shown. With choices use native ask_question with the exact question and options in order, or number them if unavailable. With no choices send the entire text once. Accept typed answers and explicit skip. Pass the next reply with work_id and reply_to set to question_id.'};
@@ -24,17 +60,5 @@ export function needsQuestion(messages:Message[],anchor:Turn,question:string,
   const start=messages.findIndex(m=>m.id===anchor.id&&m.direction==='inbound'&&
     m.text===anchor.text&&m.createdAt===anchor.createdAt);
   if(start<0||messages.some(m=>m.id!==anchor.id&&Date.parse(m.createdAt)===at))return false;
-  // Keiki records the worker's own tool result as inbound. Only one
-  // intact receipt for this sender and this turn may be ignored.
-  let seenNotice=false;
-  return messages.slice(start+1).every(m=>{
-    if(!(Date.parse(m.createdAt)>at))return false;
-    if(m.direction==='inbound'){
-      if(seenNotice||!matchesNotice?.(owner,anchor.id,m.text))return false;
-      seenNotice=true;
-      return true;
-    }
-    return m.direction==='outbound'&&!!m.text?.trim()&&!m.text.includes(question)&&
-      !/[?？]|\[(?:poll|voice|audio|attachment)\b/iu.test(m.text);
-  });
+  return unchangedAfter(messages.slice(start),anchor,owner,matchesNotice,question);
 }
