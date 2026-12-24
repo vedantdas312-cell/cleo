@@ -160,3 +160,71 @@ test('recovered context carries restrictions without authorizing a draft or leak
   assert.equal(result.tasks[0].authority,null);
   assert.equal(result.tasks[0].immediate,null);
 });
+
+test('a recovered client hold survives a planner that asks about or tries to draft the paused task',async()=>{
+  for(const proposed of [terms,prepare(terms)]){
+    const prior=state(plan([terms,privacy],ask(privacy)));
+    const turn=prior.turns.at(-1)!;
+    turn.text='Okay, I will wait.';
+    turn.recoveredPauses=[{task:terms.key,id:'hold',createdAt:'2026-01-01T10:00Z',text:'Pause the terms.'}];
+    const result=await planWith(async()=>model(plan([proposed,privacy],ask(terms))),prior);
+    assert.deepEqual(result.tasks.map(t=>[t.action,t.delivery]),[['pause','hold'],['wait','here']]);
+    assert.deepEqual(result.question,ask(privacy));
+    assert.throws(()=>validateScope(plan([prepare(terms),prepare(privacy)]),prior),/hold/i);
+  }
+});
+
+test('intake asks for one decision and preserves the remaining gaps',async()=>{
+  const prior=state(plan([privacy],ask(privacy)));
+  const choices={header:'Users',question:'Who is this for?',options:[{label:'Teams'},{label:'Individuals'}]};
+  const run:Run=async({system,responseSchema})=>{
+    assert.match(system,/one question at a time/i);
+    assert.equal(JSON.parse(JSON.stringify(responseSchema)).properties.question.anyOf[0].properties.questions.maxItems,1);
+    return JSON.stringify({...JSON.parse(model(plan([privacy]))),question:{task:privacy.key,questions:[choices]}});
+  };
+  const result=await planWith(run,prior);
+  assert.deepEqual(result.question?.choices,['Teams','Individuals']);
+});
+
+test('a same-type replacement for a held document gets one targeted correction',async()=>{
+  const prior=state(plan([terms,privacy],ask(privacy)));
+  const turn=prior.turns.at(-1)!;
+  turn.recoveredPauses=[{task:terms.key,id:'hold',createdAt:'2026-01-01T10:00Z',text:'Hold the terms.'}];
+  const duplicate=plan([pause(terms),prepare(privacy),{...prepare(terms),key:'other_terms'}]);
+  let attempts=0;
+  const result=await planWith(async({prompt})=>{
+    if(++attempts===1)return model(duplicate);
+    assert.deepEqual(JSON.parse(prompt).correction,{reason:'held_replacement',taskKeys:['terms']});
+    return model(plan([pause(terms),prepare(privacy)]));
+  },prior);
+  assert.equal(attempts,2);
+  assert.equal(result.tasks[0].action,'pause');
+  await assert.rejects(planWith(async()=>model(duplicate),prior),{name:'TaskContinuityError',reason:'held_replacement'});
+});
+
+test('a follow-up arriving before the previous plan saves cannot bypass a hold',async()=>{
+  const prior=state(plan([terms,privacy],ask(privacy)));
+  prior.planned=1;
+  const second=prior.turns[1];
+  second.text='Hold the terms.';
+  second.recoveredPauses=[{...second,task:terms.key}];
+  prior.turns.push({id:'c',text:'Our company is Cedar Studio.',createdAt:'2026-01-03'});
+  const unsafe=plan([prepare(terms),prepare(privacy)]);
+  assert.throws(()=>validateScope(unsafe,prior),/hold/i);
+  const fixed=await planWith(async()=>model(unsafe),prior);
+  assert.deepEqual(fixed.tasks.map(t=>[t.action,t.delivery]),[['pause','hold'],['prepare','here']]);
+});
+
+test('a saved hold rejects a substitute on a later reply but keeps an established second document',async()=>{
+  const existing={...prepare(terms),key:'second_terms',objective:'Terms for a second product.'};
+  const held=pause(terms);
+  const prior=state(plan([held,existing,privacy],ask(privacy)));
+  prior.planned=1;
+  prior.turns.at(-1)!.text='The company is Cedar Studio.';
+  const safe=plan([held,existing,prepare(privacy)]);
+  const substitute={...prepare(terms),key:'replacement'};
+  await assert.rejects(planWith(async()=>model(plan([...safe.tasks,substitute])),prior),
+    {name:'TaskContinuityError',reason:'held_replacement'});
+  const result=await planWith(async()=>model(safe),prior);
+  assert.deepEqual(result.tasks.map(t=>t.action),['pause','prepare','prepare']);
+});

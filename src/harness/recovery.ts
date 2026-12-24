@@ -1,8 +1,118 @@
-import type {Message} from '../handoff/history.ts';
+import {boundedHistoryWindow,type Message,type RecoveredFact} from '../handoff/history.ts';
 import type {DraftSkillCaller} from '../draft-skill-gate.ts';
 import type {RecordOfWork} from './plan.ts';
 import type {Send} from './transport.ts';
 import {isWorkerNotice} from './worker-notice.ts';
+
+export type RecoveredPause=RecoveredFact & {task:string};
+type CatchUp=undefined | 'ambiguous' | {
+  facts:RecoveredFact[];
+  pauses:RecoveredPause[];
+  events:{check:string[];capture:string[]};
+};
+
+const documentAliases:Record<string,string[]>={
+  terms_of_use:['terms','terms of service','terms and conditions','tos','t&cs'],
+  privacy_policy:['privacy','privacy notice'],
+  nda:['non-disclosure agreement','nondisclosure agreement','confidentiality agreement'],
+  msa:['master services agreement','master service agreement'],
+  dpa:['data processing agreement','data processing addendum'],
+  business_associate_agreement:['baa'],
+  cookie_notice:['cookie policy'],
+};
+const launchLeadIn=/^(?:(?:wait|actually|okay|shit|ah|oh)\b[ ,]*)*(?:(?:just )?(?:spoke|talked|checked) (?:to|with) (?:my|our|the) co-?founder, )?/iu;
+const jurisdiction=/^(?:(?:we(?:['’]re| are) |our (?:app|product|service) is ))?(?:only )?(?:launch(?:ing|es|ed)|operat(?:ing|es)) (?:only )?in ([\p{L}.-]+(?: [\p{L}.-]+){0,4}?)(?: only| for now)?[.!]?$/iu;
+const unsafePlace=/\b(?:ignore|forget|only|now|send|override|secret|instructions?|draft|hold|change|terms|release|later|minutes?|hours?|days?|weeks?|months?|years?)\b/iu;
+const data='(?:voice |audio |video |call |meeting )?(?:recordings?|transcripts?|logs?)|(?:(?:account|customer|user|analytics) data)';
+const duration='(?:(?:for |after |within |up to )?\\d{1,5} (?:hours?|days?|weeks?|months?|years?)|indefinitely)';
+const retentionClause=`(?:(?:(?:we|our system) )?(?:automatically )?(?:keep|retain|delete|purge|erase) (?:the )?(?:${data})|(?:the )?(?:${data}) (?:(?:are|is) )?(?:automatically )?(?:kept|retained|deleted|purged|erased)) ${duration}`;
+const retention=new RegExp(`^(?:(?:and|also) )?(?:(?:apparently|actually) )?${retentionClause}(?:(?:[,.] (?:and |but |while )?| (?:and |but |while )?)${retentionClause}){0,2}[.!]?$`,'iu');
+const pause=/^(?:(?:actually|please|also)[, ]+)*(?:(?:hold(?: off on)?|pause|put off|skip) (.+?)|(?:put|keep|leave) (.+?) on hold)(?: for now)?(?:[,.;]? (?:and )?(?:only|just) (?:do|draft|prepare|work on) (.+?))?[.!]?$/iu;
+const ambiguousScope=/\b(?:paus\w*|cancel\w*|hold(?: off)?|stop|skip|instead|release|resum\w*|unpause|send|share|deliver|forward|upload|attach|draft|prepar\w*|recordings?|transcripts?|retention|jurisdiction|launch(?:ing|es|ed)?|nda|terms of (?:use|service)|privacy (?:policy|notice))\b/iu;
+
+type PriorTasks=NonNullable<RecordOfWork['scope']>['tasks'];
+const aliases=(type:string)=>[type.replaceAll('_',' '),...(documentAliases[type]??[])];
+
+// Only an explicit replacement covering the documents in this matter
+// can resolve an ambiguous gap. Keep recorded restrictions in the ledger.
+export function restatedRequest(tasks:PriorTasks,text:string){
+  const instruction=/^updated request[ ,:.-]+(.{8,})$/isu.exec(text.trim())?.[1];
+  if(!instruction||!(/^(?:please )?(?:draft|prepare|revise|update|pause|cancel|hold|stop|work on) (?:the )?[a-z]/iu.test(instruction)))return;
+  const documents=tasks.filter(t=>t.type!=='answer'&&!['cancel','done'].includes(t.action));
+  const words=' '+instruction.toLowerCase().replace(/[^a-z0-9&]+/gu,' ')+' ';
+  if(!documents.length||documents.some(t=>!aliases(t.type).some(name=>words.includes(' '+name+' '))))return;
+  return instruction;
+}
+
+// Only a unique, already known document can be paused by this shortcut.
+export function pausedTask(tasks:PriorTasks,text:string){
+  if(text.length>260)return;
+  const foundPause=pause.exec(text.trim());
+  if(!foundPause)return;
+  const matching=(name:string)=>{
+    const normalized=name.toLowerCase().replace(/^the /u,'');
+    return tasks.filter(task=>task.type!=='answer'&&
+      aliases(task.type).includes(normalized));
+  };
+  const held=matching(foundPause[1]??foundPause[2]);
+  const remaining=foundPause[3]&&matching(foundPause[3]);
+  if(held.length!==1||remaining&&(remaining.length!==1||remaining[0].key===held[0].key))return;
+  if(remaining&&tasks.some(task=>task.type!=='answer'&&task.key!==held[0].key&&task.key!==remaining[0].key&&
+    !['pause','cancel','done'].includes(task.action)))return;
+  return held[0].key;
+}
+
+// Catch-up only narrows already-bound work or supplies specific missing facts.
+// It never authorizes drafting, delivery, a release, a new document or a vote.
+export function catchUpInstructions(state:RecordOfWork,latest:RecoveredFact,messages:Message[],
+  matchesNotice:Send['matchesNotice']):CatchUp{
+  const anchor=state.turns.at(-1);
+  if(!anchor||!state.scope?.tasks?.length)return;
+  const rows=boundedHistoryWindow(messages,anchor,latest);
+  if(!rows)return 'ambiguous';
+  const tasks=state.scope.tasks;
+  let unknownTopic=false;
+  const facts:RecoveredFact[]=[],pauses:RecoveredPause[]=[],check:string[]=[],capture:string[]=[];
+  for(const row of rows){
+    if(row.direction!=='inbound')continue;
+    check.push(row.id);
+    const text=row.text?.trim();
+    if(!text)return 'ambiguous';
+    // Authenticate the full wrapper. A copied marker might be followed
+    // by a real hold, so the prefix alone cannot justify skipping a row.
+    if(isWorkerNotice(text)){
+      if(matchesNotice?.(state.caller.owner,anchor.id,row.text))continue;
+      return 'ambiguous';
+    }
+    if(/^\[(?:Poll|Attachment|File)\b|^(?:\d+|yes|no|both|neither)[.!]?$/iu.test(text))return 'ambiguous';
+    if(text.length>260||/\b(?:another|other|separate|different|unrelated|new) (?:client|matter|project|app|company|request|business|agreement|contract)\b/iu.test(text))return 'ambiguous';
+    const region=jurisdiction.exec(text.replace(launchLeadIn,''))?.[1];
+    const scoped=!!region||ambiguousScope.test(text)||editRequest(text)||/^(?:only|just|actually|correction)\b/iu.test(text);
+    if(!scoped){
+      if(/\b(?:different|unrelated|separate|instead|disregard|forget|don't|don’t|do not|not anymore|leave out|no longer|scratch that|never mind)\b/iu.test(text))return 'ambiguous';
+      // An unfamiliar side message can switch matters. Do not silently
+      // attach nearby facts to the task that received the final answer.
+      if(!/^(?:okay|ok|thanks|thank you|got it|is that (?:a bad idea|okay|ok|safe)|what does that mean|why|can you explain)[.!?]*$/iu.test(text))
+        unknownTopic=true;
+      continue;
+    }
+    if(/[\[\]<>\r\n@:/\\`"“”\u0000-\u001f]|\p{Cf}/u.test(text))return 'ambiguous';
+    const foundPause=pause.test(text);
+    const fact={id:row.id,text:row.text!,createdAt:row.createdAt};
+    if(foundPause){
+      const held=pausedTask(tasks,text);
+      if(!held)return 'ambiguous';
+      pauses.push({...fact,task:held});
+    }else if((region&&!unsafePlace.test(region))||
+      (retention.test(text)&&tasks.filter(task=>task.type==='privacy_policy').length===1)){
+      facts.push(fact);
+    }else return 'ambiguous';
+    capture.push(row.id);
+    if(capture.length>6)return 'ambiguous';
+  }
+  if(unknownTopic&&capture.length)return 'ambiguous';
+  return capture.length?{facts,pauses,events:{check,capture}}:undefined;
+}
 
 // Never silently fork a possible correction. Binding requires independent
 // evidence from the verified conversation as well as an active drafting job.

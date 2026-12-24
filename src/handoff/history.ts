@@ -5,6 +5,20 @@ import {isWorkerNotice} from '../harness/worker-notice.ts';
 export type Message={id:string;direction:'inbound'|'outbound';text:string|null;createdAt:string;deliveryStatus?:unknown};
 export type RecoveredFact={id:string;text:string;createdAt:string};
 
+export function boundedHistoryWindow(messages:Message[],anchor:RecoveredFact,latest:RecoveredFact):Message[]|undefined{
+  const index=(turn:RecoveredFact)=>messages.findIndex(row=>row.direction==='inbound'&&
+    row.id===turn.id&&row.text===turn.text&&row.createdAt===turn.createdAt);
+  const start=index(anchor),end=index(latest);
+  const elapsed=Date.parse(latest.createdAt)-Date.parse(anchor.createdAt);
+  if(start<0||end<=start||!(elapsed>0))return;
+  const rows=messages.slice(start,end+1);
+  const intervening=rows.slice(1,-1);
+  if(!intervening.some(row=>row.direction==='inbound'))return [];
+  if(end-start>16||elapsed>30*60_000)return;
+  if(rows.some((row,i)=>i>0&&!(Date.parse(row.createdAt)>Date.parse(rows[i-1].createdAt))))return;
+  return intervening;
+}
+
 // Only recover a short factual answer between a delivered, exact free-text
 // question and the authenticated current turn. This is data for planning, never
 // an authorization or a substitute for a fresh instruction.

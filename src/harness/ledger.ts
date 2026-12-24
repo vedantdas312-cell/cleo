@@ -111,7 +111,7 @@ export class HarnessLedger {
 
   async jobOutcome(owner:string,matter:string,revision:number){
     const {rows}=await this.pool.query<{status:string;failure:string|null;acceptedFileKeys:string[]}>(`
-      SELECT status,failure,ARRAY(
+      SELECT CASE WHEN kind='question_check' AND status IN ('queued','leased','failed') THEN 'done' ELSE status END AS status,failure,ARRAY(
         SELECT substring(file_id FROM 8) FROM teya_harness_deliveries
         WHERE owner=$1 AND matter=$2 AND revision=$3 AND file_id LIKE 'result-%'
           AND receipt->'fileAccepted'='true'::jsonb
@@ -124,6 +124,12 @@ export class HarnessLedger {
       internalNoticeFailed:job?.status==='failed'&&job.failure==='internal_notice'};
   }
 
+  private async recordedEvents(db:PoolClient,owner:string,eventIds:string[]){
+    return db.query<{matter:string;event_id:string}>(`
+      SELECT matter,event_id FROM teya_harness_events WHERE owner=$1 AND event_id=ANY($2::text[])
+    `,[owner,eventIds]);
+  }
+
   async update(
     owner: string,
     matter: string,
@@ -132,15 +138,22 @@ export class HarnessLedger {
     state: State,
     job?: JobInput,
     expectedStateVersion?: number,
-  ): Promise<'applied' | 'duplicate' | 'stale'> {
+    contextEventIds?:{check:string[];capture:string[]},
+  ): Promise<'applied' | 'duplicate' | 'stale' | 'context_conflict'> {
     return transaction(this.pool, async db => {
       const keys = [owner, matter];
       // A retry might omit the continuation ID or supply a different one.
       // One authenticated message can advance at most one legal workflow.
       if(job?.kind==='legal'){
-        await db.query('SELECT pg_advisory_xact_lock(hashtext($1))',[JSON.stringify([owner,eventId])]);
-        const recorded=await db.query('SELECT matter FROM teya_harness_events WHERE owner=$1 AND event_id=$2',[owner,eventId]);
-        if(recorded.rowCount)return recorded.rows[0].matter===matter?'duplicate':'stale';
+        const ids=[...new Set([eventId,...(contextEventIds?.check??[]),...(contextEventIds?.capture??[])])];
+        await db.query(`SELECT pg_advisory_xact_lock(lock_key)
+          FROM (SELECT DISTINCT hashtext(binding) AS lock_key
+            FROM unnest($1::text[]) AS binding ORDER BY lock_key) AS ordered`,
+        [ids.map(id=>JSON.stringify([owner,id]))]);
+        const {rows}=await this.recordedEvents(db,owner,ids);
+        const replay=rows.find(row=>row.event_id===eventId);
+        if(replay)return replay.matter===matter?'duplicate':'stale';
+        if(rows.length)return 'context_conflict';
       }
       await db.query(`
         INSERT INTO teya_harness_matters (owner, matter) VALUES ($1, $2) ON CONFLICT DO NOTHING
@@ -162,7 +175,8 @@ export class HarnessLedger {
         SET revision = $3, state_version = state_version + 1, state = $4
         WHERE owner = $1 AND matter = $2
       `, [...keys, revision, state]);
-      await db.query('INSERT INTO teya_harness_events (owner, matter, event_id) VALUES ($1, $2, $3)', [...keys, eventId]);
+      await db.query('INSERT INTO teya_harness_events (owner, matter, event_id) SELECT $1,$2,unnest($3::text[])',
+        [...keys,[eventId,...(contextEventIds?.capture??[])]]);
       await db.query(`
         UPDATE teya_harness_jobs SET status = 'superseded', lease_id = NULL
         WHERE owner = $1 AND matter = $2 AND revision < $3 AND status IN ('queued', 'leased')
@@ -220,14 +234,18 @@ export class HarnessLedger {
     });
   }
 
-  async finish(job: HarnessJob, updatedState?: State): Promise<boolean> {
+  async finish(job: HarnessJob, updatedState?: State, checkQuestion=false): Promise<boolean> {
     return transaction(this.pool, async db => {
       if (!await this.lockActiveJob(db, job)) return false;
       await this.expireReservations(db, job);
       await db.query(`
-        UPDATE teya_harness_jobs SET status = 'done', lease_id = NULL, failure = NULL
+        UPDATE teya_harness_jobs SET lease_id = NULL, failure = NULL,
+          status=CASE WHEN $4 THEN 'queued' ELSE 'done' END,
+          kind=CASE WHEN $4 THEN 'question_check' ELSE kind END,
+          attempt=CASE WHEN $4 THEN 0 ELSE attempt END,
+          due_at=CASE WHEN $4 THEN clock_timestamp()+interval '75 seconds' ELSE due_at END
         WHERE owner = $1 AND matter = $2 AND revision = $3
-      `, [job.owner, job.matter, job.revision]);
+      `, [job.owner, job.matter, job.revision, checkQuestion]);
       if (updatedState !== undefined) await this.writeState(db, job, updatedState);
       return true;
     });

@@ -1,8 +1,10 @@
 import type {workerNotices} from './worker-notice.ts';
 import type { History } from '../handoff/history.ts';
 import { sha256 } from '../docx.ts';
+import {needsQuestion} from './question-relay.ts';
+import type {Turn} from './plan.ts';
 
-export type Outgoing = {text:string; bytes?:Buffer; filename?:string};
+export type Outgoing = {text:string; bytes?:Buffer; filename?:string; fallback?:{anchor:Turn;question:string}};
 export class SupersededBeforeSend extends Error {}
 export const isHarmlessAcknowledgment=(text:string|null)=>!!text&&/^(?:thanks|thank you)[.!]?$/iu.test(text.trim());
 export const supersededReplayWindowMs=600_000;
@@ -18,6 +20,8 @@ export function privateMessenger(history:Pick<History,'destination'|'messages'>,
       const messages=await history.messages(owner);
       const anchor=messages.find(m=>m.direction==='inbound'&&m.id===messageId);
       if(!anchor)throw Error('New or ambiguous client instruction.');
+      if(output.fallback&&!needsQuestion(messages,output.fallback.anchor,output.fallback.question,owner,notices?.matches))
+        throw new SupersededBeforeSend('Question no longer needed.');
       const time=Date.parse(anchor.createdAt);
       const later=messages.filter(m=>m.direction==='inbound'&&m.id!==messageId&&Date.parse(m.createdAt)>=time&&
         !(Date.parse(m.createdAt)>time&&isHarmlessAcknowledgment(m.text)));
@@ -48,6 +52,12 @@ export function privateMessenger(history:Pick<History,'destination'|'messages'>,
     const response=await http('https://onkeiki.com/api/v1/developer/messaging/'+(file?'files':'messages'),
       {headers,body,signal,redirect:'error',method:'POST'});
     const result=await response.json();
+    if(response.status===409&&result?.code==='recipient_reply_required'){
+      // The recipient must reply before another send. Preserve any earlier
+      // uncertain receipt and prevent automatic replays on this revision.
+      receipt.terminal=true;
+      throw Error('Recipient reply required.');
+    }
     if(response.status===409&&result?.code==='operation_in_progress'){
       const retry=response.headers.get('retry-after')??'';
       receipt.retryAfter=/^\d+$/.test(retry)?Date.now()+Number(retry)*1000:Date.parse(retry)||Date.now()+5000;
