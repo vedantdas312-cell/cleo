@@ -13,7 +13,7 @@ import { checkCandidate } from './verify.ts';
 import { intake, foundations, TaskContinuityError, type RecordOfWork, type Scope } from './plan.ts';
 import type { HarnessUnverifiedReason } from './reasons.ts';
 import { isHarmlessAcknowledgment, type Send } from './transport.ts';
-import { adjacentEdit, catchUpInstructions, pausedTask, editRequest, progress } from './recovery.ts';
+import { adjacentEdit, catchUpInstructions, restatedRequest, pausedTask, editRequest, progress } from './recovery.ts';
 
 const id=z.string().regex(/^[a-f0-9]{64}$/);
 const handoff=z.strictObject({workflow:z.literal('legal-v1'),status_only:z.boolean().optional(),new_work:z.boolean().optional(),work_id:id.optional(),reply_to:id.optional(),source_id:id.optional(),draft_id:id.optional()});
@@ -331,17 +331,21 @@ export class LegalHarness {
         prior.caller?.owner===owner&&prior.caller.agent===caller.agent&&prior.caller.line===caller.line&&
         prior.caller.messageId===anchor?.id&&!!anchor&&!!pending&&
         (prior.questionStatus==='offered'||prior.questionStatus==='accepted')&&
-        !poll&&!source_id&&!draft_id&&!parsed.data.new_work;
+        !last&&!source_id&&!draft_id&&!parsed.data.new_work;
       const currentTurn={id:latest.id,text:latest.text,createdAt:latest.createdAt};
       const askForLatest=()=>({...reject('ambiguous_turn'),
-        instruction:'No request recorded. Ask the client to restate their latest instructions, including what should stay on hold. Do not retry this turn, treat it as new work or send a draft.'});
-      const catchUp=canRecover&&!selection&&parsed.data.work_id===matter?
+        instruction:'No request recorded. Ask once for their complete latest instructions in one message starting with “Updated request”, naming each document and what stays on hold. Use this same work_id and pending question_id as reply_to for that answer. Do not retry this turn, start new work or send a draft.'});
+      // A fresh, explicit restatement replaces unrecorded context only. It
+      // cannot release stored restrictions or turn a vote into a new request.
+      const restated=canRecover&&!selection&&parsed.data.work_id===matter&&parsed.data.reply_to===expected?
+        restatedRequest(prior.scope!.tasks,latest.text):undefined;
+      const hold=prior.scope&&!poll&&pausedTask(prior.scope.tasks,restated??latest.text);
+      const catchUp=canRecover&&!restated&&parsed.data.work_id===matter?
         catchUpInstructions(prior,currentTurn,verifiedMessages!):undefined;
       if(catchUp==='ambiguous'||(catchUp&&parsed.data.reply_to!==expected))return askForLatest();
-      const hold=prior.scope&&!poll&&pausedTask(prior.scope.tasks,latest.text);
       const pauses=catchUp?.pauses??[];
       if(hold)pauses.push({...currentTurn,task:hold});
-      const exactQuestion=canRecover&&cases.length===1&&!pending!.choices.length&&!pending!.questions&&
+      const exactQuestion=canRecover&&!restated&&!selection&&cases.length===1&&!pending!.choices.length&&!pending!.questions&&
         (reply_to===expected||possibleContinuation(latest.text));
       const context=catchUp?.facts??(exactQuestion?recoverPlainAnswers(verifiedMessages!,anchor!,currentTurn,
         pending!.text,owner,this.options.send?.matchesNotice):[]);

@@ -31,10 +31,10 @@ const messages=[
 const reply_to=sha256(JSON.stringify([caller.owner,matter,'1',question.task,question.text,question.choices]));
 const input={workflow:'legal-v1',work_id:matter,reply_to};
 
-function fixture(rows=messages,tasks=[terms,privacy],contextConflict=false){
+function fixture(rows=messages,tasks=[terms,privacy],contextConflict=false,choices:string[]=[]){
   const [anchor]=rows, latest=rows.at(-1)!;
   const prior={caller:{...caller,messageId:anchor.id},turns:[anchor],planned:1,questionStatus:'offered',
-    results:[],scope:{question,tasks}};
+    results:[],scope:{question:{...question,choices},tasks}};
   const writes:unknown[][]=[];
   const ledger={workForOwner:async()=>[{matter,revision:1,turn:anchor.id,pending:true},
     {matter:other,revision:3,turn:'unrelated',pending:true}],
@@ -132,4 +132,30 @@ test('captured and independently submitted events cannot advance two matters',{s
   assert.equal((await ledger.read(caller.owner,'different')).revision,0);
   assert.equal(await ledger.update(caller.owner,'different','actual-side-chat',0,state,job,0,
     {check:['side-chat'],capture:['side-chat']}),'applied');
+});
+
+test('a bound poll, number or short answer cannot lose intervening holds',async()=>{
+  const choices=['Yes','No'];
+  const binding={...input,reply_to:sha256(JSON.stringify([caller.owner,matter,'1',question.task,question.text,choices]))};
+  for(const answer of ['[Poll option selected: Yes]','1','yes']){
+    const {submit,writes}=fixture([...messages.slice(0,-1),row(11,answer)],[terms,privacy],false,choices);
+    assert.equal((await submit(binding)).status,'queued',answer);
+    const state=writes[0][4] as {turns:{recoveredPauses:{task:string}[]}[]};
+    assert.equal(state.turns.at(-1)?.recoveredPauses[0].task,'terms');
+  }
+});
+
+test('an ambiguous history gap has an exit through a fresh bound restatement, never a bare acknowledgement',async()=>{
+  const rows=[...messages,row(12,'Hold the other document.')];
+  for(const text of ['Yes','Updated request, okay thanks','Updated request, send them now','Updated request, draft the privacy policy']){
+    const {submit,writes}=fixture([...rows,row(13,text)]);
+    assert.equal((await submit()).status,'unverified');
+    assert.equal(writes.length,0);
+  }
+  const {submit,writes}=fixture([...rows,row(13,'Updated request, hold the terms and just draft the privacy policy')]);
+  assert.equal((await submit({workflow:'legal-v1',work_id:matter})).status,'unverified');
+  assert.equal((await submit()).status,'queued');
+  const state=writes[0][4] as {turns:{context?:unknown;recoveredPauses:{task:string}[]}[]};
+  assert.equal(state.turns.at(-1)?.context,undefined);
+  assert.equal(state.turns.at(-1)?.recoveredPauses[0].task,'terms');
 });

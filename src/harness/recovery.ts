@@ -27,18 +27,32 @@ const data='(?:voice |audio |video |call |meeting )?(?:recordings?|transcripts?|
 const duration='(?:(?:for |after |within |up to )?\\d{1,5} (?:hours?|days?|weeks?|months?|years?)|indefinitely)';
 const retentionClause=`(?:(?:(?:we|our system) )?(?:automatically )?(?:keep|retain|delete|purge|erase) (?:the )?(?:${data})|(?:the )?(?:${data}) (?:(?:are|is) )?(?:automatically )?(?:kept|retained|deleted|purged|erased)) ${duration}`;
 const retention=new RegExp(`^(?:(?:and|also) )?(?:(?:apparently|actually) )?${retentionClause}(?:(?:[,.] (?:and |but |while )?| (?:and |but |while )?)${retentionClause}){0,2}[.!]?$`,'iu');
-const pause=/^(?:(?:actually|please|also)[, ]+)*(?:(?:hold off on|pause|put off|skip) (.+?)|(?:put|keep|leave) (.+?) on hold)(?: for now)?(?:[,.;]? (?:and )?(?:only|just) (?:do|draft|prepare|work on) (.+?))?[.!]?$/iu;
+const pause=/^(?:(?:actually|please|also)[, ]+)*(?:(?:hold(?: off on)?|pause|put off|skip) (.+?)|(?:put|keep|leave) (.+?) on hold)(?: for now)?(?:[,.;]? (?:and )?(?:only|just) (?:do|draft|prepare|work on) (.+?))?[.!]?$/iu;
 const ambiguousScope=/\b(?:paus\w*|cancel\w*|hold(?: off)?|stop|skip|instead|release|resum\w*|unpause|send|share|deliver|forward|upload|attach|draft|prepar\w*|recordings?|transcripts?|retention|jurisdiction|launch(?:ing|es|ed)?|nda|terms of (?:use|service)|privacy (?:policy|notice))\b/iu;
 
+type PriorTasks=NonNullable<RecordOfWork['scope']>['tasks'];
+const aliases=(type:string)=>[type.replaceAll('_',' '),...(documentAliases[type]??[])];
+
+// Only an explicit replacement covering the documents in this matter
+// can resolve an ambiguous gap. Keep recorded restrictions in the ledger.
+export function restatedRequest(tasks:PriorTasks,text:string){
+  const instruction=/^updated request[ ,:.-]+(.{8,})$/isu.exec(text.trim())?.[1];
+  if(!instruction||!(/^(?:please )?(?:draft|prepare|revise|update|pause|cancel|hold|stop|work on) (?:the )?[a-z]/iu.test(instruction)))return;
+  const documents=tasks.filter(t=>t.type!=='answer'&&!['cancel','done'].includes(t.action));
+  const words=' '+instruction.toLowerCase().replace(/[^a-z0-9&]+/gu,' ')+' ';
+  if(!documents.length||documents.some(t=>!aliases(t.type).some(name=>words.includes(' '+name+' '))))return;
+  return instruction;
+}
+
 // Only a unique, already known document can be paused by this shortcut.
-export function pausedTask(tasks:NonNullable<RecordOfWork['scope']>['tasks'],text:string){
+export function pausedTask(tasks:PriorTasks,text:string){
   if(text.length>260)return;
   const foundPause=pause.exec(text.trim());
   if(!foundPause)return;
   const matching=(name:string)=>{
     const normalized=name.toLowerCase().replace(/^the /u,'');
     return tasks.filter(task=>task.type!=='answer'&&
-      [task.type.replaceAll('_',' '),...(documentAliases[task.type]??[])].includes(normalized));
+      aliases(task.type).includes(normalized));
   };
   const held=matching(foundPause[1]??foundPause[2]);
   const remaining=foundPause[3]&&matching(foundPause[3]);
