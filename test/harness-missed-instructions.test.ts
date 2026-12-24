@@ -167,3 +167,11 @@ test('an ambiguous history gap has an exit through a fresh bound restatement, ne
   assert.equal(state.turns.at(-1)?.context,undefined);
   assert.equal(state.turns.at(-1)?.recoveredPauses[0].task,'terms');
 });
+
+test('a bound answer cannot import facts across a possible change of client',async()=>{
+  const {submit,writes}=fixture([messages[0],row(2,'For Birch Studio’s site:'),
+    row(3,'We are launching in Oregon.'),row(4,'Yes')]);
+  const result=await submit();
+  assert.equal(result.status,'unverified');
+  assert.equal(writes.length,0);
+});

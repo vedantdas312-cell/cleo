@@ -20,7 +20,7 @@ export function privateMessenger(history:Pick<History,'destination'|'messages'>,
       const messages=await history.messages(owner);
       const anchor=messages.find(m=>m.direction==='inbound'&&m.id===messageId);
       if(!anchor)throw Error('New or ambiguous client instruction.');
-      if(output.fallback&&!needsQuestion(messages,output.fallback.anchor,output.fallback.question))
+      if(output.fallback&&!needsQuestion(messages,output.fallback.anchor,output.fallback.question,owner,notices?.matches))
         throw new SupersededBeforeSend('Question no longer needed.');
       const time=Date.parse(anchor.createdAt);
       const later=messages.filter(m=>m.direction==='inbound'&&m.id!==messageId&&Date.parse(m.createdAt)>=time&&

@@ -201,3 +201,16 @@ test('a same-type replacement for a held document gets one targeted correction',
   assert.equal(result.tasks[0].action,'pause');
   await assert.rejects(planWith(async()=>model(duplicate),prior),{name:'TaskContinuityError',reason:'held_replacement'});
 });
+
+test('a follow-up arriving before the previous plan saves cannot bypass a hold',async()=>{
+  const prior=state(plan([terms,privacy],ask(privacy)));
+  prior.planned=1;
+  const second=prior.turns[1];
+  second.text='Hold the terms.';
+  second.recoveredPauses=[{...second,task:terms.key}];
+  prior.turns.push({id:'c',text:'Our company is Cedar Studio.',createdAt:'2026-01-03'});
+  const unsafe=plan([prepare(terms),prepare(privacy)]);
+  assert.throws(()=>validateScope(unsafe,prior),/hold/i);
+  const fixed=await planWith(async()=>model(unsafe),prior);
+  assert.deepEqual(fixed.tasks.map(t=>[t.action,t.delivery]),[['pause','hold'],['prepare','here']]);
+});

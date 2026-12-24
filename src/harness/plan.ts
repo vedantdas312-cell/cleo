@@ -177,6 +177,12 @@ function isReplacedPlaceholder(next:PlannedTasks,state:RecordOfWork,key:string){
   return next.tasks.some(t=>t.type!=='answer'&&['prepare','wait'].includes(t.action)&&namesReplacement(t,latest));
 }
 
+// A second reply may supersede a job before it saves its plan. Keep every
+// hold since the last saved plan. Older restrictions live in the saved scope.
+export function unplannedPauses(state:RecordOfWork){
+  return state.turns.slice(state.planned??0).flatMap(turn=>turn.recoveredPauses??[]);
+}
+
 function checkTaskContinuity(next:PlannedTasks,state:RecordOfWork){
   const keys=new Set<string>();
   const duplicate=new Set<string>();
@@ -189,7 +195,7 @@ function checkTaskContinuity(next:PlannedTasks,state:RecordOfWork){
   if(missing?.length)throw new TaskContinuityError('missing',missing.map(t=>t.key));
   const changed=state.scope?.tasks.filter(old=>next.tasks.some(t=>t.key===old.key&&t.type!==old.type));
   if(changed?.length)throw new TaskContinuityError('type_changed',changed.map(t=>t.key));
-  for(const pause of state.turns.at(-1)?.recoveredPauses??[]){
+  for(const pause of unplannedPauses(state)){
     const held=next.tasks.find(t=>t.key===pause.task);
     if(held&&next.tasks.some(t=>t.type===held.type&&t.key!==held.key&&!['pause','cancel'].includes(t.action)))
       throw new TaskContinuityError('held_replacement',[pause.task]);
@@ -226,7 +232,7 @@ function restoreIntakeKeys<T extends Pick<Task,'key'|'group'|'type'|'objective'>
 export function validateScope(next:Scope, state:RecordOfWork) {
   checkTaskContinuity(next,state);
   const latest=state.turns.at(-1)!.text;
-  for(const pause of state.turns.at(-1)?.recoveredPauses??[]){
+  for(const pause of unplannedPauses(state)){
     const held=next.tasks.find(t=>t.key===pause.task);
     if(!held||!['pause','cancel'].includes(held.action)||held.delivery!=='hold')
       throw Error('A recovered hold must survive intake.');
@@ -329,7 +335,7 @@ export async function intake(run:Run,library:LegalSkillLibrary,state:RecordOfWor
   if(next.tasks.some(t=>t.specialists.some(s=>!selected.has(s.id))))throw Error('Unknown specialist.');
   // Check a new ambiguous restriction independently of the planning decision.
   // Never reinterpret an existing hold or modify the action to start writing.
-  const paused=new Set(turn.recoveredPauses?.map(p=>p.task));
+  const paused=new Set(unplannedPauses(state).map(p=>p.task));
   const uncertain=next.tasks.filter(t=>!paused.has(t.key)&&t.action==='wait'&&t.delivery==='hold'&&
     !state.scope?.tasks.some(o=>o.key===t.key&&o.delivery==='hold'));
   const intakeOnly=new Set<string>();

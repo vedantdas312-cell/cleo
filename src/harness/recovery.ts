@@ -71,6 +71,7 @@ export function catchUpInstructions(state:RecordOfWork,latest:RecoveredFact,mess
   const rows=boundedHistoryWindow(messages,anchor,latest);
   if(!rows)return 'ambiguous';
   const tasks=state.scope.tasks;
+  let unknownTopic=false;
   const facts:RecoveredFact[]=[],pauses:RecoveredPause[]=[],check:string[]=[],capture:string[]=[];
   for(const row of rows){
     if(row.direction!=='inbound')continue;
@@ -89,6 +90,10 @@ export function catchUpInstructions(state:RecordOfWork,latest:RecoveredFact,mess
     const scoped=!!region||ambiguousScope.test(text)||editRequest(text)||/^(?:only|just|actually|correction)\b/iu.test(text);
     if(!scoped){
       if(/\b(?:different|unrelated|separate|instead|disregard|forget|don't|don’t|do not|not anymore|leave out|no longer|scratch that|never mind)\b/iu.test(text))return 'ambiguous';
+      // An unfamiliar side message can switch matters. Do not silently
+      // attach nearby facts to the task that received the final answer.
+      if(!/^(?:okay|ok|thanks|thank you|got it|is that (?:a bad idea|okay|ok|safe)|what does that mean|why|can you explain)[.!?]*$/iu.test(text))
+        unknownTopic=true;
       continue;
     }
     if(/[\[\]<>\r\n@:/\\`"“”\u0000-\u001f]|\p{Cf}/u.test(text))return 'ambiguous';
@@ -105,6 +110,7 @@ export function catchUpInstructions(state:RecordOfWork,latest:RecoveredFact,mess
     capture.push(row.id);
     if(capture.length>6)return 'ambiguous';
   }
+  if(unknownTopic&&capture.length)return 'ambiguous';
   return capture.length?{facts,pauses,events:{check,capture}}:undefined;
 }
 

@@ -10,7 +10,7 @@ import { matterNamespace, type Supermemory } from '../supermemory.ts';
 import { HarnessLedger, type HarnessJob } from './ledger.ts';
 import { compose, draftVersion, originals, type Dependencies } from './compose.ts';
 import { checkCandidate } from './verify.ts';
-import { intake, foundations, TaskContinuityError, type RecordOfWork, type Scope } from './plan.ts';
+import { intake, foundations, unplannedPauses, TaskContinuityError, type RecordOfWork, type Scope } from './plan.ts';
 import type { HarnessUnverifiedReason } from './reasons.ts';
 import { isHarmlessAcknowledgment, type Send } from './transport.ts';
 import { adjacentEdit, catchUpInstructions, restatedRequest, pausedTask, editRequest, progress } from './recovery.ts';
@@ -299,7 +299,7 @@ export class LegalHarness {
         const q=prior.planned===current.revision&&prior.scope?.question;
         if(q&&duplicate===latestTurn&&prior.questionStatus==='offered'&&
           prior.scope?.tasks.some(t=>t.key===q.task&&t.action==='wait')&&
-          verifiedMessages&&needsQuestion(verifiedMessages,latestTurn,q.text))
+          verifiedMessages&&needsQuestion(verifiedMessages,latestTurn,q.text,owner,this.options.send?.matchesNotice))
           return reply(clarification(matter,questionId(messageId,q),q));
         return recorded(duplicateIndex+1,prior.scope?.question,latestTurn.id);
       }
@@ -324,6 +324,7 @@ export class LegalHarness {
         if(answered.choices.length&&/^\d+$/.test(text)&&(!Number(text)||Number(text)>answered.choices.length))return reject('reply_option_mismatch');
       }
       const withdrawn=poll?.[1]==='deselected';
+      if(last&&unplannedPauses(prior).some(p=>p.task===answered?.task))return reject('reply_task_closed');
       if(last&&(withdrawn?last.selected!==poll![2]:last.selected===poll![2]))return reject('reply_vote_unchanged');
       const anchor=prior.turns?.at(-1);
       const matchingCase=cases.find(entry=>entry.matter===matter&&entry.revision===current.revision&&entry.turn===anchor?.id);
@@ -360,7 +361,10 @@ export class LegalHarness {
         ...(source_id||draft_id?{sourceId:source_id,draftId:draft_id}:{})};
       if(withdrawn){
         // Never interpret removing a vote as a positive answer or delivery grant.
+        const held=new Set(unplannedPauses(state).map(p=>p.task));
+        if(held.has(answered!.task))return reject('reply_task_closed');
         state.scope={...prior.scope!,question:answered!,tasks:prior.scope!.tasks.map(t=>
+          held.has(t.key)&&t.action!=='cancel'?{...t,action:'pause',delivery:'hold',immediate:null,authority:null}:
           t.key===answered!.task&&!['pause','cancel'].includes(t.action)?
             {...t,action:'wait',immediate:null,authority:null,gaps:[...new Set([...t.gaps,answered!.text])].slice(-12)}:t)};
         state.planned=current.revision+1;
@@ -480,7 +484,7 @@ export class LegalHarness {
           state.scope?.tasks.some(t=>t.key===q.task&&t.action==='wait')){
           const previous=await ledger.disposition(job,'question');
           if(previous==='sent')state.questionStatus='accepted';
-          else if(previous!=='withheld'&&needsQuestion(await history.messages(owner),anchor,q.text)){
+          else if(previous!=='withheld'&&needsQuestion(await history.messages(owner),anchor,q.text,owner,send.matchesNotice)){
             const output={text:questionText(q),fallback:{anchor,question:q.text}};
             let retryable=false;
             const result=await ledger.deliver(job,'question',async(s,receipt)=>{
