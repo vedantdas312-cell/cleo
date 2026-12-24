@@ -171,14 +171,23 @@ export function createApp(workflow: Workflow, skills = new LegalSkillLibrary(), 
           const replay=consumeDelivery(String(request.headers['x-keiki-signature']));
           if(replay)return json(replay,{error:replay===409?'Duplicate signed delivery.':'Retry later.'});
         }
+        const current=++attempt;
+        noteRoute('example_submitted',undefined,current);
         let page;
         try{page=examples.issue(body.input,{channel:'imessage',isDirect:true});}
         catch{
+          noteRoute('example_invalid_or_unavailable',undefined,current);
           console.warn('example_delivery: invalid_or_unavailable');
           return json(422,{error:'Example unavailable. Answer in the selected reply format.'});
         }
-        const result=exampleDelivery ? await exampleDelivery.deliver(body,configured,page) : page;
-        console.info('example_delivery:', 'delivery' in result ? result.delivery : 'protected');
+        const result=exampleDelivery ? await exampleDelivery.deliver(body,configured,page).catch(error=>{
+          noteRoute('example_failed',undefined,current);
+          throw error;
+        }) : page;
+        const outcome='delivery' in result ? result.delivery : 'protected';
+        const stage=['accepted','queued','unknown','front','protected'].includes(outcome)?outcome:'unknown';
+        noteRoute('example_'+stage,undefined,current);
+        console.info('example_delivery:',stage);
         return json(200,result);
       }
       if (voiceRequest && legacyAuthenticated &&
@@ -242,7 +251,7 @@ export function createApp(workflow: Workflow, skills = new LegalSkillLibrary(), 
         const result=await harness.submit(draftCaller(),body.input,typeof source==='object'?source?.inboundText:undefined,
           value=>{reason=value;}).catch(error=>{noteRoute('submission_failed',undefined,current);throw error;});
         const status=String(result.status);
-        noteRoute(['queued','recorded','clarify','unverified','resolve_work','failed'].includes(status)?status:'status_check',reason,current);
+        noteRoute(['queued','recorded','clarify','unverified','resolve_work','failed','acknowledgment'].includes(status)?status:'status_check',reason,current);
         return json(200,result);
       }
       if (url.pathname==='/tools/create_legal_draft') {

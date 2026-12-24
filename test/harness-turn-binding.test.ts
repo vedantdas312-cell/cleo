@@ -133,3 +133,17 @@ test('only a single authenticated worker result for this request can follow it b
   await assert.rejects(attempt(),/ambiguous/);
   assert.equal(posted,1);
 });
+
+test('an acknowledgment receipt can follow a recorded job but cannot be replayed or mask a later edit',async()=>{
+  const {unchangedAfter}=await import('../src/harness/question-relay.ts');
+  const ack={...turn,id:'ack',text:'All right.',createdAt:new Date(now+5).toISOString()};
+  const receipt={...turn,id:'receipt',text:'signed',createdAt:new Date(now+15).toISOString()};
+  const matches=(owner:string,anchor:string,text:string|null)=>owner==='owner'&&anchor===ack.id&&text==='signed';
+  const allows=(...after:typeof turn[])=>unchangedAfter([turn,...after].map(row=>({...row,direction:'inbound'})),turn,'owner',matches);
+  assert.equal(allows(ack,receipt),true);
+  assert.equal(allows(receipt),false);
+  assert.equal(allows(ack,receipt,{...receipt,id:'again'}),false);
+  assert.equal(allows(ack,{...receipt,text:'signed, stop'}),false);
+  assert.equal(allows(ack,{...receipt,createdAt:ack.createdAt}),false);
+  assert.equal(allows(ack,receipt,{...receipt,id:'edit',text:'Wait.'}),false);
+});

@@ -244,9 +244,9 @@ test('live private intake removes contradictory standalone instructions and pres
   await syncKeiki({...on.args,desired:actual});
   assert.deepEqual(actual,original);
   assert.doesNotMatch(on.prompt,/destination=standalone|Before writing a standalone document|For a new document use create_legal_draft/);
-  assert.match(on.prompt,/privacy policy.*poll first/);
+  assert.match(on.prompt,/before questions or answers, including privacy-policy poll requests/);
   assert.match(on.prompt,/call manage_legal_work with work_id/);
-  assert.match(on.prompt,/No placeholder progress messages/);
+  assert.match(on.prompt,/No placeholder progress/);
   assert.match(on.prompt,/Use create_legal_draft destination=matter/);
   assert.match(on.prompt,/Call redline_contract with exact source_id/);
   const matter=on.tools.find(t=>t.name==='create_legal_draft');
@@ -272,9 +272,9 @@ test('synced legal handoff requires verified intake and bounded private recovery
   const tool=on.tools.find(t=>t.name==='manage_legal_work');
   assert.ok(tool);
   assert.match(on.prompt,/call manage_legal_work silently before any user-facing acknowledgment/i);
-  assert.match(on.prompt,/worker to call the tool immediately.*verbatim tool result privately/i);
-  assert.match(on.prompt,/validation error.*retry once privately/i);
-  assert.match(on.prompt,/could not confirm the request was recorded/i);
+  assert.match(on.prompt,/worker must call immediately.*verbatim tool result privately/i);
+  assert.match(on.prompt,/Correct invalid arguments once privately on this turn, preserving IDs\/restrictions/i);
+  assert.match(on.prompt,/If still unverified, say recording could not be confirmed/i);
   assert.match(on.prompt,/Do not ask the client to say proceed or offer a draft/i);
   assert.match(on.prompt,/Ask only the specific question returned by the tool/i);
   assert.match(on.prompt,/fast conversational path for greetings, thanks, basic definitions and simple questions/i);

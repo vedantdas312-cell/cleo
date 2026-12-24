@@ -1,12 +1,11 @@
 import type {workerNotices} from './worker-notice.ts';
 import type { History } from '../handoff/history.ts';
 import { sha256 } from '../docx.ts';
-import {needsQuestion} from './question-relay.ts';
+import {needsQuestion,unchangedAfter} from './question-relay.ts';
 import type {Turn} from './plan.ts';
 
 export type Outgoing = {text:string; bytes?:Buffer; filename?:string; fallback?:{anchor:Turn;question:string}};
 export class SupersededBeforeSend extends Error {}
-export const isHarmlessAcknowledgment=(text:string|null)=>!!text&&/^(?:thanks|thank you)[.!]?$/iu.test(text.trim());
 export const supersededReplayWindowMs=600_000;
 export type Send = ((owner:string, messageId:string, key:string, output:Outgoing, signal:AbortSignal,
   receipt?:Record<string,unknown>, reconcile?:boolean)=>Promise<void>) & {credentialScope?:string; stampNotice?:ReturnType<typeof workerNotices>['stamp']; matchesNotice?:ReturnType<typeof workerNotices>['matches']};
@@ -22,11 +21,8 @@ export function privateMessenger(history:Pick<History,'destination'|'messages'>,
       if(!anchor)throw Error('New or ambiguous client instruction.');
       if(output.fallback&&!needsQuestion(messages,output.fallback.anchor,output.fallback.question,owner,notices?.matches))
         throw new SupersededBeforeSend('Question no longer needed.');
-      const time=Date.parse(anchor.createdAt);
-      const later=messages.filter(m=>m.direction==='inbound'&&m.id!==messageId&&Date.parse(m.createdAt)>=time&&
-        !(Date.parse(m.createdAt)>time&&isHarmlessAcknowledgment(m.text)));
-      if(later.length&&!(later.length===1&&Date.parse(later[0].createdAt)>time&&
-        notices?.matches(owner,messageId,later[0].text)))throw new SupersededBeforeSend('New or ambiguous client instruction.');
+      if(!unchangedAfter(messages,anchor,owner,notices?.matches))
+        throw new SupersededBeforeSend('New or ambiguous client instruction.');
     }
     signal.throwIfAborted();
     if(receipt.retryAfter&&Number(receipt.retryAfter)>Date.now())throw Error('Operation in progress.');

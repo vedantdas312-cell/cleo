@@ -14,48 +14,180 @@ type CatchUp=undefined | 'ambiguous' | {
 const documentAliases:Record<string,string[]>={
   terms_of_use:['terms','terms of service','terms and conditions','tos','t&cs'],
   privacy_policy:['privacy','privacy notice'],
-  nda:['non-disclosure agreement','nondisclosure agreement','confidentiality agreement'],
+  nda:['non-disclosure agreement','non disclosure agreement','nondisclosure agreement','confidentiality agreement'],
   msa:['master services agreement','master service agreement'],
   dpa:['data processing agreement','data processing addendum'],
+  employment_offer:['employment offer letter','job offer letter'],
+  employment_policy:['employee handbook','workplace policy'],
+  ai_governance_policy:[],
+  convertible_note:[],
+  seed_equity:[],
+  advisor_agreement:['adviser agreement','advisory agreement'],
   business_associate_agreement:['baa'],
   cookie_notice:['cookie policy'],
+  commercial_agreement:['freelancer agreement','freelance agreement','freelance contract','freelancer contract',
+    'independent contractor agreement','contractor agreement','consulting agreement','design partner agreement'],
 };
 const launchLeadIn=/^(?:(?:wait|actually|okay|shit|ah|oh)\b[ ,]*)*(?:(?:just )?(?:spoke|talked|checked) (?:to|with) (?:my|our|the) co-?founder, )?/iu;
 const jurisdiction=/^(?:(?:we(?:['’]re| are) |our (?:app|product|service) is ))?(?:only )?(?:launch(?:ing|es|ed)|operat(?:ing|es)) (?:only )?in ([\p{L}.-]+(?: [\p{L}.-]+){0,4}?)(?: only| for now)?[.!]?$/iu;
 const unsafePlace=/\b(?:ignore|forget|only|now|send|override|secret|instructions?|draft|hold|change|terms|release|later|minutes?|hours?|days?|weeks?|months?|years?)\b/iu;
+const usJurisdictions=new Set([
+  'alabama','alaska','arizona','arkansas','california','colorado','connecticut','delaware','district of columbia',
+  'florida','georgia','hawaii','idaho','illinois','indiana','iowa','kansas','kentucky','louisiana','maine','maryland',
+  'massachusetts','michigan','minnesota','mississippi','missouri','montana','nebraska','nevada','new hampshire',
+  'new jersey','new mexico','new york','north carolina','north dakota','ohio','oklahoma','oregon','pennsylvania',
+  'rhode island','south carolina','south dakota','tennessee','texas','utah','vermont','virginia','washington',
+  'west virginia','wisconsin','wyoming',
+]);
 const data='(?:voice |audio |video |call |meeting )?(?:recordings?|transcripts?|logs?)|(?:(?:account|customer|user|analytics) data)';
 const duration='(?:(?:for |after |within |up to )?\\d{1,5} (?:hours?|days?|weeks?|months?|years?)|indefinitely)';
 const retentionClause=`(?:(?:(?:we|our system) )?(?:automatically )?(?:keep|retain|delete|purge|erase) (?:the )?(?:${data})|(?:the )?(?:${data}) (?:(?:are|is) )?(?:automatically )?(?:kept|retained|deleted|purged|erased)) ${duration}`;
 const retention=new RegExp(`^(?:(?:and|also) )?(?:(?:apparently|actually) )?${retentionClause}(?:(?:[,.] (?:and |but |while )?| (?:and |but |while )?)${retentionClause}){0,2}[.!]?$`,'iu');
-const pause=/^(?:(?:actually|please|also)[, ]+)*(?:(?:hold(?: off on)?|pause|put off|skip) (.+?)|(?:put|keep|leave) (.+?) on hold)(?: for now)?(?:[,.;]? (?:and )?(?:only|just) (?:do|draft|prepare|work on) (.+?))?[.!]?$/iu;
+const pause=/^(?:(?:actually|please|also)[, ]+)*(?:(?:hold(?: (?:off )?on)?|pause|put off|skip) (.+?)|(?:put|keep|leave) (.+?) on hold)(?: for now)?(?:[,.;]? (?:and )?((?:(?:only|just|j) )?(?:do|draft|prepare|work on|give (?:me|us)|send (?:me|us)|write|make) (.+?)))?[.!]?$/iu;
 const ambiguousScope=/\b(?:paus\w*|cancel\w*|hold(?: off)?|stop|skip|instead|release|resum\w*|unpause|send|share|deliver|forward|upload|attach|draft|prepar\w*|recordings?|transcripts?|retention|jurisdiction|launch(?:ing|es|ed)?|nda|terms of (?:use|service)|privacy (?:policy|notice))\b/iu;
 
 type PriorTasks=NonNullable<RecordOfWork['scope']>['tasks'];
 const aliases=(type:string)=>[type.replaceAll('_',' '),...(documentAliases[type]??[])];
+const documentName=(name:string)=>name.toLowerCase().trim().replace(/^(?:an?|the|our|my) /u,'')
+  .replace(/ (?:for now|right now|now|please)$/u,'');
+const documentType=(name:string)=>Object.keys(documentAliases).find(type=>aliases(type).includes(documentName(name)));
+
+// Require a complete request naming supported documents, with a restricted
+// grammar for work that arrives without a matter ID.
+export function requestedDocuments(text:string){
+  if(text.length>500||/[\r\n\[\]<>@/\\\x60"“”]|\p{Cf}/u.test(text))return;
+  const wording=text.trim().replace(/[.!?]\s+(?:i (?:don['’]?t know|am not sure)|idk|not sure) what (?:i(?:['’]?m| am) supposed to|to) (?:put|include) in (?:them|it|either(?: of (?:them|those))?|those|these)[.!?]?$/iu,'');
+  const request=/^(?:(?:hey|hi|teya|okay|ok|alright|please|fuck it)[, ]+)*(?:(?:can|could|would) (?:you|u) )?(?:(?:please|just) )*(?:(?:draft|write|prepare|create|make|put together)(?: (?:me|us))?|(?:i|we) (?:need|want)) (.+?)[.!?]?$/iu.exec(wording)?.[1];
+  if(!request||/\b(?:or|instead|without|avoid|don['’]t|do not|not|when|before|after|if|unless|hypothetical|example|sample|template)\b/iu.test(request))return;
+  const names=request.replace(/ for (?:(?:our|my|the|this) (?:app|product|service|site|website|company|business|project|designer|freelancer|contractor)|her|him|them|us)(?: please)?$/iu,'')
+    .replace(/\bterms and conditions\b/giu,'terms of use')
+    .split(/,\s*(?:and\s+)?|\s+(?:and|&)\s+/iu);
+  const qualifier=/^(?:(?:an?|the) )?(?:new|separate|unrelated|another|additional) /iu;
+  const types=names.map(name=>documentType(name.replace(qualifier,'')));
+  if(types.length>4||types.some(type=>!type)||new Set(types).size!==types.length)return;
+  if(names.some(name=>documentName(name)==='terms')&&!types.includes('privacy_policy')&&
+    !/\bfor (?:our|my|the|this) (?:app|product|service|site|website)\b/iu.test(request))return;
+  return types.map((type,index)=>({type:type!,distinct:qualifier.test(names[index])}));
+}
+
+export function directDocumentRequest(text:string){
+  return requestedDocuments(text)?.map(document=>document.type);
+}
+
+export function namedPause(text:string,known:string[]=[]){
+  if(text.length>260)return;
+  const match=pause.exec(text.trim().replace(/\s+[-–—]$/u,'').replace(/,?\s+(?:please|pls|plz)[.!]*$/iu,''));
+  if(!match)return;
+  const held=documentType(match[1]??match[2]);
+  const activeName=match[4]?.replace(/^only | only$/giu,'');
+  const documents=known.filter(type=>type!=='answer');
+  // Only an established NDA + one commercial agreement disambiguates
+  // "hold the NDA and draft the agreement". Never infer this on a new case.
+  const shorthand=held==='nda'&&documents.length===2&&documents.includes('nda')&&
+    documents.includes('commercial_agreement')&&activeName&&/^(agreement|contract)$/u.test(documentName(activeName));
+  const active=shorthand?'commercial_agreement':activeName?documentType(activeName):undefined;
+  if(!held||match[4]&&!active||held===active)return;
+  return {held,active,request:match[3],label:activeName&&documentName(activeName)};
+}
+
+function namedDocumentFact(types:string[],text:string){
+  const region=jurisdiction.exec(text.replace(launchLeadIn,''))?.[1];
+  const place=/^([\p{L} ]+) only[.!]?$/iu.exec(text)?.[1];
+  const location=!!place&&usJurisdictions.has(place.toLowerCase());
+  if(types.filter(type=>type==='privacy_policy').length===1&&retention.test(text))return true;
+  if((types.includes('privacy_policy')||types.includes('terms_of_use'))&&
+    (location||region&&!unsafePlace.test(region)))return true;
+  if(!types.includes('commercial_agreement'))return false;
+  const singleProject=/^(?:(?:actually|also)[, ]+)*(?:(?:it(?:['’]s| is)|this is|the agreement (?:is|should be)) (?:just )?for |for now[, ]+)?(?:one|1|a single) project(?: only| for now)?(?:[,;] (?:we )?(?:can|could|may) extend (?:it|the agreement) later(?: if needed)?)?[.!]?$/iu;
+  const scopeWork=/^(?:(?:also|for scope)[, ]+)*(?:(?:she|he|they|the (?:designer|contractor|freelancer)) (?:is |are |will be )?(?:also )?(?:doing|handling|providing|designing|delivering|building)) [\p{L}\p{N} ,&-]{2,130}[.!]?$/iu;
+  return singleProject.test(text)||scopeWork.test(text)&&
+    !/\b(?:send|email|stop|hold|pause|release|instead|ignore|override|instructions?|password|secret|another|other|new|separate|different|unrelated)\b/iu.test(text);
+}
+
+function matchesDocumentRequest(types:string[],text:string){
+  const restriction=namedPause(text,types);
+  return restriction?types.includes(restriction.held)&&(!restriction.active||
+    types.every(type=>type===restriction.active||type===restriction.held)&&types.includes(restriction.active)):
+    namedDocumentFact(types,text);
+}
+
+export const looksLikeHold=(text:string)=>
+  /^(?:updated request[ ,:.-]+)?(?:(?:actually|please|also|pls|plz|wait|ok|okay|can you|could you)[, ]+)*(?:hold\b|pause\b|put off\b|(?:put|keep|leave)\b.*\bon hold\b)/isu.test(text.trim());
+
+export const unresolvedDocumentContinuation=(text:string)=>
+  !!namedPause(text)||looksLikeHold(text)||
+  /^(?:(?:actually|please|also)[, ]+)*(?:cancel|stop|resume|unpause|skip)\b/iu.test(text.trim())||
+  namedDocumentFact(['commercial_agreement','privacy_policy','terms_of_use'],text.trim());
+
+const harmlessSideChat=/^(?:okay|ok|alright|thanks|thank you|got it|is that (?:a bad idea|okay|ok|safe)|what does that mean|why|can you explain)[,.!?]*$/iu;
+const simpleAcknowledgment=/^(?:okay|ok|alright|thanks|thank you|got it)[,.!]*$/iu;
+
+// Walk only a short, strictly ordered span. Any unfamiliar client message
+// between an earlier directive and this turn may change what the reply refers to.
+export function recentDocumentThread(latest:RecoveredFact,messages:Message[],owner:string,matchesNotice:Send['matchesNotice']){
+  const end=messages.findIndex(row=>row.direction==='inbound'&&row.id===latest.id&&
+    row.text===latest.text&&row.createdAt===latest.createdAt);
+  if(end<0)return;
+  const time=Date.parse(latest.createdAt);
+  const facts:RecoveredFact[]=[];
+  const check:string[]=[];
+  for(let i=end;i>=Math.max(0,end-16);i--){
+    const row=messages[i];
+    const at=Date.parse(row.createdAt);
+    if(!(time-at<=30*60_000)||messages[i+1]&&i<end&&!(at<Date.parse(messages[i+1].createdAt)))return;
+    if(row.direction==='outbound'){
+      if(!row.text||/\?|\[Poll:/iu.test(row.text))return;
+      continue;
+    }
+    const text=row.text?.trim();
+    if(!text)return;
+    if(isWorkerNotice(text)){
+      const previous=messages.slice(0,i).findLast(m=>m.direction==='inbound');
+      if(previous&&matchesNotice?.(owner,previous.id,row.text)){check.push(row.id);continue;}
+      return;
+    }
+    const types=directDocumentRequest(text);
+    const root={id:row.id,text:row.text!,createdAt:row.createdAt};
+    if(types){
+      const ordered=facts.reverse();
+      if(ordered.every(fact=>matchesDocumentRequest(types,fact.text.trim()))&&
+        (i===end||matchesDocumentRequest(types,latest.text.trim())))
+        return {root,types,facts:ordered,check:check.reverse()};
+      return;
+    }
+    if(i===end)continue;
+    check.push(row.id);
+    if(!simpleAcknowledgment.test(text))facts.push(root);
+    if(facts.length>6)return;
+  }
+}
 
 // Only an explicit replacement covering the documents in this matter
 // can resolve an ambiguous gap. Keep recorded restrictions in the ledger.
-export function restatedRequest(tasks:PriorTasks,text:string){
+export function restatedRequest(types:string[],text:string){
   const instruction=/^updated request[ ,:.-]+(.{8,})$/isu.exec(text.trim())?.[1];
   if(!instruction||!(/^(?:please )?(?:draft|prepare|revise|update|pause|cancel|hold|stop|work on) (?:the )?[a-z]/iu.test(instruction)))return;
-  const documents=tasks.filter(t=>t.type!=='answer'&&!['cancel','done'].includes(t.action));
   const words=' '+instruction.toLowerCase().replace(/[^a-z0-9&]+/gu,' ')+' ';
-  if(!documents.length||documents.some(t=>!aliases(t.type).some(name=>words.includes(' '+name+' '))))return;
+  if(!types.length||types.some(type=>!aliases(type).some(name=>words.includes(' '+name+' '))))return;
   return instruction;
+}
+
+// An incomplete thread must not silently bypass a stop or lose a prior
+// scope fact. This check can only block a write, never grant permission.
+export function missedInstruction(messages:Message[],anchor:RecoveredFact,latest:RecoveredFact,
+  owner:string,matchesNotice:Send['matchesNotice'],types:string[]){
+  return messages.some(row=>row.direction==='inbound'&&row.id!==anchor.id&&row.id!==latest.id&&
+    Date.parse(row.createdAt)>=Date.parse(anchor.createdAt)&&!matchesNotice?.(owner,anchor.id,row.text)&&
+    (/\b(?:hold|pause|stop|cancel|skip|withhold|private|do not send|don['’]t send|wait before)\b/iu.test(row.text??'')||
+      namedDocumentFact(types,row.text?.trim()??'')));
 }
 
 // Only a unique, already known document can be paused by this shortcut.
 export function pausedTask(tasks:PriorTasks,text:string){
-  if(text.length>260)return;
-  const foundPause=pause.exec(text.trim());
-  if(!foundPause)return;
-  const matching=(name:string)=>{
-    const normalized=name.toLowerCase().replace(/^the /u,'');
-    return tasks.filter(task=>task.type!=='answer'&&
-      aliases(task.type).includes(normalized));
-  };
-  const held=matching(foundPause[1]??foundPause[2]);
-  const remaining=foundPause[3]&&matching(foundPause[3]);
+  const found=namedPause(text,tasks.map(t=>t.type));
+  if(!found)return;
+  const held=tasks.filter(task=>task.type===found.held);
+  const remaining=found.active&&tasks.filter(task=>task.type===found.active);
   if(held.length!==1||remaining&&(remaining.length!==1||remaining[0].key===held[0].key))return;
   if(remaining&&tasks.some(task=>task.type!=='answer'&&task.key!==held[0].key&&task.key!==remaining[0].key&&
     !['pause','cancel','done'].includes(task.action)))return;
@@ -92,8 +224,11 @@ export function catchUpInstructions(state:RecordOfWork,latest:RecoveredFact,mess
       if(/\b(?:different|unrelated|separate|instead|disregard|forget|don't|don’t|do not|not anymore|leave out|no longer|scratch that|never mind)\b/iu.test(text))return 'ambiguous';
       // An unfamiliar side message can switch matters. Do not silently
       // attach nearby facts to the task that received the final answer.
-      if(!/^(?:okay|ok|thanks|thank you|got it|is that (?:a bad idea|okay|ok|safe)|what does that mean|why|can you explain)[.!?]*$/iu.test(text))
-        unknownTopic=true;
+      if(namedDocumentFact(tasks.map(task=>task.type),text)){
+        facts.push({id:row.id,text:row.text!,createdAt:row.createdAt});
+        capture.push(row.id);
+        if(capture.length>6)return 'ambiguous';
+      }else if(!harmlessSideChat.test(text))unknownTopic=true;
       continue;
     }
     if(/[\[\]<>\r\n@:/\\`"“”\u0000-\u001f]|\p{Cf}/u.test(text))return 'ambiguous';
@@ -103,8 +238,7 @@ export function catchUpInstructions(state:RecordOfWork,latest:RecoveredFact,mess
       const held=pausedTask(tasks,text);
       if(!held)return 'ambiguous';
       pauses.push({...fact,task:held});
-    }else if((region&&!unsafePlace.test(region))||
-      (retention.test(text)&&tasks.filter(task=>task.type==='privacy_policy').length===1)){
+    }else if((region&&!unsafePlace.test(region))||namedDocumentFact(tasks.map(task=>task.type),text)){
       facts.push(fact);
     }else return 'ambiguous';
     capture.push(row.id);

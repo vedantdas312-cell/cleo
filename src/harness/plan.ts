@@ -6,12 +6,13 @@ import { draftSkillRoute, type DraftSkillCaller } from '../draft-skill-gate.ts';
 import type { LegalSkillLibrary } from '../legal-skills.ts';
 import type { AgentInput } from './agents.ts';
 import {isWorkerNotice} from './worker-notice.ts';
-import type {RecoveredPause} from './recovery.ts';
+import {requestedDocuments,namedPause,type RecoveredPause} from './recovery.ts';
 
 export type Run = (input: AgentInput) => Promise<string>;
 export type Evidence = {id:string; text:string};
 export type Turn = Evidence & {createdAt:string; context?:(Evidence & {createdAt:string})[];
-  recoveredPauses?:RecoveredPause[];inReplyTo?:Scope['question'];pollId?:string;selected?:string};
+  recoveredPauses?:RecoveredPause[];recoveredDocumentTypes?:string[];heldDocumentTypes?:string[];
+  inReplyTo?:Scope['question'];pollId?:string;selected?:string};
 export function clientPromptTurns(turns:Turn[]){
   return turns.filter(turn=>!isWorkerNotice(turn.text)).map(turn=>({
     ...turn,context:turn.context?.filter(item=>!isWorkerNotice(item.text)),
@@ -42,6 +43,22 @@ export const scope = z.strictObject({
   }).nullable(),
 });
 export type Scope = z.infer<typeof scope>;
+
+// A self-contained "hold X, draft Y" can establish a clarification even
+// when intervening worker messages prevent recovering the earlier exchange.
+// The only evidence here is the new client turn. No older text or consent
+// is copied into either task. This plan cannot run a writer or send a file.
+export function scopeConfirmation(text:string){
+  const pair=namedPause(text);
+  if(!pair?.active||!pair.label||!pair.request||/\bsend\b/iu.test(pair.request))return;
+  const question='I couldn’t verify the earlier details. What terms and limits should I use for the '+pair.label+'?';
+  const task=(type:string,held:boolean)=>({key:type,group:type,type,action:held?'pause':'wait',
+    objective:held?'Leave this document paused.':'Confirm the current instructions before drafting.',
+    delivery:held?'hold':'here',decision:'Use only the latest confirmed scope.',
+    authority:null,immediate:null,gaps:held?[]:[question],specialists:[]});
+  return scope.parse({goal:'Confirm scope before drafting.',depth:'Intake',facts:[],
+    tasks:[task(pair.active,false),task(pair.held,true)],question:{task:pair.active,text:question,choices:[]}});
+}
 export type RecordOfWork = {
   turns:Turn[]; scope?:Scope; planned?:number; caller:DraftSkillCaller;
   sourceId?:string; draftId?:string; sourceDigest?:string;
@@ -54,7 +71,7 @@ export type RecordOfWork = {
 };
 
 export class TaskContinuityError extends Error {
-  readonly reason:'duplicate'|'missing'|'type_changed'|'held_replacement';
+  readonly reason:'duplicate'|'missing'|'type_changed'|'held_replacement'|'requested_documents'|'missing_hold';
   readonly taskKeys:string[];
 
   constructor(reason:TaskContinuityError['reason'],taskKeys:string[]) {
@@ -115,10 +132,16 @@ function grant(text:string,quote:string|null,kind:'working'|'release'){
 const namedDocuments:Record<string,RegExp>={
   privacy_policy:/\bprivacy policy\b/iu,terms_of_use:/\bterms(?: of (?:use|service))?\b/iu,
   nda:/\bnda\b/iu,msa:/\bmsa\b/iu,dpa:/\bdpa\b/iu,
+  commercial_agreement:/\b(?:freelanc(?:e|er) (?:agreement|contract)|(?:independent )?contractor agreement|consulting agreement|commercial agreement)\b/iu,
 };
 function workingGrant(text:string,quote:string|null,type:string,tasks:{type:string;action:string}[]){
   if(grant(text,quote,'working'))return true;
   if(quote!==text.trim()||!namedDocuments[type]?.test(text))return false;
+  const restriction=namedPause(text);
+  if(restriction?.request&&restriction.active===type&&
+    tasks.filter(t=>t.type===type).length===1&&tasks.filter(t=>t.type===restriction.held).length===1&&
+    tasks.some(t=>t.type===restriction.held&&['pause','cancel'].includes(t.action)))
+    return grant(restriction.request,restriction.request,'working');
   const match=/^(.+[.!])\s+keep (?:the )?([a-z ]{2,30}) on hold[.!]?$/iu.exec(text);
   if(!match||!namedDocuments[type].test(match[1]))return false;
   const held=tasks.filter(t=>namedDocuments[t.type]?.exec(match[2])?.[0]===match[2]);
@@ -183,6 +206,30 @@ export function unplannedPauses(state:RecordOfWork){
   return state.turns.slice(state.planned??0).flatMap(turn=>turn.recoveredPauses??[]);
 }
 
+export function requiredRequestTypes(state:RecordOfWork){
+  const pending=state.turns.slice(state.planned??0);
+  const required:string[]=(state.scope?.tasks??[]).filter(t=>t.type!=='answer').map(t=>t.type);
+  const priorCount=required.length;
+  for(const turn of pending){
+    for(const type of turn.recoveredDocumentTypes??[])if(!required.includes(type))required.push(type);
+    const addition=/^(?:and |please )?also[, ]+(.+)$/iu.exec(turn.text.trim());
+    if(!addition)continue;
+    for(const {type,distinct} of requestedDocuments(addition[1])??[]){
+      if(distinct||!required.includes(type))required.push(type);
+    }
+  }
+  if(required.length>priorCount)return required;
+}
+
+function pendingHeldTypes(state:RecordOfWork){
+  return new Set(state.turns.slice(state.planned??0).flatMap(turn=>turn.heldDocumentTypes??[]));
+}
+
+function restrictDocumentKeys(state:RecordOfWork,tasks:PlannedTasks['tasks']){
+  const held=pendingHeldTypes(state);
+  return tasks.filter(task=>held.has(task.type)).map(task=>task.key);
+}
+
 function checkTaskContinuity(next:PlannedTasks,state:RecordOfWork){
   const keys=new Set<string>();
   const duplicate=new Set<string>();
@@ -195,6 +242,17 @@ function checkTaskContinuity(next:PlannedTasks,state:RecordOfWork){
   if(missing?.length)throw new TaskContinuityError('missing',missing.map(t=>t.key));
   const changed=state.scope?.tasks.filter(old=>next.tasks.some(t=>t.key===old.key&&t.type!==old.type));
   if(changed?.length)throw new TaskContinuityError('type_changed',changed.map(t=>t.key));
+  const requested=requiredRequestTypes(state);
+  if(requested){
+    const tasks=next.tasks.filter(t=>t.type!=='answer');
+    if(tasks.length!==requested.length||requested.some(type=>
+      tasks.filter(t=>t.type===type).length!==requested.filter(t=>t===type).length))
+      throw new TaskContinuityError('requested_documents',requested);
+  }
+  // An early hold can arrive before the full document list is known.
+  // Require its task even when there is no exact list to compare against.
+  const omitted=[...pendingHeldTypes(state)].filter(type=>!next.tasks.some(t=>t.type===type));
+  if(omitted.length)throw new TaskContinuityError('missing_hold',omitted);
   // A new task key cannot bypass a current or previously saved hold.
   // Distinct documents already on the matter retain their own permissions.
   const prior=state.scope?.tasks??[];
@@ -238,8 +296,9 @@ function restoreIntakeKeys<T extends Pick<Task,'key'|'group'|'type'|'objective'>
 export function validateScope(next:Scope, state:RecordOfWork) {
   checkTaskContinuity(next,state);
   const latest=state.turns.at(-1)!.text;
-  for(const pause of unplannedPauses(state)){
-    const held=next.tasks.find(t=>t.key===pause.task);
+  const pendingHolds=new Set([...unplannedPauses(state).map(p=>p.task),...restrictDocumentKeys(state,next.tasks)]);
+  for(const key of pendingHolds){
+    const held=next.tasks.find(t=>t.key===key);
     if(!held||!['pause','cancel'].includes(held.action)||held.delivery!=='hold')
       throw Error('A recovered hold must survive intake.');
   }
@@ -321,10 +380,11 @@ export async function intake(run:Run,library:LegalSkillLibrary,state:RecordOfWor
   const turns=clientPromptTurns(state.turns);
   const input={turns,previous:state.scope,deferredQuestions:state.deferredQuestions,results:state.results.map(({publicSources,...result})=>result),
     sources,memory,catalog,documentTypes,researchEnabled,
-    latestClientText:latest,clarifyingAnswers,replaceableIntakeKey:genericIntakePlaceholder(state)?.key};
+    latestClientText:latest,clarifyingAnswers,replaceableIntakeKey:genericIntakePlaceholder(state)?.key,
+    requiredDocumentTypes:requiredRequestTypes(state)};
   const plan=async(correction?:{reason:TaskContinuityError['reason'];taskKeys:string[]})=>{
     const instructions=correction?intakeInstructions+
-      ' The preceding plan failed its task continuity check. Correct the listed keys. Return the complete plan, with each required prior key and type exactly once. For held_replacement keep the named task paused without an active replacement of its type. Use the authenticated turns to decide what to prepare and what to pause.':
+      ' The preceding plan failed its task continuity check. Correct the listed keys or, for requested_documents, document types. Return the complete plan, with each prior key exactly once and one document for each requiredDocumentTypes entry, preserving repeated entries. For missing_hold include the omitted document types as paused tasks with delivery hold. For held_replacement keep the named task paused without an active replacement of its type. Use the authenticated turns to decide what to prepare and what to pause.':
       intakeInstructions;
     const proposed=await structured(run,compatible,instructions,{...input,correction},signal,skills,inputScope);
     const {tasks,aliases}=restoreIntakeKeys(proposed.tasks,state);
@@ -341,7 +401,7 @@ export async function intake(run:Run,library:LegalSkillLibrary,state:RecordOfWor
   if(next.tasks.some(t=>t.specialists.some(s=>!selected.has(s.id))))throw Error('Unknown specialist.');
   // Check a new ambiguous restriction independently of the planning decision.
   // Never reinterpret an existing hold or modify the action to start writing.
-  const paused=new Set(unplannedPauses(state).map(p=>p.task));
+  const paused=new Set([...unplannedPauses(state).map(p=>p.task),...restrictDocumentKeys(state,next.tasks)]);
   const uncertain=next.tasks.filter(t=>!paused.has(t.key)&&t.action==='wait'&&t.delivery==='hold'&&
     !state.scope?.tasks.some(o=>o.key===t.key&&o.delivery==='hold'));
   const intakeOnly=new Set<string>();
@@ -352,6 +412,7 @@ export async function intake(run:Run,library:LegalSkillLibrary,state:RecordOfWor
     {deliveryCheck:uncertain.map(({key,objective})=>({key,objective})),turns},signal);
     for(const key of checked.intakeOnly)intakeOnly.add(key);
   }
+  const permissions=next.tasks.map(task=>paused.has(task.key)?{...task,action:'pause'}:task);
   const tasks=next.tasks.map((t):Task=>{
     if(paused.has(t.key)){
       const old=state.scope?.tasks.find(o=>o.key===t.key);
@@ -364,7 +425,7 @@ export async function intake(run:Run,library:LegalSkillLibrary,state:RecordOfWor
         gaps:[...new Set([detail,...t.gaps])].slice(0,12)};
     }
     const skip=skipped(state,t.key);
-    const immediate=(skip||(t.immediate&&workingGrant(latest,latest,t.type,next.tasks)))?latest:null;
+    const immediate=(skip||(t.immediate&&workingGrant(latest,latest,t.type,permissions)))?latest:null;
     const authority=t.authority&&grant(latest,latest,'release')?latest:null;
     // A proposed incomplete draft without permission stays in intake. This
     // preserves the question instead of retrying the same unauthorized draft.
