@@ -141,9 +141,12 @@ export class HarnessLedger {
     job?: JobInput,
     expectedStateVersion?: number,
     contextEventIds?:{check:string[];capture:string[]},
+    source?:{matter:string;revision:number;stateVersion:number},
   ): Promise<'applied' | 'duplicate' | 'stale' | 'context_conflict'> {
     return transaction(this.pool, async db => {
       const keys = [owner, matter];
+      if(source&&(job?.kind!=='legal'||expectedRevision!==0||expectedStateVersion!==0||
+        source.matter===matter||source.revision<1))return 'stale';
       // A retry might omit the continuation ID or supply a different one.
       // One authenticated message can advance at most one legal workflow.
       if(job?.kind==='legal'){
@@ -156,6 +159,13 @@ export class HarnessLedger {
         const replay=rows.find(row=>row.event_id===eventId);
         if(replay)return replay.matter===matter?'duplicate':'stale';
         if(rows.length)return 'context_conflict';
+      }
+      if(source){
+        const {rows:[locked]}=await db.query<Omit<Matter,'state'>>(`
+          SELECT revision, state_version AS "stateVersion"
+          FROM teya_harness_matters WHERE owner = $1 AND matter = $2 FOR UPDATE
+        `,[owner,source.matter]);
+        if(!locked||locked.revision!==source.revision||locked.stateVersion!==source.stateVersion)return 'stale';
       }
       await db.query(`
         INSERT INTO teya_harness_matters (owner, matter) VALUES ($1, $2) ON CONFLICT DO NOTHING

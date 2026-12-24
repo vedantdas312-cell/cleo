@@ -119,6 +119,39 @@ test('a correction waits for a dispatch that already started and blocks later ol
   assert.equal(await ledger.deliver(first, 'draft', async () => assert.fail('outdated')), 'stale');
 });
 
+test('a guarded legal fork locks the same-owner source and captures events exactly once', { skip: !database }, async t => {
+  const { ledger, pool } = await setup(t);
+  const legal = {kind:'legal',payload:{}};
+  await ledger.update('client','source','root',0,{hold:true},legal,0);
+  const source = await ledger.read('client','source');
+  const guard = {matter:'source',revision:source.revision,stateVersion:source.stateVersion};
+  const fork = (target:string,event:string,fact:string,from=guard,owner='client') =>
+    ledger.update(owner,target,event,0,{fresh:true},legal,0,{check:[fact],capture:[fact]},from);
+  assert.equal(await fork('foreign','foreign-answer','foreign-detail',guard,'other-client'),'stale');
+  assert.equal(await fork('bad-version','version-answer','version-detail',{...guard,stateVersion:0}),'stale');
+  assert.equal(await fork('bad-revision','revision-answer','revision-detail',{...guard,revision:0}),'stale');
+  assert.deepEqual((await Promise.all([fork('fresh','answer','detail'),fork('fresh','answer','detail')])).sort(),
+    ['applied','duplicate']);
+  assert.equal(await fork('other','answer','other-detail'),'stale');
+  assert.equal(await fork('other','other-answer','detail'),'context_conflict');
+  assert.deepEqual(await ledger.read('client','source'),source);
+
+  const tx = await pool.connect();
+  let concurrent:ReturnType<typeof fork>|undefined;
+  try {
+    await tx.query('BEGIN');
+    await tx.query("UPDATE teya_harness_matters SET state_version=state_version+1 WHERE owner='client' AND matter='source'");
+    concurrent = fork('concurrent','later-answer','later-detail');
+    assert.equal(await Promise.race([concurrent,wait(30,'waiting')]),'waiting');
+    await tx.query('COMMIT');
+  } finally { await tx.query('ROLLBACK'); tx.release(); }
+  assert.equal(await concurrent,'stale');
+  assert.deepEqual((await pool.query('SELECT matter,event_id FROM teya_harness_events ORDER BY event_id')).rows,
+    [{matter:'fresh',event_id:'answer'},{matter:'fresh',event_id:'detail'},{matter:'source',event_id:'root'}]);
+  assert.deepEqual((await pool.query('SELECT matter FROM teya_harness_matters ORDER BY matter')).rows,
+    [{matter:'fresh'},{matter:'source'}]);
+});
+
 test('explicit retries and repeated lease expiry persist bounded failures', { skip: !database }, async t => {
   const { ledger, pool } = await setup(t);
   await ledger.update('client', 'round', 'message', 0, {}, job);

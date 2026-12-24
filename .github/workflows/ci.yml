@@ -55,6 +55,16 @@ jobs:
       - name: Check isolated Trigger.dev tasks
         run: npm run tasks:check
       - run: npm test
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.12'
+      - name: Run offline legal handoff evaluations
+        env:
+          DEEPEVAL_TELEMETRY_OPT_OUT: 'YES'
+        run: |
+          python -m venv "$RUNNER_TEMP/handoff-evals"
+          "$RUNNER_TEMP/handoff-evals/bin/python" -m pip install -r evals/requirements.txt
+          env -u OPENAI_API_KEY "$RUNNER_TEMP/handoff-evals/bin/python" -B -m unittest discover -s evals -v
       - name: Exercise board playback with isolated audio
         run: |
           npm install --prefix "$RUNNER_TEMP/board" --ignore-scripts --no-audit --no-fund playwright-core@1.66.1

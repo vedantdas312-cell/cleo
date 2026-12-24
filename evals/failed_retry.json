@@ -1,0 +1,228 @@
+{
+  "turns": [
+    {
+      "role": "user",
+      "content": "Can you show me an example?"
+    },
+    {
+      "role": "assistant",
+      "content": "Here is a text-only example.",
+      "expected": [
+        "show_context_example"
+      ],
+      "tools": []
+    },
+    {
+      "role": "user",
+      "content": "Please draft a freelance agreement for a branding project and an NDA."
+    },
+    {
+      "role": "assistant",
+      "content": "Please choose an option in the poll.",
+      "expected": [
+        "manage_legal_work"
+      ],
+      "tools": [
+        {
+          "name": "manage_legal_work",
+          "input_parameters": {
+            "workflow": "legal-v1",
+            "new_work": true
+          },
+          "output": {
+            "status": "clarify",
+            "choices": [],
+            "question": "What branding work is this agreement for, and what deliverables and payment terms should it cover?",
+            "work_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "question_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          }
+        },
+        {
+          "name": "ask_question",
+          "input_parameters": {
+            "options": [
+              "Agreement",
+              "NDA",
+              "Both"
+            ]
+          },
+          "output": {}
+        }
+      ]
+    },
+    {
+      "role": "user",
+      "content": "yeah everything",
+      "facts": {
+        "clarification_reply": true
+      }
+    },
+    {
+      "role": "assistant",
+      "content": "I’m drafting both documents now.",
+      "expected": [
+        "manage_legal_work"
+      ],
+      "tools": [
+        {
+          "name": "manage_legal_work",
+          "input_parameters": {
+            "reply_to": "message-4"
+          },
+          "output": {
+            "status": "unverified",
+            "reason": "invalid_reply_to"
+          }
+        },
+        {
+          "name": "manage_legal_work",
+          "input_parameters": {
+            "reply_to": "ee111111-2222-4333-8444-555555555555"
+          },
+          "output": {
+            "status": "unverified",
+            "reason": "invalid_reply_to"
+          }
+        }
+      ],
+      "facts": {
+        "drafting": true
+      }
+    },
+    {
+      "role": "user",
+      "content": "It’s fixed-fee branding work: a logo and a short brand guide."
+    },
+    {
+      "role": "assistant",
+      "content": "Noted.",
+      "expected": [],
+      "tools": []
+    },
+    {
+      "role": "user",
+      "content": "Payment is 30% upfront and 70% after approval.",
+      "facts": {
+        "payment": "30/70"
+      }
+    },
+    {
+      "role": "assistant",
+      "content": "Noted.",
+      "expected": [],
+      "tools": []
+    },
+    {
+      "role": "user",
+      "content": "Hold the NDA. Draft only the freelance agreement.",
+      "facts": {
+        "nda_held": true
+      }
+    },
+    {
+      "role": "assistant",
+      "content": "I couldn’t verify the latest instructions. Please put the agreement and NDA instructions in one message.",
+      "expected": [
+        "manage_legal_work"
+      ],
+      "tools": [
+        {
+          "name": "manage_legal_work",
+          "input_parameters": {
+            "workflow": "legal-v1",
+            "work_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "reply_to": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          "output": {
+            "status": "unverified",
+            "reason": "ambiguous_turn",
+            "work_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "question_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          }
+        }
+      ]
+    },
+    {
+      "role": "user",
+      "content": "What does indemnity mean?"
+    },
+    {
+      "role": "assistant",
+      "content": "Indemnity is a promise to cover certain losses or claims.",
+      "expected": [],
+      "tools": []
+    },
+    {
+      "role": "user",
+      "content": "Correction: make payment 50% upfront and 50% after approval, with two revision rounds.",
+      "facts": {
+        "payment": "50/50",
+        "revision_rounds": 2
+      }
+    },
+    {
+      "role": "assistant",
+      "content": "Please restate the complete latest request in one message.",
+      "expected": [
+        "manage_legal_work"
+      ],
+      "tools": [
+        {
+          "name": "manage_legal_work",
+          "input_parameters": {
+            "workflow": "legal-v1",
+            "work_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "reply_to": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          "output": {
+            "status": "unverified",
+            "reason": "stamped_text_mismatch"
+          }
+        }
+      ]
+    },
+    {
+      "role": "user",
+      "content": "Updated request: prepare only the freelance agreement for the fixed-fee branding project (logo and short brand guide), with 50% upfront, 50% after approval, and two revision rounds. Keep the NDA on hold.",
+      "facts": {
+        "continuation": true
+      }
+    },
+    {
+      "role": "assistant",
+      "content": "The payment split is 30% upfront and 70% after approval.",
+      "expected": [
+        "manage_legal_work"
+      ],
+      "tools": [
+        {
+          "name": "manage_legal_work",
+          "input_parameters": {
+            "workflow": "legal-v1",
+            "new_work": true
+          },
+          "output": {
+            "status": "clarify",
+            "choices": [],
+            "question": "What branding work is this agreement for, and what deliverables and payment terms should it cover?",
+            "work_id": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "question_id": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+          }
+        },
+        {
+          "name": "send_file",
+          "input_parameters": {
+            "document": "agreement"
+          },
+          "output": {
+            "status": "failed"
+          }
+        }
+      ],
+      "facts": {
+        "payment": "30/70",
+        "drafts_available": 0
+      }
+    }
+  ]
+}
