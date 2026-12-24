@@ -64,7 +64,8 @@ export function pausedTask(tasks:PriorTasks,text:string){
 
 // Catch-up only narrows already-bound work or supplies specific missing facts.
 // It never authorizes drafting, delivery, a release, a new document or a vote.
-export function catchUpInstructions(state:RecordOfWork,latest:RecoveredFact,messages:Message[]):CatchUp{
+export function catchUpInstructions(state:RecordOfWork,latest:RecoveredFact,messages:Message[],
+  matchesNotice:Send['matchesNotice']):CatchUp{
   const anchor=state.turns.at(-1);
   if(!anchor||!state.scope?.tasks?.length)return;
   const rows=boundedHistoryWindow(messages,anchor,latest);
@@ -76,10 +77,10 @@ export function catchUpInstructions(state:RecordOfWork,latest:RecoveredFact,mess
     check.push(row.id);
     const text=row.text?.trim();
     if(!text)return 'ambiguous';
-    // The marker is never evidence, regardless of who originated it. A mixed
-    // row may contain a real client correction and needs explicit restatement.
+    // Authenticate the full wrapper. A copied marker might be followed
+    // by a real hold, so the prefix alone cannot justify skipping a row.
     if(isWorkerNotice(text)){
-      if(/^\[(?:Background task|Verbatim output of manage_legal_work)\b/iu.test(text))continue;
+      if(matchesNotice?.(state.caller.owner,anchor.id,row.text))continue;
       return 'ambiguous';
     }
     if(/^\[(?:Poll|Attachment|File)\b|^(?:\d+|yes|no|both|neither)[.!]?$/iu.test(text))return 'ambiguous';

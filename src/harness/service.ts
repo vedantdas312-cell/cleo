@@ -333,7 +333,7 @@ export class LegalHarness {
         (prior.questionStatus==='offered'||prior.questionStatus==='accepted')&&
         !last&&!source_id&&!draft_id&&!parsed.data.new_work;
       const currentTurn={id:latest.id,text:latest.text,createdAt:latest.createdAt};
-      const askForLatest=()=>({...reject('ambiguous_turn'),
+      const askForLatest=()=>reply({...reject('ambiguous_turn'),work_id:matter,question_id:expected,
         instruction:'No request recorded. Ask once for their complete latest instructions in one message starting with “Updated request”, naming each document and what stays on hold. Use this same work_id and pending question_id as reply_to for that answer. Do not retry this turn, start new work or send a draft.'});
       // A fresh, explicit restatement replaces unrecorded context only. It
       // cannot release stored restrictions or turn a vote into a new request.
@@ -341,7 +341,7 @@ export class LegalHarness {
         restatedRequest(prior.scope!.tasks,latest.text):undefined;
       const hold=prior.scope&&!poll&&pausedTask(prior.scope.tasks,restated??latest.text);
       const catchUp=canRecover&&!restated&&parsed.data.work_id===matter?
-        catchUpInstructions(prior,currentTurn,verifiedMessages!):undefined;
+        catchUpInstructions(prior,currentTurn,verifiedMessages!,this.options.send?.matchesNotice):undefined;
       if(catchUp==='ambiguous'||(catchUp&&parsed.data.reply_to!==expected))return askForLatest();
       const pauses=catchUp?.pauses??[];
       if(hold)pauses.push({...currentTurn,task:hold});
