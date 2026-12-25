@@ -76,7 +76,7 @@ function matches(tool, definition) {
 }
 // Enable exactly one standalone path. An older release or a disabled backend
 // must retain its own original prompt and tool definitions, including on rollback.
-function activeLegalConfig({prompt, tools, harness}) {
+export function activeLegalConfig({prompt, tools, harness}) {
   if (harness.exclusive_standalone) {
     prompt = prompt.split('\n').map(line => {
       if (line.startsWith('For a new standalone document only,')) {
